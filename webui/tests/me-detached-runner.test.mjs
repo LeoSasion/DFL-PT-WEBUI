@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { JobManager } from "../server/job-manager.mjs";
+import { getCommandDefinition } from "../server/command-registry.mjs";
+import { getTrainingSaveStatus } from "../src/domain/workflow-readiness.js";
 import { createMeDetachedRunner, createMeSupervisorToken, MeDetachedRunner } from "../server/me-detached-runner.mjs";
 import { PATHS, jobDirectory } from "../server/paths.mjs";
 
@@ -330,14 +332,115 @@ test("ME health reports Trainer stalls even when the supervisor state is stale",
   job.runner.state = {
     updatedAt: new Date(current).toISOString(), trainerPidSource: "heartbeat", trainerPid: 123,
   };
-  await writeFile(heartbeatFile, JSON.stringify({ pid: 999, phase: "training", iteration: 10,
-    at: new Date(current).toISOString(), progressAt: new Date(current).toISOString(),
-    phaseAt: new Date(current).toISOString() }));
-  manager.startMeHealthWatcher(job);
-  await until(() => job.health?.state === "unknown" && /PID 不一致/.test(job.health.reason));
-  assert.equal(job.pid, 123, "a mismatched heartbeat must not replace the supervisor's Trainer PID");
+  for (const age of [0, 40_000]) {
+    job.runner.state.updatedAt = new Date(current - age).toISOString();
+    job.health = null;
+    await check({ pid: 999, phase: "finished", iteration: 128, savedIteration: 128,
+      at: new Date(current).toISOString() }, "unknown", /PID 不一致/);
+    assert.equal(job.pid, 123, "a mismatched heartbeat must not replace the supervisor's Trainer PID");
+    assert.equal(job.health.phase, null);
+    assert.equal(job.health.iteration, null);
+    assert.equal(job.health.heartbeatAt, null);
+    assert.ok(job.health.savedIteration == null);
+  }
   assert.equal(job.state, "running", "health warnings must not end training");
   await job.writeChain;
+});
+
+async function exitFixture(t, commandId = "train.me") {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "trainer-final-heartbeat-"));
+  const manager = new JobManager({
+    now: () => new Date("2026-12-12T02:00:04Z"),
+    metadataWriter: (file, value) => writeFile(file, JSON.stringify(value)),
+  });
+  const job = {
+    id: "final-heartbeat", commandId, state: "running", pid: 123, directory, runner: {},
+    startedAt: "2026-12-12T02:00:00Z", locks: [], sequence: 0, events: [],
+    parameters: { forceModelName: "Demo64", stopAtTarget: true, targetIterations: 128 },
+    health: { phase: "saving", iteration: 127, heartbeatAt: "2026-12-12T02:00:01Z" },
+    latestMetric: { iteration: 128, targetIterations: 128 },
+    writeChain: Promise.resolve(), metadataWriteChain: Promise.resolve(),
+    eventsFile: path.join(directory, "events.ndjson"), metadataFile: path.join(directory, "metadata.json"),
+    controlAckFile: path.join(directory, "control-ack.json"),
+  };
+  manager.jobs.set(job.id, job);
+  t.after(async () => {
+    clearInterval(job.healthTimer);
+    await Promise.all([job.writeChain, job.metadataWriteChain]);
+    await rm(directory, { recursive: true, force: true });
+  });
+  const model = { name: "Demo64", type: commandId === "train.me" ? "ME" : "TAE",
+    iteration: 128, ready: true, modifiedAt: "2026-12-12T02:00:02Z" };
+  const heartbeat = { phase: "finished", iteration: 128, pid: job.pid, at: "2026-12-12T02:00:03Z" };
+  const write = data => writeFile(path.join(directory, "trainer-heartbeat.json"), JSON.stringify(data));
+  return { manager, job, model, heartbeat, write };
+}
+
+for (const command of ["train.me", "train.tae"]) {
+  test(`${command} captures the final heartbeat before postflight and ignores a delayed poll`, async t => {
+    const { manager, job, model, heartbeat, write } = await exitFixture(t, command);
+    const poll = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.mock.method(getCommandDefinition(command), "postflight", async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    t.mock.method(manager, "readTrainerHeartbeat", () => poll.promise, { times: 1 });
+    manager.startMeHealthWatcher(job);
+    if (command === "train.tae") {
+      Object.assign(heartbeat, { savedIteration: 128, savedAt: model.modifiedAt });
+      job.latestMetric = null;
+    }
+    await write(heartbeat);
+    const exiting = manager.handleExit(job, 0, null);
+    await entered.promise;
+    // The earlier poll completes after the final read but before job.state is terminal.
+    poll.resolve({ ...heartbeat, iteration: 127, phase: "saving", at: job.startedAt });
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    await exiting;
+    const view = manager.get(job.id);
+    assert.equal(view.state, "succeeded");
+    assert.equal(view.health.phase, "finished");
+    assert.equal(view.health.heartbeatAt, heartbeat.at);
+    assert.equal(view.health.savedIteration, heartbeat.savedIteration);
+    assert.equal(getTrainingSaveStatus(view, model).saveState, "confirmed");
+    const saved = JSON.parse(await readFile(job.metadataFile, "utf8"));
+    assert.equal(saved.health.phase, "finished");
+    assert.equal(saved.health.iteration, 128);
+  });
+}
+
+test("a different trainer's final heartbeat cannot confirm a target save", async t => {
+  const { manager, job, model, heartbeat, write } = await exitFixture(t);
+  t.mock.method(getCommandDefinition(job.commandId), "postflight", async () => {});
+  await write({ ...heartbeat, pid: 456 });
+  await manager.handleExit(job, 0, null);
+  assert.equal(job.health.phase, "saving");
+  assert.notEqual(getTrainingSaveStatus(manager.get(job.id), model).saveState, "confirmed");
+});
+
+test("a foreign finished heartbeat polled before exit cannot confirm a target save", async t => {
+  const { manager, job, model, heartbeat, write } = await exitFixture(t);
+  t.mock.method(getCommandDefinition(job.commandId), "postflight", async () => {});
+  job.runner.state = { trainerPid: job.pid, trainerPidSource: "heartbeat", updatedAt: heartbeat.at };
+  await write({ ...heartbeat, pid: 456 });
+  manager.startMeHealthWatcher(job);
+  await until(() => /PID 不一致/.test(job.health.reason));
+  await manager.handleExit(job, 0, null);
+  assert.notEqual(job.health.phase, "finished");
+  assert.notEqual(getTrainingSaveStatus(manager.get(job.id), model).saveState, "confirmed");
+});
+
+test("a finished heartbeat is not a close acknowledgement", async t => {
+  const { manager, job, model, heartbeat, write } = await exitFixture(t);
+  Object.assign(job, { state: "stopping", stopReason: "safe-stop", stopRequestedAt: model.modifiedAt });
+  await write(heartbeat);
+  await manager.handleExit(job, 0, null);
+  assert.equal(job.health.phase, "finished");
+  assert.equal(job.stopReason, "safe-stop-unconfirmed");
+  assert.equal(getTrainingSaveStatus(manager.get(job.id), model).saveState, "unconfirmed");
 });
 
 test("terminal ME jobs expose the last heartbeat as history without hiding stop failure evidence", async () => {

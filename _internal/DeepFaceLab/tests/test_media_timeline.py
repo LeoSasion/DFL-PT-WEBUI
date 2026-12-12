@@ -23,6 +23,27 @@ def command(*arguments):
     assert result.returncode == 0, result.stderr.decode('utf-8', 'replace')
 
 
+@pytest.mark.parametrize('suffix,lossless,count', [('.mp4', False, 12), ('.mp4', True, 12), ('.mov', True, 1)])
+def test_playback_keeps_last_frame_interval(tmp_path, suffix, lossless, count):
+    # A correct frame count and even a two-second audio track can hide a
+    # one-microsecond final video packet. Inspect the video stream itself.
+    images = []
+    for number in range(count):
+        image = tmp_path / f'{number:05d}.png'
+        assert cv2.imwrite(str(image), np.full((32, 48, 3), number * 17, np.uint8))
+        images.append(image)
+    target = tmp_path / ('sample' + suffix)
+    report = encode_sequence(images, target, FFMPEG, FFPROBE, fps=6, lossless=lossless)
+    timeline = probe_timeline(target, FFPROBE)
+    video, last = timeline['video'], timeline['frames'][-1]
+    tick = Fraction(video['time_base'])
+    expected = Fraction(count, 6)
+    assert len(timeline['frames']) == count
+    assert abs(int(video['duration_ts']) * tick - expected) <= tick
+    assert abs((last['pts'] + last['durationPts']) * tick - expected) <= tick
+    assert report['verification']['terminalPtsErrorSeconds'] <= float(tick)
+
+
 @pytest.fixture()
 def vfr_source(tmp_path):
     inputs = tmp_path / 'inputs'

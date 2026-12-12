@@ -1,6 +1,43 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { datasetWriteIds, needsDatasetRefresh } from "../src/domain/workflow-job-state.js";
+
+test("only successful writes to the visible aligned dataset invalidate its browser and XSeg editor", async () => {
+  const commands = [
+    { id: "xseg.src_apply_builtin", category: "mask", side: "src" },
+    { id: "xseg.apply_dst", category: "mask", side: "dst" },
+    { id: "src.extract_faces", category: "extract", side: "src" },
+    { id: "src.extract_frames", category: "extract", side: "src" },
+    { id: "src.sort_faces", category: "sort", side: "src" },
+    { id: "src.metadata_restore", category: "dataset", side: "src" },
+    { id: "xseg.train", category: "training", side: "both" },
+  ];
+  const success = { state: "succeeded", commandId: "xseg.src_apply_builtin" };
+  const jobs = [
+    ...commands.map(({ id }) => ({ ...success, id, commandId: id })),
+    ...["running", "failed", "cancelled", "orphaned"].map(state => ({ ...success, id: state, state })),
+    { ...success, id: "plan", parameters: { dryRun: true } },
+    { ...success, id: "read", workspaceAccess: [{ path: "data_src/aligned", mode: "read" }] },
+    { ...success, id: "other", workspaceAccess: [{ path: "data_src/aligned_restored", mode: "write" }] },
+    { ...success, id: "new", workspaceAccess: [{ path: "data_src/aligned", mode: "write" }] },
+  ];
+  const writes = datasetWriteIds(jobs, commands, "src");
+  assert.deepEqual(writes, ["xseg.src_apply_builtin", "src.extract_faces", "src.sort_faces", "src.metadata_restore", "new"]);
+  assert.deepEqual(datasetWriteIds(jobs, commands, "dst"), ["xseg.apply_dst"]);
+  const before = new Set(writes.slice(0, -1));
+  for (const busy of [{ maskDirty: true }, { loading: true }, { datasetAction: "restore" }]) {
+    assert.equal(needsDatasetRefresh(writes, before, busy), false);
+  }
+  assert.equal(needsDatasetRefresh(writes, before, {}), true);
+  assert.equal(needsDatasetRefresh([...writes].reverse(), new Set(writes), {}), false);
+  assert.equal(needsDatasetRefresh(writes.slice(1), new Set(writes), {}), false);
+  const app = await readFile(new URL("../src/App.jsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../src/components/OperationsView.jsx", import.meta.url), "utf8");
+  assert.equal([...app.matchAll(/<DatasetView\s[^>]*jobs=\{jobs\}/g)].length, 2);
+  assert.match(source, /if \(automatic && maskDirtyRef\.current\) \{[\s\S]*?return false;[\s\S]*?resetAnnotation\(\);/);
+  assert.match(source, /needsDatasetRefresh\([\s\S]*?void refresh\(\{ automatic: true \}\)/);
+});
 
 test("dataset browser keeps a height-derived inspector, fluid thumbnails, real overlays, and a shared recovery workspace", async () => {
   const [source, styles] = await Promise.all([
