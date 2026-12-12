@@ -171,3 +171,7 @@
 本次两份 MP4 都播放到结尾，分别解码出 12 帧。两份 RGB 母版也与各自的 12 张 PNG 逐帧一致。想了解怎么查出最后一帧提前结束的问题，见[本次验收记录](EVIDENCE.md)。
 
 [返回用户指南](../../USER_GUIDE.md) · [查看 ME 短训验收范围](../../ME_SHORT_RUN_ACCEPTANCE.md) · [查看 TAEQI2.1 单独说明](../../TAE.md)
+
+## 继续阅读
+
+使用 TAEQI2.1 的读者可以查看[单卡调优和固定样本评测图文教程](../tae-performance-20261212/README.md)及[512 分辨率实测报告](../tae-performance-20261212/RESULTS.md)。这些内容对应本地开发版。
