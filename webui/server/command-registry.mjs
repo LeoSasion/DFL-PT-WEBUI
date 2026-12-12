@@ -128,6 +128,26 @@ const FACE_PARAMETERS = [
   ...GPU_PARAMETERS,
 ];
 
+const FRAME_FACE_PARAMETERS = [
+  ...FACE_PARAMETERS,
+  {
+    id: "outputDebug", label: "写入调试图片", type: "boolean", default: false, advanced: true,
+    help: "将人脸框和关键点图片写入 aligned_debug。关闭时保留已有调试图片。",
+  },
+];
+
+async function verifyDebugDirectory(side, context) {
+  if (context.launchMode !== "guided" || !context.parameters?.outputDebug) return;
+  const directory = path.join(PATHS.workspaceRoot, `data_${side}`, "aligned_debug");
+  try {
+    if ((await lstat(directory)).isDirectory() && !(await readdir(directory)).length) return;
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  throw new CommandValidationError("请先移走已有的 aligned_debug 目录，或关闭写入调试图片。", "DEBUG_DIRECTORY_OCCUPIED");
+}
+
 async function verifyLandmarkSelection(context = {}) {
   if (context.parameters?.landmarkModel !== "tufa") return;
   try {
@@ -1609,10 +1629,11 @@ const definitions = Object.freeze({
     stage: "faces",
     side: "src",
     interactive: true,
-    parameters: FACE_PARAMETERS,
+    parameters: FRAME_FACE_PARAMETERS,
     controls: [],
     locks: ["workspace:data_src_aligned", "gpu"],
     async preflight(context = {}) {
+      await verifyDebugDirectory("src", context);
       await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
       await requireFile(PATHS.dflMain, "current DeepFaceLab 入口不存在，请检查项目更新", "PROJECT_INCOMPLETE");
       await verifyDetectorSelection(context);
@@ -1637,6 +1658,7 @@ const definitions = Object.freeze({
       appendValue(args, "--image-size", context.parameters.imageSize);
       appendValue(args, "--max-faces-from-image", context.parameters.maxFaces);
       appendValue(args, "--jpeg-quality", context.parameters.jpegQuality);
+      if (context.launchMode === "guided") args.push(context.parameters.outputDebug ? "--output-debug" : "--no-output-debug");
       appendValue(args, "--force-gpu-idxs", context.parameters.gpuIndexes);
       appendBoolean(args, "--cpu-only", context.parameters.cpuOnly);
       return {
@@ -1712,10 +1734,11 @@ const definitions = Object.freeze({
     stage: "faces",
     side: "dst",
     interactive: true,
-    parameters: FACE_PARAMETERS,
+    parameters: FRAME_FACE_PARAMETERS,
     controls: [],
     locks: ["workspace:data_dst_aligned", "gpu"],
     async preflight(context = {}) {
+      await verifyDebugDirectory("dst", context);
       await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
       await requireFile(PATHS.dflMain, "current DeepFaceLab 入口不存在，请检查项目更新", "PROJECT_INCOMPLETE");
       await verifyDetectorSelection(context);
@@ -1740,6 +1763,7 @@ const definitions = Object.freeze({
       appendValue(args, "--image-size", context.parameters.imageSize);
       appendValue(args, "--max-faces-from-image", context.parameters.maxFaces);
       appendValue(args, "--jpeg-quality", context.parameters.jpegQuality);
+      if (context.launchMode === "guided") args.push(context.parameters.outputDebug ? "--output-debug" : "--no-output-debug");
       appendValue(args, "--force-gpu-idxs", context.parameters.gpuIndexes);
       appendBoolean(args, "--cpu-only", context.parameters.cpuOnly);
       return {

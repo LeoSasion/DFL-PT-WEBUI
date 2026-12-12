@@ -781,6 +781,7 @@ export function App() {
       <DatasetView
         side={activeNav}
         commands={commands}
+        jobs={jobs}
         focusItem={datasetFocus?.side === activeNav ? datasetFocus.sample : null}
         focusNonce={datasetFocus?.side === activeNav ? datasetFocus.nonce : null}
         onFocusConsumed={consumeDatasetFocus}
@@ -797,6 +798,7 @@ export function App() {
       <DatasetView
         side={xsegSide}
         commands={commands}
+        jobs={jobs}
         editMasks
         focusItem={xsegFocus?.side === xsegSide ? xsegFocus.sample : null}
         focusNonce={xsegFocus?.side === xsegSide ? xsegFocus.nonce : null}

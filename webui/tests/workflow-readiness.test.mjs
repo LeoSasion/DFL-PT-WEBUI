@@ -68,6 +68,35 @@ test("unequal discovered merge and mask counts lead to repair rather than encode
   assert.equal(getWorkflowArtifactState({ outputs: [{ name: "result_mask.mp4" }] }).encodedAvailable, false);
 });
 
+test("automatic target exit requires a matching checkpoint written during this run", () => {
+  const job = {
+    commandId: "train.me", state: "succeeded", exitCode: 0,
+    parameters: { forceModelName: "Demo64", stopAtTarget: true, targetIterations: 128 },
+    startedAt: "2026-12-12T02:52:28.769Z", endedAt: "2026-12-12T02:53:08.547Z",
+    health: { phase: "finished", iteration: 128, heartbeatAt: "2026-12-12T02:53:07.719256Z" },
+    latestMetric: { iteration: 128, targetIterations: 128 },
+  };
+  const model = { name: "Demo64", type: "ME", ready: true, iteration: 128, modifiedAt: "2026-12-12T02:53:07.680Z" };
+  const status = getTrainingSaveStatus(job, model);
+  assert.equal(status.saveState, "confirmed");
+  assert.doesNotMatch(status.historyLabel + status.detail, /历史|安全停止|收到/);
+  const health = { ...job.health, savedAt: "2026-12-12T02:53:07.690Z", savedIteration: 128 };
+  assert.equal(getTrainingSaveStatus({ ...job, health, latestMetric: null }, model).saveState, "confirmed");
+  assert.equal(getTrainingSaveStatus({ ...job, health, commandId: "train.tae" }, { ...model, type: "TAE" }).saveState, "confirmed");
+  for (const patch of [
+    { modifiedAt: job.startedAt }, { modifiedAt: job.endedAt }, { modifiedAt: null },
+    { name: "other" }, { type: "TAE" }, { iteration: 127 }, { ready: false }, { restorePending: true },
+  ]) assert.notEqual(getTrainingSaveStatus(job, { ...model, ...patch }).saveState, "confirmed", JSON.stringify(patch));
+  for (const patch of [
+    { state: "cancelled" }, { state: "cancelled", stopReason: "safe-stop-unconfirmed" },
+    { exitCode: 1 }, { signal: "SIGINT" }, { exitUnconfirmed: true }, { stopRequestedAt: job.startedAt },
+    { parameters: { ...job.parameters, stopAtTarget: false } }, { endedAt: null }, { latestMetric: null },
+    { health: null }, { health: { ...health, phase: "saving" } }, { health: { ...health, iteration: 127 } },
+    { health: { ...health, savedAt: job.startedAt } }, { health: { ...health, savedIteration: 127 } },
+    { health: { ...job.health, savedIteration: 128 } },
+  ]) assert.notEqual(getTrainingSaveStatus({ ...job, ...patch }, model).saveState, "confirmed", JSON.stringify(patch));
+});
+
 test("historical checkpoint presence does not confirm a latest timed out or failed save", () => {
   const model = { name: "old", ready: true };
   const unconfirmed = getTrainingSaveStatus({ commandId: "train.me", state: "cancelled", stopReason: "safe-stop-timeout" }, model);

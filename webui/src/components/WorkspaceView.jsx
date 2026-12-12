@@ -43,6 +43,7 @@ function formatDuration(seconds) {
 function MaterialSlot({
   side,
   material,
+  hasAlignedFaces,
   busy,
   uploading,
   historyBusy,
@@ -89,7 +90,7 @@ function MaterialSlot({
             muted
             playsInline
             preload="metadata"
-            poster={`/api/assets/${side}/poster?v=${materialVersion}`}
+            poster={hasAlignedFaces ? `/api/assets/${side}/poster?v=${materialVersion}` : undefined}
             src={`/api/workspace/materials/${side}?v=${materialVersion}`}
             aria-label={t("{side} 素材预览", { side: side.toUpperCase() })}
           />
@@ -558,6 +559,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
             <MaterialSlot
               side="src"
               material={data.materials.src}
+              hasAlignedFaces={data.datasets.srcFaces?.count > 0}
               busy={materialBusy}
               historyBusy={actionBusy}
               uploading={importing === "src"}
@@ -571,6 +573,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
             <MaterialSlot
               side="dst"
               material={data.materials.dst}
+              hasAlignedFaces={data.datasets.dstFaces?.count > 0}
               busy={materialBusy}
               historyBusy={actionBusy}
               uploading={importing === "dst"}

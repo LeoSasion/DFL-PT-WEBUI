@@ -31,6 +31,7 @@ import { LoadingProgress } from "./ProgressFeedback.jsx";
 import { ProjectManagerPanel } from "./ProjectManagerPanel.jsx";
 import { ReleaseFeedbackPanel } from "./ReleaseFeedbackPanel.jsx";
 import { getNextWorkflowStep } from "../domain/workflow-readiness.js";
+import { datasetWriteIds, needsDatasetRefresh } from "../domain/workflow-job-state.js";
 import { jobPresentation, isFailedJob } from "../domain/job-presentation.js";
 import "./WorkflowGuidance.css";
 
@@ -893,6 +894,7 @@ function AssetInspector({
 export function DatasetView({
   side,
   commands,
+  jobs,
   focusItem,
   focusNonce,
   onFocusConsumed,
@@ -921,7 +923,7 @@ export function DatasetView({
   const [loading, setLoading] = useState(true);
   const [datasetAction, setDatasetAction] = useState(null);
   const [maskClipboard, setMaskClipboard] = useState([]);
-  const [maskDirty, setMaskDirty] = useState(false);
+  const [maskDirty, setMaskDirtyState] = useState(false);
   const [thumbnailSizeIndex, setThumbnailSizeIndex] = useState(1);
   const [detailWidth, setDetailWidth] = useState(() => {
     try { const value = Number(localStorage.getItem("dfl.dataset-detail-width")); return Number.isFinite(value) && value >= 280 && value <= 680 ? value : 440; }
@@ -931,8 +933,18 @@ export function DatasetView({
   const collectionOffsetsRef = useRef({ workspace: 0, recovery: 0 });
   const refreshRequestRef = useRef(0);
   const annotationRequestRef = useRef(0);
+  const maskDirtyRef = useRef(false);
+  const writesRef = useRef([]);
+  const scannedRef = useRef(new Set());
   sideRef.current = side;
-  const handleMaskDirty = useCallback((value) => setMaskDirty(value), []);
+  const setMaskDirty = useCallback((value) => {
+    maskDirtyRef.current = value;
+    setMaskDirtyState(value);
+  }, []);
+
+  useEffect(() => {
+    writesRef.current = datasetWriteIds(jobs, commands, side);
+  }, [commands, jobs, side]);
 
   useEffect(() => {
     if (editMasks) onMaskDirtyChange?.(maskDirty);
@@ -952,7 +964,11 @@ export function DatasetView({
   const refresh = useCallback(async ({
     workspaceOffset: requestedWorkspaceOffset = collectionOffsetsRef.current.workspace,
     recoveryOffset: requestedRecoveryOffset = collectionOffsetsRef.current.recovery,
+    automatic = false,
   } = {}) => {
+    // A write completing during this request still needs a subsequent scan.
+    const previousScan = scannedRef.current;
+    scannedRef.current = new Set(writesRef.current);
     const requestId = refreshRequestRef.current + 1;
     refreshRequestRef.current = requestId;
     setLoading(true);
@@ -972,6 +988,10 @@ export function DatasetView({
         nextQuarantine = await runtimeApi.alignedQuarantine(side, { offset: fallbackOffset, limit: datasetPageSize });
       }
       if (requestId !== refreshRequestRef.current || sideRef.current !== side) return false;
+      if (automatic && maskDirtyRef.current) {
+        scannedRef.current = previousScan;
+        return false;
+      }
       resetAnnotation();
       setAssets(nextAssets);
       setQuarantine(nextQuarantine);
@@ -1018,6 +1038,12 @@ export function DatasetView({
       annotationRequestRef.current += 1;
     };
   }, [refresh, resetAnnotation]);
+
+  useEffect(() => {
+    if (needsDatasetRefresh(writesRef.current, scannedRef.current, { loading, datasetAction, maskDirty })) {
+      void refresh({ automatic: true });
+    }
+  }, [commands, jobs, side, loading, datasetAction, maskDirty, refresh]);
 
   useEffect(() => {
     if (!focusItem || !focusNonce || !assets || assets.side !== side) return;
@@ -1438,7 +1464,7 @@ export function DatasetView({
                   onClipboardChange={setMaskClipboard}
                     onNavigate={navigateAsset}
                     onLoadPrevious={loadPreviousAnnotation}
-                    onDirtyChange={handleMaskDirty}
+                    onDirtyChange={setMaskDirty}
                     onError={onError}
                     onSaved={(result) => {
                       onNotice(t("已写入 {count} 个多边形标注", { count: result.polygonCount }));

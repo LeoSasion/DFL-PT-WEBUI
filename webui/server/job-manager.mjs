@@ -143,6 +143,14 @@ function createJobId() {
   return `${stamp}-${randomBytes(4).toString("hex")}`;
 }
 
+function conflictsWithTrainerPid(supervisor, heartbeat) {
+  // The launcher's PID may differ on Windows. Once the supervisor has
+  // identified the trainer, an older supervisor timestamp cannot change it.
+  return heartbeat != null && supervisor?.trainerPidSource === "heartbeat"
+    && Number.isSafeInteger(supervisor.trainerPid) && supervisor.trainerPid > 0
+    && heartbeat.pid !== supervisor.trainerPid;
+}
+
 function publicHealth(job) {
   if (!job.health || !TERMINAL_STATES.has(job.state)) return job.health ?? null;
   // A final heartbeat is historical evidence, not a live stall after the job
@@ -568,10 +576,26 @@ export class JobManager extends EventEmitter {
   }
 
   async handleExit(job, exitCode, signal) {
-    if (TERMINAL_STATES.has(job.state)) return;
+    if (job.finishing || TERMINAL_STATES.has(job.state)) return;
+    job.finishing = true;
+    if (job.stopTimer) clearTimeout(job.stopTimer);
+    job.stopTimer = null;
     job.exitCode = exitCode;
     job.signal = signal;
     job.endedAt = this.now().toISOString();
+    if (isFaceTrainingCommand(job.commandId)) {
+      // A fast exit can fall between periodic polls. Observe the last heartbeat
+      // before publishing the terminal state; safe stop still requires its ACK.
+      const last = await this.readTrainerHeartbeat(job);
+      if (last && !conflictsWithTrainerPid(job.runner?.state, last)
+          && (!job.pid || last.pid === job.pid) && Number.isFinite(Date.parse(last.at))
+          && ["finished", "failed"].includes(last.phase) && Number.isSafeInteger(last.iteration)) {
+        job.health = { ...job.health, heartbeatAt: last.at, phase: last.phase, iteration: last.iteration,
+          phaseSince: last.phaseAt ?? last.at, progressAt: last.progressAt ?? job.health?.progressAt,
+          ...("savedIteration" in last || "savedAt" in last
+            ? { savedIteration: last.savedIteration ?? null, savedAt: last.savedAt ?? null } : {}) };
+      }
+    }
     if (isFaceTrainingCommand(job.commandId) && job.stopReason === "safe-stop") {
       let acknowledgement;
       try { acknowledgement = await readJson(job.controlAckFile); } catch {}
@@ -613,8 +637,6 @@ export class JobManager extends EventEmitter {
     job.previewTimer = null;
     if (job.healthTimer) clearInterval(job.healthTimer);
     job.healthTimer = null;
-    if (job.stopTimer) clearTimeout(job.stopTimer);
-    job.stopTimer = null;
     job.runner?.dispose?.();
     job.runner = null;
     this.releaseLocks(job);
@@ -662,7 +684,7 @@ export class JobManager extends EventEmitter {
     if (!ALLOWED_CONTROL_OPERATIONS.has(operation)) {
       throw new JobError("不支持的控制操作", "CONTROL_NOT_ALLOWED", 400);
     }
-    if (!job.runner || !ACTIVE_STATES.has(job.state)) {
+    if (job.finishing || !job.runner || !ACTIVE_STATES.has(job.state)) {
       throw new JobError("任务已经结束，不能继续控制", "JOB_NOT_RUNNING", 409);
     }
     if (operation === "force-kill") {
@@ -871,19 +893,26 @@ export class JobManager extends EventEmitter {
     if (changed) void this.persist(job, { force: true }).catch(() => {});
   }
 
+  async readTrainerHeartbeat(job) {
+    try { return await readJson(path.join(job.directory, "trainer-heartbeat.json")); }
+    catch (error) {
+      if (error.code !== "ENOENT") this.emit("warning", {
+        message: "无法读取 ME 训练心跳", error, jobId: job.id,
+      });
+      return null;
+    }
+  }
+
   startMeHealthWatcher(job) {
     if (job.healthTimer) clearInterval(job.healthTimer);
     const check = async () => {
-      if (TERMINAL_STATES.has(job.state)) return;
+      if (job.finishing || TERMINAL_STATES.has(job.state)) return;
       const nowMs = this.now().getTime();
+      let heartbeat = await this.readTrainerHeartbeat(job);
+      if (job.finishing || TERMINAL_STATES.has(job.state)) return;
       const supervisor = job.runner?.state;
-      let heartbeat = null;
-      try { heartbeat = await readJson(path.join(job.directory, "trainer-heartbeat.json")); }
-      catch (error) {
-        if (error.code !== "ENOENT") this.emit("warning", {
-          message: "无法读取 ME 训练心跳", error, jobId: job.id,
-        });
-      }
+      const pidMismatch = conflictsWithTrainerPid(supervisor, heartbeat);
+      if (pidMismatch) heartbeat = null;
       const heartbeatAt = typeof heartbeat?.at === "string" ? heartbeat.at : null;
       const progressAt = typeof heartbeat?.progressAt === "string" ? heartbeat.progressAt : null;
       const heartbeatAge = heartbeatAt ? nowMs - Date.parse(heartbeatAt) : Infinity;
@@ -900,9 +929,6 @@ export class JobManager extends EventEmitter {
       const progressAge = progressStart ? nowMs - progressStart : Infinity;
       const supervisorFresh = supervisor && Number.isFinite(supervisorAge)
         && supervisorAge <= ME_HEARTBEAT_STALE_MS;
-      const pidMismatch = supervisorFresh && Number.isInteger(heartbeat?.pid)
-        && supervisor.trainerPidSource === "heartbeat" && supervisor.trainerPid
-        && heartbeat.pid !== supervisor.trainerPid;
       const trainingPhase = /^(training|train|step|train_step|running)$/i.test(phase ?? "");
       const allowedProgressAge = Math.max(ME_PROGRESS_STALE_MS,
         (job.latestMetric?.iterationTimeMs ?? 0) * 8);
@@ -910,10 +936,7 @@ export class JobManager extends EventEmitter {
       let reason = null;
       if (!Number.isFinite(heartbeatAge)) {
         state = "unknown";
-        reason = "等待训练进程报告心跳";
-      } else if (pidMismatch) {
-        state = "unknown";
-        reason = "训练心跳与监督进程的 PID 不一致";
+        reason = pidMismatch ? "训练心跳与监督进程的 PID 不一致" : "等待训练进程报告心跳";
       } else if (heartbeatAge > ME_HEARTBEAT_STALE_MS) {
         state = "hung";
         reason = "训练心跳超过 30 秒未更新";
@@ -933,7 +956,6 @@ export class JobManager extends EventEmitter {
       let pidChanged = false;
       if (Number.isSafeInteger(heartbeat?.pid) && heartbeat.pid > 0
         && Number.isFinite(heartbeatAge) && heartbeatAge <= ME_HEARTBEAT_STALE_MS
-        && !pidMismatch
         && job.pid !== heartbeat.pid) {
         job.pid = heartbeat.pid;
         pidChanged = true;

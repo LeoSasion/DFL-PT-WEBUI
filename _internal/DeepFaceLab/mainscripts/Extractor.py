@@ -861,7 +861,7 @@ def main(
             input_image_paths = sorted(input_image_paths)
             io.log_info('找到 %d 张图片。' % (len(input_image_paths)))
     else:
-        if not continue_extraction and output_debug_path.exists():
+        if output_debug and not continue_extraction and output_debug_path.exists():
             for filename in pathex.get_image_paths(output_debug_path):
                 Path(filename).unlink()
 

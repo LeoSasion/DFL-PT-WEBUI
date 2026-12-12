@@ -27,10 +27,40 @@ export function getWorkflowArtifactState(workspace) {
   };
 }
 
+// Both trainers save before publishing "finished" at the target. A previous
+// checkpoint at that same step cannot confirm this run.
+function hasTargetCheckpoint(job, model) {
+  if (!["train.me", "train.tae"].includes(job?.commandId) || job.state !== "succeeded"
+      || job.exitCode !== 0 || job.signal || job.error || job.exitUnconfirmed
+      || job.stopReason || job.stopRequestedAt || job.parameters?.stopAtTarget !== true) return false;
+  const { targetIterations: target, forceModelName } = job.parameters;
+  const health = job.health;
+  if (!Number.isSafeInteger(target) || target <= 0 || !forceModelName
+      || model?.name !== forceModelName || model.ready !== true || model.restorePending
+      || faceModelFamily(model) !== (job.commandId === "train.me" ? "ME" : "TAE")
+      || model.iteration !== target || health?.phase !== "finished" || health.iteration !== target) return false;
+  const started = Date.parse(job.startedAt);
+  const modified = Date.parse(model.modifiedAt);
+  const finished = Date.parse(health.heartbeatAt);
+  if (!(started < modified && modified <= finished && finished <= Date.parse(job.endedAt))) return false;
+
+  // Older jobs omit both save fields. Never fall back if a save record is
+  // present but incomplete or contradicts the current checkpoint.
+  if ("savedIteration" in health || "savedAt" in health) {
+    const saved = Date.parse(health.savedAt);
+    return health.savedIteration === target && started < saved && saved <= finished;
+  }
+  return job.latestMetric?.iteration === target && job.latestMetric.targetIterations === target;
+}
+
 export function getTrainingSaveStatus(job, savedModel) {
   const historyAvailable = Boolean(savedModel && savedModel.ready !== false);
   let saveState = "unknown";
   let detail = job ? "最近任务的结束状态不代表本次检查点已经保存；请检查模型文件与任务日志。" : "还没有本次训练任务的保存记录。";
+  if (hasTargetCheckpoint(job, savedModel)) {
+    return { historyAvailable, saveState: "confirmed", active: false,
+      historyLabel: "最近任务已完成", detail: "本次保存与退出已确认" };
+  }
   if (job?.state === "stopping") {
     saveState = "pending";
     detail = "正在等待 Trainer 保存并退出；完成前不要将当前预览视为已保存成果。";

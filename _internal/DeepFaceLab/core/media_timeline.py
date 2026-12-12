@@ -308,12 +308,14 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
         concat = Path(temporary) / 'sequence.ffconcat'
         lines = ['ffconcat version 1.0']
         microseconds = [round(time * 1000000) for time in relative_times]
+        terminal_us = round((relative_times[-1] + last_duration) * 1000000)
+        final_us = terminal_us - microseconds[-1]
         for index, image in enumerate(images):
             # ffconcat durations use microseconds; all cumulative PTS are rounded
             # once and their measured error is reported after muxing.
             escaped = image.resolve().as_posix().replace("'", "'\\''")
             lines.extend([f"file '{escaped}'", 'option framerate 1000000'])
-            duration_us = microseconds[index + 1] - microseconds[index] if index + 1 < len(times) else round(last_duration * 1000000)
+            duration_us = microseconds[index + 1] - microseconds[index] if index + 1 < len(times) else final_us
             if duration_us <= 0:
                 raise ValueError('Source intervals are below the supported microsecond export precision')
             lines.append(f'duration {duration_us / 1000000:.6f}')
@@ -346,7 +348,11 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
             args += ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', matrix,
                      *(['-crf', '0'] if lossless else ['-b:v', f'{bitrate}M'])]
             if Path(target).suffix.lower() in ('.mp4', '.mov'):
-                args += ['-video_track_timescale', '1000000']
+                # ffconcat sets the next image's PTS but the last image has no
+                # successor. A 1 MHz image demuxer otherwise leaves a 1 us tail.
+                # Keep packet order equal to display order for VFR durations.
+                duration = f"setts=duration='if(eq(N,{len(images) - 1}),{final_us},NEXT_PTS-PTS)'"
+                args += ['-video_track_timescale', '1000000', '-bf', '0', '-bsf:v', duration]
         if payload:
             for field, option in (('color_transfer', '-color_trc'), ('color_primaries', '-color_primaries')):
                 value = payload.get('video', {}).get(field)
@@ -384,6 +390,18 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
         tolerance = max(Fraction(1, 1000000), Fraction(observed['video']['time_base']))
         if max(errors) > tolerance:
             raise RuntimeError('Export PTS differ from recorded timeline beyond container precision')
+        tail_error = None
+        if Path(target).suffix.lower() in ('.mp4', '.mov'):
+            terminal_pts, _ = verified_terminal_pts(observed)
+            timebase = Fraction(observed['video']['time_base'])
+            end = terminal_pts * timebase
+            tail_error = abs(end - relative_times[-1] - last_duration)
+            if tail_error > tolerance:
+                raise RuntimeError('Export final frame duration differs from recorded timeline')
+            video = observed['video']
+            if video.get('duration_ts') is not None and abs(
+                    (int(video.get('start_pts') or 0) + int(video['duration_ts'])) * timebase - end) > tolerance:
+                raise RuntimeError('Video stream duration does not match the final decoded frame')
         rgb_verified = False
         audio_verified = False
         audio_timing_verified = False
@@ -416,6 +434,7 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
                   'frames': [{**(frame if frames else {}), 'inputFile': image.name, 'inputImageSha256': input_hashes[image], 'outputPts': decoded['pts'], 'outputTimeBase': decoded['timeBase']}
                              for image, frame, decoded in zip(images, frames or [{}] * len(images), observed['frames'])],
                   'verification': {'frameCount': len(images), 'maxPtsErrorSeconds': float(max(errors)), 'ptsToleranceSeconds': float(tolerance),
+                                   'terminalPtsErrorSeconds': float(tail_error) if tail_error is not None else None,
                                    'outputSha256': file_sha256(output),
                                    'rgbReadbackExact': rgb_verified, 'rgbDomain': 'decoded-input-image-rgb24',
                                    'audioPacketReadbackExact': audio_verified,

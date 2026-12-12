@@ -30,6 +30,25 @@ test("new extraction uses verified quality defaults while retaining explicit com
   assert.equal(compatibility.parameters.jpegQuality, 92);
 });
 
+test("guided extraction always selects a debug mode and CLI keeps the question", () => {
+  for (const side of ["src", "dst"]) {
+    const id = `${side}.extract_faces`;
+    const field = command(id).parameters.find(item => item.id === "outputDebug");
+    assert.equal(field.advanced, true);
+    assert.equal(createTaskConfiguration(command(id)).parameters.outputDebug, false);
+    for (const [launchMode, raw, expected] of [
+      ["guided", {}, ["--no-output-debug"]],
+      ["guided", { outputDebug: true }, ["--output-debug"]],
+      ["cli", {}, []],
+    ]) {
+      const parameters = validateCommandParameters(id, raw, launchMode);
+      const { launch } = buildCommand(getCommandDefinition(id), { launchMode, parameters });
+      assert.deepEqual(launch.args.filter(arg => arg.endsWith("output-debug")), expected, id);
+    }
+    assert.ok(!command(`${side}.extract_restored`).parameters.some(item => item.id === "outputDebug"));
+  }
+});
+
 test("quality export declares all four video files and four verification records", () => {
   const output = taskOutputLocations(command("encode.quality"));
   assert.deepEqual(output.paths, ["result.nut", "result_mask.nut", "result.mp4", "result_mask.mp4",
