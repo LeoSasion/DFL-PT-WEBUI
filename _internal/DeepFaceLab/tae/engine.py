@@ -479,8 +479,10 @@ class TAEEngine:
         if not training or new_identity is not None:
             saved_contract.pop('compute_mode', None)
             actual_contract.pop('compute_mode', None)
-        elif switch_to_fp32 and engine.device.type == "cuda" and saved_contract.get("compute_mode") == BF16_MODE:
-            actual_contract["compute_mode"] = BF16_MODE
+        elif switch_to_fp32 and saved_contract.get("compute_mode") == BF16_MODE:
+            # An explicit FP32 stage uses the same master weights on CPU and
+            # CUDA. Compare every other codec field and require actual FP32.
+            saved_contract["compute_mode"] = "fp32"
         if payload.get("vae_sha256") != engine.vae_sha256 or saved_contract != actual_contract:
             raise ValueError("TAE base weight or numerical contract differs from checkpoint")
         if payload.get("architecture") != engine.network.architecture:

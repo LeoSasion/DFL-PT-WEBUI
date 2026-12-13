@@ -18,7 +18,7 @@ import torch
 
 from core.file_hash import file_sha256
 from me_backend.data import FACE_TYPES, _ImageReference, decode_aligned, read_aligned
-from me_backend.model_lock import model_write_lock
+from me_backend.model_lock import model_write_lock, protect_pretrained_parent
 from me_backend.web_bridge import atomic_json, network_weights_sha256, validate_model_name
 from .checkpoint import FORMAT, VERSION, read_checkpoint
 from .config import TrainConfig
@@ -334,9 +334,12 @@ def _evaluate_locked(args, directory, name, key):
     for data in (directory, *paths.values()):
         if root.is_relative_to(data) or data.is_relative_to(root):
             raise ValueError("TAE evaluation root overlaps an input or model directory")
+    protect_pretrained_parent(root)
     for folder in (root / "manifests", root / "snapshots"):
         if folder.is_symlink() or folder.is_junction():
             raise ValueError("TAE evaluation output must use ordinary directories")
+        if folder.exists():
+            protect_pretrained_parent(folder)
     result_file = None
     if args.result_file is not None:
         target = Path(args.result_file)
@@ -345,6 +348,7 @@ def _evaluate_locked(args, directory, name, key):
                 or not result_file.parent.is_dir()
                 or any(result_file.is_relative_to(folder) for folder in (directory, root, *paths.values()))):
             raise ValueError("Use a new isolated JSON job result file")
+        protect_pretrained_parent(result_file.parent)
     config = TrainConfig.from_dict(payload["config"])
     engine = TAEEngine._restore(payload, config, args.device, args.vae_weights, None, False)
     del payload

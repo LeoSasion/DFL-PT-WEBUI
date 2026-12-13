@@ -87,14 +87,18 @@ test("missing or recovering explicit models never resolve to a sibling or same-n
   assert.equal(resumeModelParameters(trained, pending), null);
 });
 
-test("resume clears the initialization receipt and stale stop deadline without leaking fields across families", () => {
+test("resume clears the initialization receipt but retains an expired cutoff for preflight", () => {
   const parameters = resumeModelParameters({ ...trained, parameters: { forceModelName: tae.name,
     initializeFrom: "parent", initializeSha256: "a".repeat(64), stopAtUtc: "2000-01-01T00:00:00Z",
-    stopAtTarget: true, resetDataState: true, srcFaceset: "selected/src", gpuIndexes: "1" } }, tae);
+    maxMinutes: 600, stopAtTarget: true, resetDataState: true, srcFaceset: "selected/src", gpuIndexes: "1" } }, tae);
   assert.equal(parameters.silentStart, true);
   assert.equal(parameters.initializeFrom, "");
   assert.equal(parameters.initializeSha256, "");
-  assert.equal(parameters.stopAtUtc, "");
+  assert.equal(parameters.stopAtUtc, "2000-01-01T00:00:00Z");
+  const saved = { ...tae, format: "tae-liae-pytorch", files: ["tae.pt"] };
+  const wizard = createTaskConfiguration(getCommandDefinition("train.tae"), parameters, [saved]);
+  assert.equal(wizard.parameters.maxMinutes, 600);
+  assert.equal(wizard.parameters.stopAtUtc, parameters.stopAtUtc);
   assert.equal(parameters.stopAtTarget, false);
   assert.equal(parameters.resetDataState, false);
   assert.equal(parameters.srcFaceset, "selected/src");
@@ -103,6 +107,7 @@ test("resume clears the initialization receipt and stale stop deadline without l
   const other = resumeModelParameters({ ...trained, parameters }, me);
   assert.equal(other.forceModelName, me.name);
   assert.equal(Object.hasOwn(other, "initializeSha256"), false);
+  assert.equal(Object.hasOwn(other, "stopAtUtc"), false);
   assert.equal(Object.hasOwn(other, "srcFaceset"), false);
 });
 

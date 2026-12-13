@@ -13,6 +13,7 @@ sys.path.insert(0, str(DFL))
 sys.path.insert(0, str(Path(__file__).parent))
 from core.file_hash import file_sha256
 from DFLIMG import DFLJPG
+from me_backend import model_lock
 from me_backend.model_lock import model_write_lock
 from tae import evaluation as ev
 from tae.data import _pretraining_holdout, build_pair
@@ -207,6 +208,32 @@ def test_mid_evaluation_failure_never_publishes_partial_snapshot(case, tmp_path,
         run([*case.fixed, "--create-manifest", "--result-file", str(result_file)])
     assert not result_file.exists()
     assert not list((case.root / "snapshots").iterdir())
+
+
+@pytest.mark.parametrize("destination", ["root", "nested", "receipt", "nested-receipt", "manifests", "snapshots"])
+def test_child_evaluation_never_writes_in_retained_parent(case, tmp_path, monkeypatch, destination):
+    output = tmp_path / "outputs"
+    parent = output / (destination if destination in ("manifests", "snapshots") else "retained")
+    (parent / "history").mkdir(parents=True)
+    checkpoint = parent / "tae.pt"
+    checkpoint.write_bytes(b"independent synthetic parent")
+    (parent / "history" / "original").write_bytes(b"untouched")
+    monkeypatch.setattr(model_lock, "RETAINED_TAE", (checkpoint.stat().st_size, file_sha256(checkpoint)))
+    if destination in ("manifests", "snapshots"):
+        extra = ["--evaluation-root", str(output)]
+    elif destination.endswith("receipt"):
+        folder = parent / "history" if destination == "nested-receipt" else parent
+        extra = ["--result-file", str(folder / "result.json")]
+    else:
+        extra = ["--evaluation-root", str(parent if destination == "root" else parent / "new" / "eval")]
+    def inventory():
+        return {p.relative_to(parent): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                for p in parent.rglob("*")}
+    before = inventory()
+    with pytest.raises(PermissionError, match="read-only"):
+        run([*case.fixed, "--create-manifest", *extra])
+    assert inventory() == before
+    assert not case.root.exists()
 
 
 def test_model_lock_expected_sha_and_path_guards(case):

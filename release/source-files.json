@@ -964,11 +964,11 @@
     },
     {
       "path": "_internal/DeepFaceLab/tae/engine.py",
-      "sha256": "66f3408457c32534287375ff41809c4d3438cccc4ead067ba201d0886d96cde1"
+      "sha256": "1f5abc3ba1e8700b31a9c27644bc7718dcdc714ce764dba3096b42065a20307f"
     },
     {
       "path": "_internal/DeepFaceLab/tae/evaluation.py",
-      "sha256": "c349301c8c550da50a1d11537ae4351cd7234e0ab5277aa84ea83ccec77c5beb"
+      "sha256": "8a6d5281d06bc43997eba06b8d60a8a7f6c9f4f25f5321dd381320e0977a0146"
     },
     {
       "path": "_internal/DeepFaceLab/tae/initialization.py",
@@ -2576,7 +2576,7 @@
     },
     {
       "path": "webui/src/domain/training-context.js",
-      "sha256": "f1d8b26a4fe057d64913a3507d0dcf47336f2cc595ae9d030d84afd484e9cd20"
+      "sha256": "ea5f5eceee2acd6c0246ddb55febb4b2b5b6e39fcd8773e9c1975a6fca3a1285"
     },
     {
       "path": "webui/src/domain/training-pose-regression.js",

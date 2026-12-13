@@ -69,6 +69,38 @@ def test_explicit_fp32_restores_old_weights_and_sampler_as_one_new_stage(saved, 
     assert path.read_bytes() == before
 
 
+def test_gpu_bf16_to_cpu_fp32_preserves_checkpoint_and_rng(saved, monkeypatch):
+    path, payload, _ = saved
+    payload["rng"]["cuda"] = [torch.zeros(16, dtype=torch.uint8)]
+    torch.save(payload, path)
+    before = path.read_bytes()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    restore = mock.Mock()
+    monkeypatch.setattr(torch.cuda, "set_rng_state_all", restore)
+
+    with pytest.raises(ValueError, match="numerical contract"):
+        engine.TAEEngine.load_for_resume(path, "cpu", {}, vae=TinyFrozenVAE())
+    restore.assert_not_called()
+    resumed, previous = engine.TAEEngine.load_for_resume(
+        path, "cpu", {"precision": "fp32"}, vae=TinyFrozenVAE())
+    assert previous.precision == "bf16" and resumed.device.type == "cpu"
+    assert resumed.config.precision == resumed.vae_contract["compute_mode"] == "fp32"
+    assert resumed.iteration == resumed.optimizer_updates == 8
+    assert resumed.data_state == payload["data_state"]
+    assert resumed.stage_index == 1 and resumed.stage_updates == 0 and not resumed.optimizer.state
+    assert resumed.stage_history[:-1] == payload["stage_history"]
+    assert resumed.stage_history[-1]["precision"] == "fp32"
+    for name, tensor in resumed.network.trainable_state_dict().items():
+        torch.testing.assert_close(tensor, payload["model"][name], rtol=0, atol=0)
+    restore.assert_called_once()
+    torch.testing.assert_close(restore.call_args.args[0], payload["rng"]["cuda"])
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    with pytest.raises(ValueError, match="same CUDA device count"):
+        engine.TAEEngine.load_for_resume(path, "cpu", {"precision": "fp32"}, vae=TinyFrozenVAE())
+    assert path.read_bytes() == before
+
+
 def test_cpu_saved_bf16_preference_can_explicitly_resume_fp32_on_gpu(saved, gpu):
     path, payload, _ = saved
     payload["vae_contract"]["compute_mode"] = "fp32"

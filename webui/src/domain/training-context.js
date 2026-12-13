@@ -99,7 +99,9 @@ export function resumeModelParameters(job, model) {
   const runtime = Object.fromEntries(fields.filter(key => Object.hasOwn(previous, key)).map(key => [key, previous[key]]));
   return { ...runtime, forceModelName: model.name, silentStart: true, initializeFrom: "",
     resetDataState: false, stopAtTarget: false,
-    ...(tae ? { initializeSha256: "", stopAtUtc: Date.parse(previous.stopAtUtc) > Date.now() ? previous.stopAtUtc : "" }
+    // Preserve even an expired deadline. Preflight requires the user to
+    // replace or remove it before a new relative duration can take effect.
+    ...(tae ? { initializeSha256: "", stopAtUtc: previous.stopAtUtc ?? "" }
       : { allowConfigChange: false, resetOptimizer: false, debugSamples: false }) };
 }
 
