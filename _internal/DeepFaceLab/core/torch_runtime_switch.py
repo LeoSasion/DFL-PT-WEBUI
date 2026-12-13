@@ -451,13 +451,19 @@ class RuntimeSwitch:
             result.update(status='error',canRecover=True,error=state['cleanupWarning'],
                           message='上次准备留下的临时文件未清理，请重试恢复。原运行环境保持可用。')
             return result
+        deferred_cleanup = False
         if state and state['phase'] in {'active', 'deleting'} and current == state['targetRuntime']:
-            result.update(status='cleanup-choice', canDelete=can_delete,
-                          targetRuntime=current, targetLabel=self._label(current),
-                          message=('显卡信息再次变化，请先保留旧版并重新检测。' if not can_delete else
-                                   '上次旧版清理未完成，可重试清理。' if state['phase']=='deleting' else
-                                   '新运行环境已切换并验证通过，请选择保留或删除旧版。'))
-            return result
+            # A partially deleted package cannot be kept or reused. Its standalone
+            # deletion record survives a new, explicitly requested switch.
+            confirmed = self._confirmed_cleanup(state)
+            if can_delete or not confirmed:
+                result.update(status='cleanup-choice', canDelete=can_delete,
+                              targetRuntime=current, targetLabel=self._label(current),
+                              message=('显卡信息再次变化，请先保留旧版并重新检测。' if not can_delete else
+                                       '上次旧版清理未完成，可重试清理。' if confirmed or state['phase']=='deleting' else
+                                       '新运行环境已切换并验证通过，请选择保留或删除旧版。'))
+                return result
+            deferred_cleanup = True
         if not current:
             result.update(status='unavailable', message='请先完成项目运行环境安装。')
             return result
@@ -483,6 +489,8 @@ class RuntimeSwitch:
         if cached==total:result['message']='安装包已下载并校验，可准备并切换到匹配的运行环境。'
         if self._matching_retained(target):
             result.update(downloadRequired=False,downloadBytes=0,cachedBytes=0,downloadRemainingBytes=0,message='已保留匹配的运行环境，可验证后直接切换。')
+        if deferred_cleanup:
+            result['message'] += '上次清理剩余的文件会保留，切换成功后可单独确认清理。'
         busy = self._busy_reason()
         result['canSwitch'] = busy is None
         if busy:
@@ -851,9 +859,9 @@ class RuntimeSwitch:
                 if previous.get('cleanupWarning'):
                     self._assert_idle();self._retry_success_cleanup(previous)
                 return self.status()
-            if previous and previous['phase'] not in COMMITTED | {'failed'}:
+            if previous and previous['phase'] not in COMMITTED | {'failed', 'deleting'}:
                 raise RuntimeError('请先恢复或完成上次运行环境操作。')
-            if previous and previous['phase'] == 'active':
+            if previous and previous['phase'] in {'active', 'deleting'} and not self._confirmed_cleanup(previous):
                 raise RuntimeError('请先选择保留或删除上次切换的旧版运行环境。')
             self._assert_idle()
             if previous and previous['phase'] in {'failed','rolled-back'}:
@@ -985,7 +993,11 @@ class RuntimeSwitch:
         state = self._state()
         if not state or state['transactionId'] != transaction_id:
             backup=self._checked(self.managed/'retained'/transaction_id)
-            receipt=self._read(backup/'receipt.json') if (backup/'receipt.json').exists() else self._deletion_record(transaction_id)
+            # A current transaction records confirmation outside the package.
+            # Its surviving receipt may predate the interrupted deletion.
+            receipt = self._deletion_record(transaction_id)
+            if receipt is None and (backup/'receipt.json').exists():
+                receipt = self._read(backup/'receipt.json')
             if receipt is None:raise ValueError('The retained runtime is no longer available')
             runtime=receipt.get('runtime')
             if (receipt.get('schemaVersion')!=1 or receipt.get('transactionId')!=transaction_id or runtime not in self.manifest['runtimes']
@@ -1019,6 +1031,15 @@ class RuntimeSwitch:
     def _deletion_path(self,transaction_id):
         if not TOKEN.fullmatch(transaction_id or ''):raise ValueError('Invalid deletion transaction identifier')
         return self._checked(self.managed/'transactions'/transaction_id/'delete.json')
+
+    def _confirmed_cleanup(self, state):
+        deletion = self._deletion_record(state['transactionId'])
+        if deletion is None:
+            return False
+        if (deletion['runtime'] != state['sourceRuntime'] or deletion['entries'] != state['oldEntries']
+                or deletion['inventory'] != state['oldInventory']):
+            raise ValueError('Deletion record differs from the verified runtime transaction')
+        return True
 
     def _deletion_record(self,transaction_id):
         path=self._deletion_path(transaction_id)
@@ -1111,7 +1132,7 @@ class RuntimeSwitch:
         with self._lease():
             self._assert_idle()
             state, backup, receipt = self._choice(transaction_id)
-            if state['phase'] == 'deleting':
+            if state['phase'] == 'deleting' or self._confirmed_cleanup(state):
                 raise ValueError('旧版清理已开始，不能把不完整的旧版标记为保留。')
             receipt['kept'] = True
             self._write(backup/'receipt.json', receipt)

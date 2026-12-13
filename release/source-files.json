@@ -544,7 +544,7 @@
     },
     {
       "path": "_internal/DeepFaceLab/core/torch_runtime_switch.py",
-      "sha256": "44a2b8c0ec7e1879b3f94c8d4dce87deb197784406d397e36ba02cc857afe9b5"
+      "sha256": "aa0dcd56076e005812d897639f1ee47bbe17c9ca7e6c74c4a22bcc2ea82689c0"
     },
     {
       "path": "_internal/DeepFaceLab/core/video_delivery.py",

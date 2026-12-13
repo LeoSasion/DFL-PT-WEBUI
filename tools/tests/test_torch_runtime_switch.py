@@ -353,8 +353,86 @@ def test_cache_cleanup_failure_does_not_rollback_a_committed_runtime(manager,mon
 def test_hardware_changes_again_before_cleanup_old_matching_runtime_is_preserved(manager):
     status=manager.prepare('cu126');token=status['transactionId'];manager.capability=(12,0)
     assert not manager.status()['canDelete']
+    assert not manager.status()['canSwitch']
+    with pytest.raises(RuntimeError, match='保留或删除'):
+        manager.prepare('cu128')
     with pytest.raises(RuntimeError,match='GPU mismatch'):manager.delete_retained(token,True)
     assert (manager.managed/'retained'/token/'Lib/site-packages/torch-2.9.1+cu128.dist-info').exists()
+
+
+def test_inconsistent_deletion_ownership_cannot_supersede_the_switch_journal(manager, monkeypatch):
+    token = manager.prepare('cu126')['transactionId']
+    def interrupt(*args):
+        raise PermissionError('interrupted cleanup')
+    monkeypatch.setattr(manager, '_remove_tree', interrupt)
+    with pytest.raises(PermissionError):
+        manager.delete_retained(token, confirmed=True)
+    manager.capability = (12, 0)
+    original = manager.journal_path.read_bytes()
+    active = current_bytes(manager)
+    record = manager._deletion_record(token)
+    record['inventory'][0]['mtime_ns'] += 1
+    manager._write(manager._deletion_path(token), record)
+    with pytest.raises(ValueError, match='differs'):
+        manager.prepare('cu128')
+    assert manager.journal_path.read_bytes() == original and current_bytes(manager) == active
+
+
+@pytest.mark.parametrize('interruption', ['before-journal', 'partial', 'missing-receipt'])
+def test_changed_gpu_can_switch_past_confirmed_cleanup_without_reusing_or_deleting_it(manager, monkeypatch, interruption):
+    manager.keep_retained(manager.prepare('cu126')['transactionId'])
+    manager.capability = (12, 0)
+    token = manager.prepare('cu128')['transactionId']
+    backup = manager.managed / 'retained' / token
+    with monkeypatch.context() as patch:
+        def interrupt_removal(prefix, allowed):
+            assert prefix == backup
+            (prefix / 'Lib/site-packages/torch/__init__.py').unlink()
+            if interruption == 'missing-receipt':
+                (prefix / 'receipt.json').unlink()
+            raise PermissionError('interrupted cleanup')
+
+        def interrupt_commit(state):
+            assert state['phase'] == 'deleting'
+            raise PermissionError('interrupted cleanup')
+
+        if interruption == 'before-journal':
+            patch.setattr(manager, '_save', interrupt_commit)
+        else:
+            patch.setattr(manager, '_remove_tree', interrupt_removal)
+        with pytest.raises(PermissionError, match='interrupted cleanup'):
+            manager.delete_retained(token, confirmed=True)
+
+    stalled = manager._deletion_record(token)
+    before = {p: p.read_bytes() for p in backup.rglob('*') if p.is_file()}
+    assert stalled['deleteConfirmed'] and not stalled['complete']
+    manager = SyntheticSwitch(manager.root)  # Restart on Pascal, with cu128 still installed.
+    status = manager.status()
+    assert status['status'] == 'change-required' and status['canSwitch'] and status['targetRuntime'] == 'cu126'
+    assert status['downloadRequired'] and not manager.downloads
+    row = next(item for item in status['retainedRuntimes'] if item['transactionId'] == token)
+    assert row['deleting'] and not row['canReuse'] and not row['canDelete']
+    with pytest.raises(ValueError, match='清理'):
+        manager.keep_retained(token)
+    manager.busy = 'busy'
+    with pytest.raises(RuntimeError, match='busy'):
+        manager.prepare('cu126')
+    manager.busy = None
+    result = manager.prepare('cu126')
+    assert result['currentRuntime'] == 'cu126' and result['status'] == 'cleanup-choice'
+    assert manager.downloads == [('cu126', 'torch'), ('cu126', 'torchvision')]
+    assert manager._deletion_record(token) == stalled
+    assert {p: p.read_bytes() for p in backup.rglob('*') if p.is_file()} == before
+    assert any(row['transactionId'] == token and row['deleting'] and row['canDelete']
+               for row in result['retainedRuntimes'])
+    with pytest.raises(ValueError, match='确认'):
+        manager.delete_retained(token)
+    active = current_bytes(manager)
+    manager.delete_retained(token, confirmed=True)
+    assert manager._deletion_record(token)['complete'] and not backup.exists()
+    assert manager._state()['transactionId'] == result['transactionId']
+    assert current_bytes(manager) == active
+    assert (manager.root / 'workspace/model/tae.pt').read_bytes() == b'protected synthetic model'
 
 
 def test_committed_reuse_does_not_rollback_when_ui_notification_breaks(manager):
