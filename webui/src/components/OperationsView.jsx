@@ -28,6 +28,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { runtimeApi } from "../runtime/api.js";
+import { withRequestDeadline } from "../runtime/request-deadline.js";
 import { useI18n } from "../i18n.jsx";
 import { LoadingProgress } from "./ProgressFeedback.jsx";
 import { ProjectManagerPanel } from "./ProjectManagerPanel.jsx";
@@ -37,6 +38,7 @@ import { datasetWriteIds, needsDatasetRefresh } from "../domain/workflow-job-sta
 import { isReadyFaceModel } from "../domain/training-context.js";
 import { activeJobStates } from "../domain/job-presentation.js";
 import { TaskQueue } from "./TaskQueue.jsx";
+import { DatasetReview, FaceMoveDialog, ViewerWidth } from "./DatasetReview.jsx";
 import "./WorkflowGuidance.css";
 
 const categoryLabels = {
@@ -899,6 +901,7 @@ export function DatasetView({
   commands,
   jobs,
   workspace,
+  onInventoryChange,
   onOpenMedia,
   focusItem,
   focusNonce,
@@ -929,6 +932,10 @@ export function DatasetView({
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState(null);
   const [datasetAction, setDatasetAction] = useState(null);
+  const [move, setMove] = useState(null);
+  const moving = useRef(false);
+  const thumbnails = useRef(null);
+  const focusThumbnail = useRef(false);
   const [maskClipboard, setMaskClipboard] = useState([]);
   const [maskDirty, setMaskDirtyState] = useState(false);
   const [thumbnailSizeIndex, setThumbnailSizeIndex] = useState(1);
@@ -972,6 +979,7 @@ export function DatasetView({
     workspaceOffset: requestedWorkspaceOffset = collectionOffsetsRef.current.workspace,
     recoveryOffset: requestedRecoveryOffset = collectionOffsetsRef.current.recovery,
     automatic = false,
+    seek = null,
   } = {}) => {
     // A write completing during this request still needs a subsequent scan.
     const previousScan = scannedRef.current;
@@ -1010,16 +1018,18 @@ export function DatasetView({
       setWorkspaceOffset(nextAssets.offset);
       setRecoveryOffset(nextQuarantine.offset);
       setCollectionRevision((current) => current + 1);
-      setWorkspaceSelectedName((current) => (
-        current && nextAssets.items.some((item) => item.name === current)
-          ? current
-          : nextAssets.items[0]?.name ?? null
-      ));
-      setRecoverySelectedKey((current) => (
-        current && nextQuarantine.items.some((item) => datasetAssetKey(item) === current)
-          ? current
-          : datasetAssetKey(nextQuarantine.items[0]) || null
-      ));
+      // Select the requested tile in the same render as its page. Otherwise
+      // the first tile can mount and lose keyboard focus before seek resumes.
+      const list = seek?.recovery ? nextQuarantine : nextAssets;
+      const target = seek && list.items[Math.min(seek.number, list.total) - 1 - list.offset];
+      focusThumbnail.current = Boolean(target && seek.keyboard);
+      const selection = (collection, current) => {
+        if (target && collection === list) return datasetAssetKey(target);
+        if (current && collection.items.some(item => datasetAssetKey(item) === current)) return current;
+        return datasetAssetKey(collection.items[0]) || null;
+      };
+      setWorkspaceSelectedName(current => selection(nextAssets, current));
+      setRecoverySelectedKey(current => selection(nextQuarantine, current));
       return { assets: nextAssets, quarantine: nextQuarantine };
     } catch (error) {
       if (requestId === refreshRequestRef.current && sideRef.current === side) setReadError(error);
@@ -1034,6 +1044,7 @@ export function DatasetView({
     collectionOffsetsRef.current = { workspace: 0, recovery: 0 };
     setReadError(null);
     setAssets(null);
+    setMove(null);
     setQuarantine(null);
     setDatasetMode("workspace");
     setWorkspaceSelectedName(null);
@@ -1059,7 +1070,8 @@ export function DatasetView({
     if (focusItem.recovery) { setDatasetMode("recovery"); onFocusConsumed?.(); return; }
     setAssets((current) => {
       if (!current || current.items.some((item) => item.name === focusItem.name)) return current;
-      return { ...current, items: [focusItem, ...current.items] };
+      // A sample linked from another tool may be outside this page.
+      return { ...current, pinned: focusItem.name, items: [focusItem, ...current.items] };
     });
     setDatasetMode("workspace");
     setWorkspaceSelectedName(focusItem.name);
@@ -1073,6 +1085,28 @@ export function DatasetView({
   const selectedKey = datasetMode === "recovery" ? recoverySelectedKey : workspaceSelectedName;
   const selected = activeItems.find((item) => datasetAssetKey(item) === selectedKey) ?? null;
   const selectedIndex = selected ? activeItems.findIndex((item) => datasetAssetKey(item) === selectedKey) : -1;
+  const pinned = activeCollection?.pinned ? 1 : 0;
+  const pageLength = activeItems.length - pinned;
+  const position = selectedIndex < pinned ? null : activeOffset + selectedIndex - pinned + 1;
+  const canMove = !editMasks && selected && activeCollection?.side === side && !loading && !readError
+    && (datasetMode === "recovery" ? Boolean(selected.token) : !selected.token);
+
+  useEffect(() => {
+    if (editMasks || !selectedKey) return;
+    const grid = thumbnails.current;
+    const button = grid?.querySelector(".asset-thumbnail.is-active");
+    if (!button) return;
+    if (focusThumbnail.current && (grid.contains(document.activeElement) || document.activeElement === document.body
+      || document.activeElement?.closest(".review-position"))) {
+      button.focus({ preventScroll: true });
+    }
+    focusThumbnail.current = false;
+    // Scroll the thumbnail pane only. On a phone the inspector may be in view.
+    const bounds = grid.getBoundingClientRect();
+    const tile = button.getBoundingClientRect();
+    if (tile.top < bounds.top) grid.scrollTop += tile.top - bounds.top - 4;
+    else if (tile.bottom > bounds.bottom) grid.scrollTop += tile.bottom - bounds.bottom + 4;
+  }, [editMasks, selectedKey, collectionRevision, thumbnailSizeIndex, datasetMode]);
 
   useEffect(() => {
     if (
@@ -1130,6 +1164,32 @@ export function DatasetView({
       setWorkspaceSelectedName(item.name);
     }
     setMaskDirty(false);
+  };
+  const seekFace = async (number, keyboard = false) => {
+    if (editMasks || loading || datasetAction || !Number.isSafeInteger(number)
+      || number < 1 || number > activeCollection.total || number === position) return;
+    const offset = Math.floor((number - 1) / datasetPageSize) * datasetPageSize;
+    const recovery = datasetMode === "recovery";
+    if (offset !== activeOffset) {
+      await refresh({ [recovery ? "recoveryOffset" : "workspaceOffset"]: offset, seek: { recovery, number, keyboard } });
+      return;
+    }
+    const target = activeItems[number - 1 - activeOffset + pinned];
+    if (!target) return;
+    focusThumbnail.current = keyboard;
+    if (recovery) setRecoverySelectedKey(datasetAssetKey(target));
+    else setWorkspaceSelectedName(target.name);
+  };
+  const browseKeys = event => {
+    if (editMasks || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || !position) return;
+    const step = { ArrowLeft: -1, ArrowRight: 1, Home: 1 - position, End: activeCollection.total - position,
+      PageUp: -datasetPageSize, PageDown: datasetPageSize }[event.key];
+    const vertical = event.key === "ArrowUp" || event.key === "ArrowDown";
+    if (step == null && !vertical) return;
+    event.preventDefault();
+    const delta = vertical ? getComputedStyle(event.currentTarget).gridTemplateColumns.split(" ").length
+      * (event.key === "ArrowUp" ? -1 : 1) : step;
+    void seekFace(Math.min(activeCollection.total, Math.max(1, position + delta)), true);
   };
   const navigateAsset = async (direction) => {
     if (loading || !activeItems.length || selectedIndex < 0 || !confirmDiscardMask()) return;
@@ -1199,49 +1259,37 @@ export function DatasetView({
     if (result && sideRef.current === side) setMaskDirty(false);
   };
 
-  const quarantineSelected = async () => {
-    if (
-      datasetMode !== "workspace"
-      || activeCollection?.side !== side
-      || !selected
-      || !window.confirm(t("把 {name} 移入可恢复隔离区吗？", { name: selected.name }))
-    ) return;
-    const actionSide = side;
-    const item = selected;
-    const nextWorkspaceOffset = activeItems.length === 1 && workspaceOffset > 0
-      ? Math.max(0, workspaceOffset - datasetPageSize)
-      : workspaceOffset;
-    setDatasetAction("quarantine");
-    try {
-      await runtimeApi.quarantineAligned(actionSide, item.name);
-      onNotice(t("{name} 已移入隔离区，可随时恢复", { name: item.name }));
-      if (sideRef.current === actionSide) {
-        await refresh({ workspaceOffset: nextWorkspaceOffset, recoveryOffset: 0 });
-      }
-    } catch (error) {
-      onError(error);
-    } finally {
-      setDatasetAction(null);
+  const confirmMove = async () => {
+    if (moving.current) return;
+    if (!canMove || move.item !== selected || move.side !== side || move.revision !== collectionRevision) {
+      setMove(null);
+      onNotice(t("列表已变化，请重新选择图片。"), "warning");
+      return;
     }
-  };
-
-  const restoreSelected = async () => {
-    if (datasetMode !== "recovery" || activeCollection?.side !== side || !selected?.token) return;
-    const actionSide = side;
-    const item = selected;
-    const nextRecoveryOffset = activeItems.length === 1 && recoveryOffset > 0
-      ? Math.max(0, recoveryOffset - datasetPageSize)
-      : recoveryOffset;
-    setDatasetAction(`restore:${item.token}`);
+    moving.current = true;
+    const item = move.item;
+    const restore = Boolean(item.token);
+    setDatasetAction(restore ? "restore" : "quarantine");
     try {
-      await runtimeApi.restoreAligned(actionSide, item.token, item.name);
-      onNotice(t("{name} 已恢复到 {side} aligned", { name: item.name, side: actionSide.toUpperCase() }));
-      if (sideRef.current === actionSide) {
-        await refresh({ workspaceOffset, recoveryOffset: nextRecoveryOffset });
-      }
+      await withRequestDeadline(signal => restore
+        ? runtimeApi.restoreAligned(side, item.token, item.name, { signal })
+        : runtimeApi.quarantineAligned(side, item.name, { signal }), { timeoutMs: 30_000 });
+      onNotice(restore ? t("{name} 已恢复到 {side} aligned", { name: item.name, side: side.toUpperCase() })
+        : t("{name} 已移入隔离区，可随时恢复", { name: item.name }));
+      void onInventoryChange?.();
+      if (sideRef.current !== side) return;
+      setMove(null);
+      await refresh({ recoveryOffset: restore ? recoveryOffset : 0,
+        seek: position ? { number: position, recovery: restore } : null });
     } catch (error) {
       onError(error);
+      if (sideRef.current === side) {
+        setReadError({ moveFailed: true, message: error.message });
+        void onInventoryChange?.();
+      }
     } finally {
+      moving.current = false;
+      setMove(null);
       setDatasetAction(null);
     }
   };
@@ -1282,7 +1330,8 @@ export function DatasetView({
         </div>
       </header>
       {readError && <div className="workspace-read-error" role="alert">
-        <strong>{t(assets ? "数据集刷新失败，当前显示上次读取的内容。" : "无法读取数据集，请重试。")}</strong>
+        <strong>{readError.moveFailed ? t("请重新扫描工作区和恢复区，核对图片位置后再操作。")
+          : t(assets ? "数据集刷新失败，当前显示上次读取的内容。" : "无法读取数据集，请重试。")}</strong>
         <p>{t(readError.message)}</p>
       </div>}
       {editMasks ? <section className="mask-workflow-guidance" aria-label={t("遮罩处理方式")}>
@@ -1353,8 +1402,9 @@ export function DatasetView({
             <button
               className={datasetMode === "workspace" ? "dataset-context-action is-danger" : "dataset-context-action is-restore"}
               type="button"
-              onClick={() => void (datasetMode === "workspace" ? quarantineSelected() : restoreSelected())}
-              disabled={!selected || activeCollection?.side !== side || loading || Boolean(readError || datasetAction)}
+              onClick={() => setMove({ side, item: selected, revision: collectionRevision })}
+              disabled={!canMove || Boolean(datasetAction)}
+              aria-haspopup="dialog"
             >
               {datasetMode === "workspace" ? <IconArchive size={15} /> : <IconRestore size={15} />}
               {datasetMode === "workspace" ? t("隔离") : t("恢复")}
@@ -1369,8 +1419,12 @@ export function DatasetView({
               onOpenMedia={onOpenMedia} onOpenCommand={onOpenCommand} />
           : <div id="dataset-browser-panel" />
       ) : <>
-      <details className="dataset-layout-controls"><summary>{t("调整查看面板")}</summary><label>{t("查看面板宽度")}<input type="range" min="280" max="680" step="20" value={detailWidth} aria-label={t("查看面板宽度")} onChange={event => { const value = Number(event.target.value); setDetailWidth(value); try { localStorage.setItem("dfl.dataset-detail-width", String(value)); } catch { /* The layout still works without storage. */ } }}/><output>{detailWidth} px</output></label></details>
+      {editMasks && <ViewerWidth width={detailWidth} onChange={setDetailWidth}/>}
       <div id="dataset-browser-panel" className={`dataset-layout ${editMasks ? "is-mask-editor" : "is-browser"}`} style={{ "--dataset-inspector-width": `${detailWidth}px` }}>
+        {!editMasks && <DatasetReview item={selected} current={position} total={activeCollection.total}
+          disabled={loading || Boolean(datasetAction)} onSeek={seekFace}>
+          <ViewerWidth width={detailWidth} onChange={setDetailWidth}/>
+        </DatasetReview>}
         <aside className="asset-browser">
           <div className="asset-browser-heading">
             <div>
@@ -1406,12 +1460,16 @@ export function DatasetView({
           </div>
           <div
             className="asset-thumbnails"
+            ref={thumbnails}
+            onKeyDown={browseKeys}
             style={{ "--asset-thumbnail-min": `${thumbnailMinWidths[thumbnailSizeIndex]}px` }}
           >
             {activeItems.map((item) => (
               <button
                 className={`asset-thumbnail ${selectedKey === datasetAssetKey(item) ? "is-active" : ""}`}
                 key={datasetAssetKey(item)}
+                aria-pressed={selectedKey === datasetAssetKey(item)}
+                tabIndex={editMasks || !selected || !position || selectedKey === datasetAssetKey(item) ? 0 : -1}
                 type="button"
                 onClick={() => selectAsset(item)}
                 title={item.sourceFilename ?? item.name}
@@ -1437,13 +1495,13 @@ export function DatasetView({
             </button>
             <span>
               {activeCollection?.total
-                ? `${activeOffset + 1}–${activeOffset + activeItems.length} / ${activeCollection.total}`
+                ? `${activeOffset + 1}–${activeOffset + pageLength} / ${activeCollection.total}`
                 : "0 / 0"}
             </span>
             <button
               type="button"
               aria-label={t("下一页素材")}
-              disabled={loading || activeOffset + activeItems.length >= (activeCollection?.total ?? 0)}
+              disabled={loading || activeOffset + pageLength >= (activeCollection?.total ?? 0)}
               onClick={() => changePage(1)}
             >
               {t("下一页")}<IconArrowRight size={15} />
@@ -1488,8 +1546,8 @@ export function DatasetView({
                   annotationError={annotationError}
                   annotationLoading={annotationLoading}
                   item={selected}
-                  onOpenTool={onOpenTool}
-                  onOpenXSeg={onOpenXSeg}
+                  onOpenTool={loading || readError ? undefined : onOpenTool}
+                  onOpenXSeg={loading || readError ? undefined : onOpenXSeg}
                   side={side}
                 />
               )}
@@ -1503,6 +1561,7 @@ export function DatasetView({
         </section>
       </div>
       </>}
+      {move && <FaceMoveDialog action={move} busy={Boolean(datasetAction)} onClose={() => setMove(null)} onConfirm={confirmMove}/>}
     </section>
   );
 }

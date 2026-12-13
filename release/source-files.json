@@ -2264,7 +2264,7 @@
     },
     {
       "path": "webui/src/App.jsx",
-      "sha256": "019f1deb1844463531739dd1916e9c200f54e687c35ff252c33364e04fe4c6a6"
+      "sha256": "0286fcc60387dd08f84193c10f1ca286f1790605b5c232968ca31348360f3e89"
     },
     {
       "path": "webui/src/__tests__/tae-ui-fixture.jsx",
@@ -2303,8 +2303,12 @@
       "sha256": "ffa92ccd26ab81c49ab9ea9ce75846fc46196066cf24d102f4074618cc62bab3"
     },
     {
+      "path": "webui/src/components/DatasetReview.jsx",
+      "sha256": "936c0435db5636e375a794c9801bf7dd62828c878f49464366e8df24b31dbd57"
+    },
+    {
       "path": "webui/src/components/DeskReview.css",
-      "sha256": "b0b171a0e10e94c6981b3f9a41652a0b639da2c1c340ac8d09fccd3bf6ec8384"
+      "sha256": "af52bf109e6ed87538402a859829d884fb20432e57f6c682769133f518885dea"
     },
     {
       "path": "webui/src/components/ExportView.jsx",
@@ -2348,7 +2352,7 @@
     },
     {
       "path": "webui/src/components/MergePreviewPanel.jsx",
-      "sha256": "8cebe58eedf3df53c99e426558f5b71bddbb36b27d2bf5e4b6085bbc061afbb9"
+      "sha256": "82e6c7494021aff12ea41c6672014e57499ac0db4b0edb2b8eec0cfd8cc5f05c"
     },
     {
       "path": "webui/src/components/NewTaskDialog.jsx",
@@ -2356,7 +2360,7 @@
     },
     {
       "path": "webui/src/components/OperationsView.jsx",
-      "sha256": "2ca0daf836d5322a47e391c25153517dad4587319c59f1bdcd7f77c34a98e688"
+      "sha256": "ac87710554636b1b9cfb1a82e79c437e9e77496db248de770e1b89c937f85616"
     },
     {
       "path": "webui/src/components/OutputGallery.jsx",
@@ -2424,7 +2428,7 @@
     },
     {
       "path": "webui/src/components/TaskQueue.jsx",
-      "sha256": "2eea4b4174fb975ebb84e57c49d6ba119f682a591ff351c538e6c51f92ceda56"
+      "sha256": "c627a3a3118256c0f6c1c053a6d0b5dcbf86a2bddb54079103f5b7ec78842f47"
     },
     {
       "path": "webui/src/components/TerminalSurface.jsx",
@@ -2475,6 +2479,10 @@
       "sha256": "1338303693dcc7d08612539704dcb25bc14681a7daa4ef287a1b405a2af8a154"
     },
     {
+      "path": "webui/src/components/dataset-review.css",
+      "sha256": "eeca0e7e32c18378113db3cdd75db1045a7fef34fa17a4cca324227c0674b4d4"
+    },
+    {
       "path": "webui/src/components/first-use-guide.css",
       "sha256": "29945d4011fc25238bd05348842b9b0f9f3868792e102c4327664862e47df901"
     },
@@ -2508,7 +2516,7 @@
     },
     {
       "path": "webui/src/domain/desk-review.js",
-      "sha256": "d621f315257841509ce6fc8ed1bdb67e9b0a7c40e5bd3fa7a80797b67a1ea3d0"
+      "sha256": "5fb106b0d7b0fc01f78de7aa2cf81e92dfaeffef13af342248a2f334166041e0"
     },
     {
       "path": "webui/src/domain/image-result-review.js",
@@ -2608,7 +2616,7 @@
     },
     {
       "path": "webui/src/runtime/api.js",
-      "sha256": "063b04e71d756d1808ac43273601feb627b73e6d13e86d8ac21320561947f038"
+      "sha256": "985ea6c93f6bc913b7720b563cc12d2fa792e7772125954c2a04caa3f2b31960"
     },
     {
       "path": "webui/src/runtime/operation-cancellation.js",
@@ -2648,15 +2656,15 @@
     },
     {
       "path": "webui/src/runtime/useWorkspaceRead.js",
-      "sha256": "5acdb4ccf4fe266e844a2a0d046a8037b1905888bd1996830fb8561a8dc56767"
+      "sha256": "e40e59b3dafd11b5b916f7ebc6e60c8fc173dbdd109410cb0177c5c5cf38e9b6"
     },
     {
       "path": "webui/src/styles.css",
-      "sha256": "9b3607e12aa6c002df19574f3be45eec9690490efa8a182cb6ee13273b5bad1a"
+      "sha256": "f8bb7ebb8d34a40e1bff3c5e3232587179ef63352df97a5b5e691247f41db550"
     },
     {
       "path": "webui/src/ux-translations.mjs",
-      "sha256": "45dd0133a2e7b95e7e84993e063c0b5db5bd23b13b470ab1145c9e5d1b6b81cd"
+      "sha256": "f143723bd24473b065caa38c4d5c85f030e8270c9b9650846760b8281b2693e5"
     },
     {
       "path": "webui/vite.config.mjs",

@@ -78,7 +78,18 @@
 .queue-state { margin-left: 12px; }
 .queue-state.is-green { color: var(--green); }
 .queue-state.is-amber, .queue-state.is-danger, .queue-results .queue-error, .queue-offline { color: var(--amber); }
-.queue-actions { flex: none; }
+.queue-actions { flex: none; flex-wrap: wrap; max-width: 55%; justify-content: end; }
+.queue-actions .button { padding-inline: 10px; }
+.queue-actions .queue-review { color: var(--green); background: var(--green-deep); border-color: var(--green-selected-border); }
+.queue-settings { margin-top: 4px; }
+.queue-settings summary { color: var(--text-soft); width: fit-content; cursor: pointer; padding-block: 2px; }
+.queue-settings summary:hover, .queue-settings[open] summary { color: var(--green); }
+.queue-settings dl { margin: 6px 0; font-size: 12px; }
+.queue-settings dl div { display: grid; grid-template-columns: 42% 1fr; gap: 10px; border-top: 1px solid var(--border); padding-block: 4px; }
+.queue-settings dt { color: var(--muted); }
+.queue-settings dd { margin: 0; }
+.queue-results article:has(details[open]) { align-items: start; }
+.queue-results article > div:first-child { flex: 1; }
 .task-queue > footer { border-top: 1px solid var(--border); min-height: 48px; }
 .task-queue > footer span { margin-right: auto; font-variant-numeric: tabular-nums; }
 @container queue (max-width: 600px) {
@@ -86,6 +97,15 @@
   .queue-filters > div { width: 100%; justify-content: space-between; }
   .queue-filters button { padding-inline: 4px; }
   .queue-results article { flex-direction: column; align-items: start; }
+  .queue-results article > div:first-child { width: 100%; }
+  .queue-actions { max-width: 100%; justify-content: start; }
+}
+@container queue (max-width: 430px) {
+  .queue-actions { width: 100%; }
+  .queue-actions .button { flex: 1; padding-inline: 4px; min-height: 44px; }
+  .queue-actions .queue-review { flex-basis: 100%; }
+  .queue-settings summary { padding-block: 10px; }
+  .task-queue > header .button svg { display: none; }
 }
 @media (max-width: 1080px) {
   .runtime-console-header .queue-trigger span { display: none; }

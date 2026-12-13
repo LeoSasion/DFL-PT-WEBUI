@@ -10647,7 +10647,7 @@ summary { cursor: pointer; color: var(--text-soft); padding: 9px 0; }
     min-height: 44px;
   }
 
-  .app-frame .route-content button:not(:disabled),
+  .app-frame .route-content button:not(:disabled, .asset-thumbnail),
   .app-frame .route-content summary,
   .app-frame .console-dock-slot button:not(:disabled) {
     min-width: 44px;

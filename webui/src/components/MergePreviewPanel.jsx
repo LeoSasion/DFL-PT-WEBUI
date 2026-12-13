@@ -7,15 +7,15 @@ import { commandModelFamily, taskModels } from "../domain/task-configuration.js"
 import { MergeFrameReview } from "./MergeFrameReview.jsx";
 import "./MergePreviewPanel.css";
 
-export function MergePreviewPanel({ workspace, modelFamily, selectedModel, jobs = [], onOpenCommand, onOpenJob, onError }) {
+export function MergePreviewPanel({ workspace, modelFamily, selectedModel, jobs = [], initialJobId = null, onOpenCommand, onOpenJob, onError }) {
   const { t, language } = useI18n();
   const previewJobs = jobs.filter(job => ["merge.preview_me", "merge.preview_tae"].includes(job.commandId))
     .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(initialJobId);
   const [receipt, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [retry, setRetry] = useState(0);
-  const selectedJob = previewJobs.find(job => job.id === selectedId) ?? previewJobs[0];
+  const selectedJob = selectedId ? previewJobs.find(job => job.id === selectedId) : previewJobs[0];
   const result = receipt && receipt.jobId === selectedJob?.id ? receipt : null;
   const family = commandModelFamily({ id: selectedJob?.commandId });
   const presentation = jobPresentation(selectedJob);
@@ -64,10 +64,11 @@ export function MergePreviewPanel({ workspace, modelFamily, selectedModel, jobs 
       <p>{t("小样保存在 .webui/merge-previews，不替换正式 merged 序列，也不能直接用于全片视频导出。")}</p>
       {result && <p>{result.outputLocation} · {t("这是局部样本，不能证明整段视频的合成质量。")}</p>}
     </details>
+    {selectedId && !selectedJob && <p role="status">{t("这条小样记录已不在队列中，请重新选择。")}</p>}
     {previewJobs.length ? <div className="merge-preview-controls">
-      <label><span>{t("查看小样任务")}</span><select value={selectedJob?.id ?? ""} onChange={event => setSelectedId(event.target.value)}>{previewJobs.map(job => <option key={job.id} value={job.id}>{job.commandId === "merge.preview_tae" ? "TAEQI2.1" : "ME"} · {job.parameters?.forceModelName} · {new Date(job.createdAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")} · {t("第 {start} 帧起，{count} 帧", { start: job.parameters?.frameStart, count: job.parameters?.frameCount })} · {t(jobPresentation(job).label)}</option>)}</select></label>
-      <button type="button" className="button secondary" onClick={() => setRetry(value => value + 1)}><IconRefresh size={15}/>{t("刷新")}</button>
-      {onOpenJob ? <button type="button" className="button secondary" onClick={() => onOpenJob(selectedJob.id)}>{t(presentation.label)} · {t("查看日志")}</button> : null}
+      <label><span>{t("查看小样任务")}</span><select value={selectedJob?.id ?? ""} onChange={event => setSelectedId(event.target.value)}>{!selectedJob && <option value="" disabled>{t("查看小样任务")}</option>}{previewJobs.map(job => <option key={job.id} value={job.id}>{job.commandId === "merge.preview_tae" ? "TAEQI2.1" : "ME"} · {job.parameters?.forceModelName} · {new Date(job.createdAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")} · {t("第 {start} 帧起，{count} 帧", { start: job.parameters?.frameStart, count: job.parameters?.frameCount })} · {t(jobPresentation(job).label)}</option>)}</select></label>
+      <button type="button" className="button secondary" disabled={!selectedJob} onClick={() => setRetry(value => value + 1)}><IconRefresh size={15}/>{t("刷新")}</button>
+      {onOpenJob && selectedJob ? <button type="button" className="button secondary" onClick={() => onOpenJob(selectedJob.id)}>{t(presentation.label)} · {t("查看日志")}</button> : null}
     </div> : null}
     {selectedJob && !result && !error && <p role="status">{t(running ? "小样任务进行中，结束后将自动读取结果。" : "正在核对小样、模型和原帧…")}</p>}
     {error ? <p role="status">{t(error.code === "MERGE_PREVIEW_PENDING" ? "小样尚未生成可读取回执；任务完成后会更新，或查看日志。" : error.message)}</p> : null}

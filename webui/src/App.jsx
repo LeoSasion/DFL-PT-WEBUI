@@ -167,11 +167,18 @@ export function App() {
   const [roleSide, setRoleSide] = useState("src");
   const [xsegSide, setXsegSide] = useState("dst");
   const [xsegDirty, setXsegDirty] = useState(false);
-  const { data: loadedWorkspace, loading: workspaceRefreshing, error: workspaceError,
-    refresh: refreshWorkspace, accept: setWorkspaceSnapshot } = useWorkspaceRead(runtimeApi.workspace);
   const workspaceScope = runtime.health?.runtime?.current?.workspace;
+  const workspaceRefreshKey = useMemo(
+    () => runtime.jobs.map((job) => `${job.id}:${job.state}:${job.endedAt ?? ""}:${Boolean(job.exitUnconfirmed)}`).join("|"),
+    [runtime.jobs],
+  );
+  const inventoryRevision = useMemo(() => ({ workspaceScope, workspaceRefreshKey, service: runtime.serviceState }),
+    [workspaceScope, workspaceRefreshKey, runtime.serviceState]);
+  const { data: loadedWorkspace, loading: workspaceRefreshing, error: workspaceError, current: inventoryCurrent,
+    refresh: refreshWorkspace, accept: setWorkspaceSnapshot } = useWorkspaceRead(runtimeApi.workspace, inventoryRevision);
   const workspaceSnapshot = loadedWorkspace?.root === workspaceScope ? loadedWorkspace : null;
   const [datasetFocus, setDatasetFocus] = useState(null);
+  const [queueReview, setQueueReview] = useState(null);
   const [xsegFocus, setXsegFocus] = useState(null);
   const [toolFocus, setToolFocus] = useState(null);
   const [snapshotSummary, setSnapshotSummary] = useState(null);
@@ -219,11 +226,6 @@ export function App() {
     const timeout = window.setTimeout(() => setToast({ message: "", tone: "success" }), 4200);
     return () => window.clearTimeout(timeout);
   }, [toast.message]);
-
-  const workspaceRefreshKey = useMemo(
-    () => runtime.jobs.map((job) => `${job.id}:${job.state}:${job.endedAt ?? ""}:${Boolean(job.exitUnconfirmed)}`).join("|"),
-    [runtime.jobs],
-  );
 
   useEffect(() => {
     if (runtime.serviceState === "online") void refreshWorkspace();
@@ -425,6 +427,8 @@ export function App() {
   useEffect(() => {
     navigationTouchedRef.current = false;
     setToolFocus(null);
+    setQueueReview(null);
+    setDatasetFocus(null);
     setModelSelection(null);
     setModelChoice(null);
     setRecoveryRequest(null);
@@ -644,8 +648,22 @@ export function App() {
     selectJob(id);
     setConsoleCollapsed(false);
   }, [selectJob]);
+  useEffect(() => {
+    if (queueReview && queueReview.nav !== activeNav) setQueueReview(null);
+  }, [activeNav, queueReview]);
+  const activeReview = queueReview?.nav === activeNav ? queueReview : null;
   const queueProps = {
-    jobs, commands, online: runtime.serviceState === "online", onRefresh: refreshRuntime, onLog: openJobLog,
+    jobs, commands, models: inventoryCurrent ? workspaceSnapshot?.models : undefined,
+    inventoryLoading: workspaceRefreshing || (!inventoryCurrent && !workspaceError), online: runtime.serviceState === "online",
+    onRefresh: () => Promise.all([refreshRuntime({ quiet: true }), refreshWorkspace()]), onLog: openJobLog,
+    onReview: target => {
+      if (runtime.serviceState !== "online" || !handleNavigate(target.nav)) return;
+      setQueueOpen(false);
+      const nonce = Date.now();
+      setQueueReview({ ...target, nonce });
+      if (target.nav === "tools") setToolFocus({ tab: "merge", nonce });
+      if (!target.previewId) void refreshWorkspace();
+    },
     onConfigure: (id, parameters) => {
       if (runtime.serviceState !== "online" || !commandById.has(id)) return;
       setQueueOpen(false);
@@ -905,7 +923,9 @@ export function App() {
   } else if (activeNav === "src" || activeNav === "dst") {
     mainContent = (
       <DatasetView
+        key={JSON.stringify([workspaceScope, activeNav, activeReview?.nonce])}
         side={activeNav}
+        onInventoryChange={refreshWorkspace}
         commands={commands}
         jobs={jobs}
         workspace={runtime.serviceState === "online" && !workspaceError ? workspaceSnapshot : null}
@@ -974,7 +994,8 @@ export function App() {
   } else if (activeNav === "merge") {
     mainContent = (
       <div className="merge-workflow-page">
-      <MergePreviewPanel key={workspaceScope} workspace={workspaceSnapshot} jobs={jobs} modelFamily={navigation.family}
+      <MergePreviewPanel key={JSON.stringify([workspaceScope, activeReview?.nonce])} initialJobId={activeReview?.previewId}
+        workspace={workspaceSnapshot} jobs={jobs} modelFamily={navigation.family}
         selectedModel={savedTrainingModel} onOpenCommand={openCommand} onOpenJob={openJobLog} onError={showError}/>
       <CommandCenterView
         title={t("模型应用")}

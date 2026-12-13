@@ -17,8 +17,24 @@ const preview = { id: "sample-1", commandId: "merge.preview_me", label: "ME", st
   createdAt: modifiedAt, endedAt: modifiedAt, controls: [], sequence: 1,
   parameters: { forceModelName: model.name, frameStart: 5, frameCount: 3 } };
 jobs = ready ? [preview] : [];
+if (new URLSearchParams(location.search).has("queue")) {
+  jobs = [
+    { ...preview, id: "sample-2", createdAt: "2026-12-12T02:00:00Z" },
+    preview,
+    { ...preview, id: "frames", commandId: "src.extract_frames", state: "failed", error: "Missing clip",
+      parameters: { outputExt: "png", fps: 24, unknown: "not displayed" } },
+    { ...preview, id: "faces", commandId: "dst.sort_faces", parameters: {} },
+    { ...preview, id: "copy", commandId: "src.extract_restored", parameters: { restorationTaskId: "rst-sample" } },
+    { ...preview, id: "creation", commandId: "train.me", parameters: {
+      forceModelName: model.name, silentStart: false, initializeFrom: "parent", resolution: 256 } },
+  ];
+  model.config = { resolution: 128, batch_size: 2 };
+}
 const media = window.__media = {
   saves: 0,
+  moves: [],
+  scans: [],
+  recovery: [],
   workspace: {
     root: projectRoot, models: ready ? [model] : [],
     materials: ready ? { src: clip("data_src.mp4"), dst: clip("data_dst.mp4") } : { dst: clip("data_dst.mp4") },
@@ -43,25 +59,48 @@ if (new URLSearchParams(location.search).has("publishing")) {
 }
 const alignedAssets = runtimeApi.alignedAssets;
 Object.assign(runtimeApi, {
+  trainingInputs: async () => ({ projectKey: projectRoot, sides: {
+    src: { path: "data_src/aligned", valid: true }, dst: { path: "data_dst/aligned", valid: true } } }),
+  bestFacesetPlans: async () => [],
   commands: async () => ${JSON.stringify(listCommands())},
   workspace: async () => {
+    if (media.pauseRead) await media.pauseRead;
     if (media.readFailed) throw new Error("Fixture read failure");
     return structuredClone(media.workspace);
   },
   alignedAssets: async (side, { offset = 0, limit = 200 } = {}) => {
+    media.scans.push(side);
     if (media.scanFailed) throw new Error("Fixture scan failure");
-    const total = media.paged ? 201 : 1;
+    const names = Array.from({ length: media.paged ? 201 : 1 }, (_, i) => side + "-test" + i + ".jpg")
+      .filter(name => !media.recovery.some(item => item.name === name));
+    const total = names.length;
     if (ready) return { side, total, offset, limit,
       items: Array.from({ length: Math.min(limit, total - offset) }, (_, index) => ({
-        name: side + "-test" + (offset + index) + ".jpg", imageUrl: "/frames/face", hasDflMetadata: Boolean(media.annotated),
+        name: names[offset + index], imageUrl: "/frames/face", hasDflMetadata: Boolean(media.annotated),
         polygonCount: 0, pointCount: 0,
       })) };
     return alignedAssets(side);
   },
+  alignedQuarantine: async side => {
+    const items = media.recovery.filter(item => item.side === side);
+    return { side, total: items.length, items, offset: 0, limit: 200 };
+  },
+  quarantineAligned: async (side, name) => {
+    media.moves.push([side, name]);
+    media.recovery.push({ side, name, token: "token-01", imageUrl: "/frames/face" });
+    if (media.lostResponse) throw new Error("No response");
+  },
+  restoreAligned: async (side, token, name) => {
+    media.moves.push([side, token, name]);
+    media.recovery = media.recovery.filter(item => item.token !== token);
+  },
   alignedAnnotation: async () => ({ width: 100, height: 100, polygons: [] }),
   saveAlignedAnnotation: async () => { media.saves++; return { polygonCount: 0 }; },
   materialArchives: async () => [],
-  mergePreview: async () => structuredClone(media.receipt),
+  mergePreview: async id => {
+    media.lastPreview = id;
+    return structuredClone(media.receipt);
+  },
 });
 `;
 
@@ -110,7 +149,7 @@ async function checkLayout(page) {
   const problems = await page.evaluate(() => {
     const clipped = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) clipped.push("page");
-    for (const element of document.querySelectorAll(".project-header, .stage-copy, .dataset-command-primary, .output-picker, .merge-modes, .runtime-console-header, .material-steps button")) {
+    for (const element of document.querySelectorAll(".project-header, .stage-copy, .dataset-command-primary, .output-picker, .merge-modes, .runtime-console-header, .material-steps button, .review-location, .queue-actions, .queue-results, .face-move-dialog")) {
       if (element.scrollWidth > element.clientWidth + 1) clipped.push(element.className);
     }
     const consoleArea = document.querySelector(".runtime-console").getBoundingClientRect();
@@ -126,6 +165,8 @@ async function responsive(page) {
   for (const [width, height] of [[1920, 1080], [1366, 768], [1024, 720], [1020, 720], [819, 576],
     [781, 630], [780, 630], [561, 800], [390, 844], [320, 640]]) {
     await page.setViewportSize({ width, height });
+    // Let matchMedia and the sidebar resize commit before measuring the new layout.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await checkLayout(page);
   }
   await page.setViewportSize(initial);
@@ -266,6 +307,143 @@ async function browseFaces(page, origin) {
   assert.equal(await page.locator(".dataset-context-action").isEnabled(), true);
 }
 
+async function reviewFaces(page, origin) {
+  await page.goto(origin + "/__workstation?lang=en&results");
+  await page.evaluate(() => { window.__media.paged = true; });
+  await navigate(page, 0, 1);
+  const active = page.locator(".asset-thumbnail.is-active");
+  const jump = page.locator(".review-position input");
+  await active.press("End");
+  await page.locator(".asset-thumbnail.is-active:focus").filter({ hasText: "src-test200.jpg" }).waitFor();
+  assert.equal(await jump.inputValue(), "201");
+  await page.keyboard.press("ArrowLeft");
+  await page.locator(".asset-thumbnail.is-active:focus").filter({ hasText: "src-test199.jpg" }).waitFor();
+  await jump.fill("202");
+  assert.ok(await page.locator(".review-position button").isDisabled());
+  await jump.press("Escape");
+  assert.equal(await jump.inputValue(), "200");
+  await jump.fill("12");
+  await jump.press("Enter");
+  await active.filter({ hasText: "src-test11.jpg" }).waitFor();
+  await page.locator(".asset-thumbnail.is-active:focus").waitFor();
+  await page.keyboard.press("ArrowRight");
+  await active.filter({ hasText: "src-test12.jpg" }).waitFor();
+  await page.keyboard.press("ArrowLeft");
+  await active.filter({ hasText: "src-test11.jpg" }).waitFor();
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.ok(await active.evaluate(tile => tile.querySelector("img").getBoundingClientRect().bottom
+    <= tile.getBoundingClientRect().bottom));
+  const action = page.locator(".dataset-context-action");
+  const dialog = page.locator(".face-move-dialog");
+  await action.click();
+  await dialog.locator("img[alt='src-test11.jpg']").waitFor();
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await page.evaluate(() => window.__media.moves), []);
+  await action.click();
+  await dialog.locator(".primary").click();
+  await active.filter({ hasText: "src-test12.jpg" }).waitFor();
+  assert.equal(await jump.inputValue(), "12");
+  await page.locator(".dataset-mode-toggle").click();
+  await action.click();
+  assert.match(await dialog.innerText(), /token-01/);
+  await dialog.locator(".primary").click();
+  await page.locator(".asset-browser-empty").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.__media.moves),
+    [["src", "src-test11.jpg"], ["src", "token-01", "src-test11.jpg"]]);
+  await page.locator(".dataset-mode-toggle").click();
+  await page.evaluate(() => { window.__media.lostResponse = true; });
+  await action.click();
+  await dialog.locator(".primary").click();
+  await page.locator(".dataset-view [role=alert]").waitFor();
+  assert.ok(await action.isDisabled());
+  assert.equal(await page.locator(".asset-preview-actions button:enabled").count(), 0);
+  await page.locator(".dataset-header-actions button").click();
+  await page.locator(".dataset-view [role=alert]").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".dataset-mode-count").innerText(), "1");
+  assert.equal(await page.evaluate(() => window.__media.moves.length), 3);
+}
+
+async function reviewQueueInventory(page, origin) {
+  await page.goto(origin + "/__workstation?lang=en&results&queue");
+  await page.locator(".environment-badge svg").waitFor({ state: "attached" });
+  await page.locator(".queue-trigger").click();
+  const queue = page.locator(".queue-dialog");
+  const search = queue.locator("input");
+  await search.fill("creation");
+  const configure = queue.getByRole("button", { name: "Reconfigure" });
+  await configure.and(page.locator(":enabled")).waitFor();
+  await page.evaluate(() => {
+    const media = window.__media;
+    const fixture = window.__trainingFixture;
+    const creation = fixture.jobs.find(job => job.id === "creation");
+    media.pauseRead = new Promise(resolve => { media.releaseRead = resolve; });
+    media.readFailed = true;
+    media.workspace.models.push({ ...media.workspace.models[0], name: "later" });
+    fixture.replaceJobs([{ ...creation, id: "sample-only", parameters: {
+      ...creation.parameters, forceModelName: "later", debugSamples: true,
+    } }, ...fixture.jobs]);
+  });
+  // The next job poll sees a completed task before the new inventory arrives.
+  await search.fill("sample-only");
+  await queue.getByText(/Checking saved models/).waitFor();
+  assert.ok(await configure.isDisabled());
+  await page.evaluate(() => window.__media.releaseRead());
+  await queue.getByText(/Model list unavailable/).waitFor();
+  assert.ok(await configure.isDisabled());
+  await page.evaluate(() => {
+    window.__media.pauseRead = null;
+    window.__media.readFailed = false;
+  });
+  await queue.getByRole("button", { name: "Refresh", exact: true }).click();
+  await configure.click();
+  const resolution = page.locator(".task-wizard [id$='-resolution']");
+  assert.equal(await resolution.inputValue(), "128");
+  assert.ok(await resolution.isDisabled());
+  assert.ok(await page.locator(".task-wizard [id$='-debugSamples']").isChecked());
+  await page.keyboard.press("Escape");
+  await page.locator(".task-wizard").waitFor({ state: "hidden" });
+}
+
+async function reviewQueue(page, origin) {
+  await page.goto(origin + "/__workstation?lang=en&results&queue");
+  await page.locator(".environment-badge svg").waitFor({ state: "attached" });
+  const trigger = page.locator(".queue-trigger");
+  await trigger.click();
+  const queue = page.locator(".queue-dialog");
+  const search = queue.locator("input");
+  await search.fill("missing clip");
+  await queue.locator("summary").click();
+  assert.equal(await queue.locator("dd").count(), 2);
+  assert.doesNotMatch(await queue.innerText(), /not displayed/);
+  await search.fill("nonsense");
+  await queue.locator(".finder-empty button").click();
+  assert.equal(await search.inputValue(), "");
+  const restored = queue.locator("article").filter({ hasText: "data_src/aligned_restored/rst-sample" });
+  await restored.waitFor();
+  assert.equal(await restored.locator(".queue-review").count(), 0);
+  await responsive(page);
+  await search.fill("creation");
+  await queue.getByRole("button", { name: "Reconfigure" }).click();
+  const resolution = page.locator(".task-wizard [id$='-resolution']");
+  assert.equal(await resolution.inputValue(), "128");
+  assert.ok(await resolution.isDisabled());
+  await page.keyboard.press("Escape");
+  await page.locator(".task-wizard").waitFor({ state: "hidden" });
+  await trigger.click();
+  await search.fill("Completed sample-1");
+  await queue.locator(".queue-review").click();
+  await page.locator(".merge-review").waitFor();
+  assert.equal(await page.locator(".merge-preview-controls select").inputValue(), "sample-1");
+  assert.equal(await page.evaluate(() => window.__media.lastPreview), "sample-1");
+  await trigger.click();
+  await queue.locator("article").filter({ hasText: "dst" }).locator(".queue-review").click();
+  await page.locator(".asset-thumbnail.is-active").filter({ hasText: "dst-test0.jpg" }).waitFor();
+  await page.evaluate(() => { window.__media.scans = []; });
+  await navigate(page, 0, 1);
+  await page.locator(".asset-thumbnail.is-active").filter({ hasText: "src-test0.jpg" }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.__media.scans), ["src"]);
+}
+
 async function staleAnnotations(page, origin) {
   await page.goto(origin + "/__workstation?lang=zh&results");
   await page.evaluate(() => { window.__media.annotated = true; window.__media.paged = true; });
@@ -389,6 +567,9 @@ test("non-training media workflows use only the isolated UI fixture", { timeout:
   for (const [name, run] of [
     ["import confirmation, dataset tools, scan errors and side-specific extraction", prepareMedia],
     ["phone navigation and retained faces after a failed refresh", browseFaces],
+    ["keyboard paging, quarantine, restore and ambiguous move responses", reviewFaces],
+    ["inspect job settings and open the exact sample or current side", reviewQueue],
+    ["ME reconfiguration waits for a fresh inventory and preserves sample-only intent on retry", reviewQueueInventory],
     ["XSeg blocks saving to stale JPGs until a successful rescan", staleAnnotations],
     ["workspace read errors and last good inventory survive page changes", staleWorkspace],
     ["a live delivery must not be described as a failed export", publishing],

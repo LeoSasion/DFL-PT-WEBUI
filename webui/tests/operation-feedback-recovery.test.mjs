@@ -7,6 +7,26 @@ import { withRequestDeadline } from "../src/runtime/request-deadline.js";
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const response = data => ({ ok: true, status: 200, json: async () => ({ ok: true, data }) });
 const running = { id: "op-recovery", status: "running", current: 3, total: 10, percent: 30 };
+
+test("a stalled face move stops waiting without retrying or losing the recovery token", async t => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, ...options });
+    return new Promise(() => {});
+  });
+  for (const move of [
+    signal => runtimeApi.quarantineAligned("src", "a b.jpg", { signal }),
+    signal => runtimeApi.restoreAligned("dst", "token-01", "a b.jpg", { signal }),
+  ]) {
+    await assert.rejects(withRequestDeadline(move, { timeoutMs: 15 }), { code: "RUNTIME_REQUEST_TIMEOUT" });
+  }
+  assert.deepEqual(calls.map(call => call.url), [
+    "/api/assets/src/aligned/a%20b.jpg/quarantine",
+    "/api/assets/dst/quarantine/token-01/a%20b.jpg/restore",
+  ]);
+  assert.ok(calls.every(call => call.method === "POST" && call.signal.aborted));
+});
+
 function scheduler() {
   const queue = [];
   return {

@@ -528,9 +528,9 @@ export const runtimeApi = {
     `/api/assets/${side}/alignment-backups/${encodeURIComponent(token)}/${encodeURIComponent(name)}/restore`,
     { method: "POST" },
   ),
-  quarantineAligned: (side, name) => request(
+  quarantineAligned: (side, name, { signal } = {}) => request(
     `/api/assets/${side}/aligned/${encodeURIComponent(name)}/quarantine`,
-    { method: "POST" },
+    { method: "POST", signal },
   ),
   quarantineAlignedBatch: (side, names, review, { signal, requestTimeoutMs = 30_000 } = {}) => withRequestDeadline(activeSignal => request(
     `/api/assets/${side}/aligned/quarantine-batch`,
@@ -546,9 +546,9 @@ export const runtimeApi = {
     `/api/assets/${side}/quarantine/${encodeURIComponent(token)}`
       + `/${encodeURIComponent(name)}/annotation`,
   ),
-  restoreAligned: (side, token, name) => request(
+  restoreAligned: (side, token, name, { signal } = {}) => request(
     `/api/assets/${side}/quarantine/${encodeURIComponent(token)}/${encodeURIComponent(name)}/restore`,
-    { method: "POST" },
+    { method: "POST", signal },
   ),
   importVideo: uploadVideo,
   videoTimeline: (side) => request(`/api/tools/video/${side}/timeline`),

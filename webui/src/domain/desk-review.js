@@ -1,4 +1,6 @@
 import { activeJobStates, isFailedJob, jobPresentation } from "./job-presentation.js";
+import { taskModels, taskOutputLocations } from "./task-configuration.js";
+import { resumeModelParameters } from "./training-context.js";
 
 export function videoSelectionIssue(files) {
   if (files.length !== 1) return "请一次选择一个视频文件。";
@@ -21,13 +23,14 @@ export function queueGroup(job) {
   return ["succeeded", "cancelled"].includes(job.state) ? "finished" : "attention";
 }
 
-export function filterJobs(jobs, filter, search) {
+export function filterJobs(jobs, filter, search, t = label => label) {
   const terms = search.trim().toLowerCase().split(/\s+/);
   const counts = { all: 0, active: 0, attention: 0, finished: 0 };
   const matched = [];
   for (const job of jobs) {
+    const status = job.exitUnconfirmed ? "退出未确认" : jobPresentation(job).label;
     const text = [job.label, job.shortLabel, job.id, job.commandId, job.parameters?.forceModelName,
-      jobPresentation(job).label, job.state, job.error].join(" ").toLowerCase();
+      status, t(status), job.state, job.error].join(" ").toLowerCase();
     if (!terms.every(term => text.includes(term))) continue;
     const group = queueGroup(job);
     counts.all += 1;
@@ -35,6 +38,46 @@ export function filterJobs(jobs, filter, search) {
     if (filter === "all" || group === filter) matched.push(job);
   }
   return { counts, matched };
+}
+
+// Only preview receipts are tied to a job. Dataset and delivery views show
+// the current project, which may have changed since this task completed.
+export function jobReviewTarget(job) {
+  if (job.state !== "succeeded" || job.exitUnconfirmed || job.parameters?.dryRun) return null;
+  const id = job.commandId;
+  if (["merge.preview_me", "merge.preview_tae"].includes(id)) {
+    return { nav: "merge", previewId: job.id, label: "查看本次小样" };
+  }
+  if (["merge.me", "merge.tae"].includes(id)) return { nav: "tools", label: "检查当前合成帧" };
+  if (id?.startsWith("encode.")) return { nav: "export", label: "查看当前成片" };
+  for (const side of ["src", "dst"]) {
+    if ([side + ".extract_faces", side + ".sort_faces",
+      "xseg.apply_" + side, "xseg." + side + "_apply_builtin"].includes(id)) {
+      return { nav: side, label: "查看当前人脸" };
+    }
+  }
+  return null;
+}
+
+// Restored extractions are separate datasets. The aligned browser only
+// reads the original faces, so show the recorded destination instead.
+export function restoredOutput(job, command) {
+  if (job.state !== "succeeded" || job.exitUnconfirmed || job.parameters?.dryRun
+    || !job.parameters?.restorationTaskId || !["src.extract_restored", "dst.extract_restored"].includes(command?.id)) return null;
+  return taskOutputLocations(command, {}, job.parameters).paths[0];
+}
+
+export function jobSettings(job, command, t) {
+  if (!command || !["extract", "sort", "merge", "encode", "video", "dataset"].includes(command.category)) return [];
+  const rows = [];
+  for (const field of command.parameters ?? []) {
+    const value = job.parameters?.[field.id];
+    if (field.hidden || !field.label || value === "" || !["string", "boolean", "number"].includes(typeof value)) continue;
+    const option = field.options?.find(item => item.value === value);
+    const display = typeof value === "boolean" ? t(value ? "是" : "否") : option ? t(option.label) : String(value);
+    rows.push({ id: field.id, label: t(field.label), display });
+  }
+  return rows;
 }
 
 export function jobRecoveryHint(job) {
@@ -46,10 +89,25 @@ export function jobRecoveryHint(job) {
   return null;
 }
 
-export function reusableParameters(job, commands) {
-  if (!["succeeded", "failed", "cancelled", "orphaned"].includes(job.state) || job.exitUnconfirmed) return null;
+export function canReconfigure(job) {
+  return ["succeeded", "failed", "cancelled", "orphaned"].includes(job.state) && !job.exitUnconfirmed;
+}
+
+export function reusableParameters(job, commands, models) {
+  if (!canReconfigure(job)) return null;
   const command = commands.find(item => item.id === job.commandId);
   if (!command) return null;
+  if (command.id === "train.me" && !Array.isArray(models)) return null;
+  if (command.id === "train.me" && job.parameters?.forceModelName && !job.parameters.silentStart) {
+    // This creation job may have saved its own checkpoint. Reopen that
+    // checkpoint using the same runtime-only overrides as Continue.
+    const saved = taskModels(command, models).find(model => model.name === job.parameters.forceModelName);
+    if (saved) return {
+      ...resumeModelParameters(job, saved),
+      debugSamples: job.parameters.debugSamples === true,
+      stopAtTarget: job.parameters.stopAtTarget === true,
+    };
+  }
   // Reuse only fields that still belong to the registered command. Never
   // propagate an approval, evaluation digest or destructive reset option.
   const values = {};
