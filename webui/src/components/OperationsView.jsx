@@ -21,6 +21,7 @@ import {
   IconRefresh,
   IconRestore,
   IconRotateClockwise,
+  IconSearch,
   IconShieldCheck,
   IconSparkles,
   IconTrash,
@@ -897,6 +898,8 @@ export function DatasetView({
   side,
   commands,
   jobs,
+  workspace,
+  onOpenMedia,
   focusItem,
   focusNonce,
   onFocusConsumed,
@@ -907,6 +910,7 @@ export function DatasetView({
   onNotice,
   editMasks = false,
   onOpenRoles,
+  onOpenTools,
   onSideChange,
   onMaskDirtyChange,
 }) {
@@ -923,6 +927,7 @@ export function DatasetView({
   const [annotationError, setAnnotationError] = useState(null);
   const [annotationLoading, setAnnotationLoading] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [readError, setReadError] = useState(null);
   const [datasetAction, setDatasetAction] = useState(null);
   const [maskClipboard, setMaskClipboard] = useState([]);
   const [maskDirty, setMaskDirtyState] = useState(false);
@@ -995,6 +1000,7 @@ export function DatasetView({
         return false;
       }
       resetAnnotation();
+      setReadError(null);
       setAssets(nextAssets);
       setQuarantine(nextQuarantine);
       collectionOffsetsRef.current = {
@@ -1016,16 +1022,17 @@ export function DatasetView({
       ));
       return { assets: nextAssets, quarantine: nextQuarantine };
     } catch (error) {
-      if (requestId === refreshRequestRef.current && sideRef.current === side) onError(error);
+      if (requestId === refreshRequestRef.current && sideRef.current === side) setReadError(error);
       return false;
     } finally {
       if (requestId === refreshRequestRef.current && sideRef.current === side) setLoading(false);
     }
-  }, [editMasks, onError, resetAnnotation, side]);
+  }, [editMasks, resetAnnotation, side]);
 
   useEffect(() => {
     refreshRequestRef.current += 1;
     collectionOffsetsRef.current = { workspace: 0, recovery: 0 };
+    setReadError(null);
     setAssets(null);
     setQuarantine(null);
     setDatasetMode("workspace");
@@ -1136,11 +1143,12 @@ export function DatasetView({
       const nextOffset = direction < 0
         ? Math.max(0, workspaceOffset - datasetPageSize)
         : workspaceOffset + datasetPageSize;
-      resetAnnotation();
-      setMaskDirty(false);
       const result = await refresh({ workspaceOffset: nextOffset });
       const nextItem = direction < 0 ? result?.assets?.items.at(-1) : result?.assets?.items[0];
-      if (nextItem && sideRef.current === side) setWorkspaceSelectedName(nextItem.name);
+      if (result && sideRef.current === side) {
+        setMaskDirty(false);
+        if (nextItem) setWorkspaceSelectedName(nextItem.name);
+      }
       return;
     }
     resetAnnotation();
@@ -1165,10 +1173,8 @@ export function DatasetView({
     if (!previousItem?.hasDflMetadata) return null;
     return runtimeApi.alignedAnnotation(side, previousItem.name);
   };
-  const sideCommands = commands.filter((command) => (
-    command.side === side
-    && (command.category === "dataset" || command.category === "extract" || command.category === "sort")
-  ));
+  const shortcuts = ["extract_frames", "extract_faces", "sort_faces"]
+    .map(id => commands.find(command => command.id === side + "." + id)).filter(Boolean);
 
   const switchDatasetMode = (nextMode) => {
     if (nextMode === datasetMode || !confirmDiscardMask()) return;
@@ -1183,19 +1189,14 @@ export function DatasetView({
     setMaskDirty(false);
   };
 
-  const changePage = (direction) => {
+  const changePage = async (direction) => {
     if (loading || !confirmDiscardMask()) return;
     const nextOffset = Math.max(0, activeOffset + (direction * datasetPageSize));
     if (nextOffset === activeOffset) return;
-    resetAnnotation();
-    setMaskDirty(false);
-    if (datasetMode === "recovery") {
-      setRecoverySelectedKey(null);
-      void refresh({ recoveryOffset: nextOffset });
-    } else {
-      setWorkspaceSelectedName(null);
-      void refresh({ workspaceOffset: nextOffset });
-    }
+    // Keep the current selection and annotation until refresh commits a new page.
+    const result = await refresh(datasetMode === "recovery"
+      ? { recoveryOffset: nextOffset } : { workspaceOffset: nextOffset });
+    if (result && sideRef.current === side) setMaskDirty(false);
   };
 
   const quarantineSelected = async () => {
@@ -1276,10 +1277,14 @@ export function DatasetView({
             </div>
           )}
           <button className="button secondary" type="button" onClick={() => void refreshDataset()} disabled={loading}>
-            <IconRefresh size={15} />{loading ? t("扫描中") : t("刷新")}
+            <IconRefresh size={15} />{loading ? t("扫描中") : readError ? t("重试") : t("刷新")}
           </button>
         </div>
       </header>
+      {readError && <div className="workspace-read-error" role="alert">
+        <strong>{t(assets ? "数据集刷新失败，当前显示上次读取的内容。" : "无法读取数据集，请重试。")}</strong>
+        <p>{t(readError.message)}</p>
+      </div>}
       {editMasks ? <section className="mask-workflow-guidance" aria-label={t("遮罩处理方式")}>
         <header><strong>{t("手工修正")}</strong><details><summary>{t("查看遮罩用途")}</summary><div className="workflow-guidance">
           <div><strong>{t("手工修正")}</strong><p>{t("逐张修正 include / exclude 多边形。已有人工标注与已应用遮罩分别显示，保存后再检查边缘。")}</p></div>
@@ -1314,12 +1319,14 @@ export function DatasetView({
             {onOpenRoles ? <button type="button" className="dataset-person-entry" onClick={() => onOpenRoles(side)}><IconPhoto size={16}/>{t("选择人物")}</button> : null}
             {datasetMode === "workspace" ? (
               <>
-                {sideCommands.slice(0, 6).map((command) => (
-                  <button type="button" key={command.id} onClick={() => onOpenCommand(command.id)}>
+                {shortcuts.map((command) => (
+                  <button type="button" className="dataset-shortcut" key={command.id} title={command.label} onClick={() => onOpenCommand(command.id)}>
                     <IconPlayerPlay size={14} />{command.shortLabel}
                   </button>
                 ))}
-                <span>{t("{count} 个数据集命令已接入", { count: sideCommands.length })}</span>
+                <button type="button" aria-haspopup="dialog" onClick={() => onOpenTools(side)}>
+                  <IconSearch size={15} />{t("{side} 全部工具", { side: side.toUpperCase() })}
+                </button>
               </>
             ) : (
               <div className="dataset-recovery-summary">
@@ -1341,13 +1348,13 @@ export function DatasetView({
             >
               {datasetMode === "workspace" ? <IconShieldCheck size={15} /> : <IconPhoto size={15} />}
               {datasetMode === "workspace" ? t("恢复区") : t("工作区")}
-              {datasetMode === "workspace" && <span className="dataset-mode-count">{quarantine?.total ?? 0}</span>}
+              {datasetMode === "workspace" && <span className="dataset-mode-count">{quarantine?.total ?? "—"}</span>}
             </button>
             <button
               className={datasetMode === "workspace" ? "dataset-context-action is-danger" : "dataset-context-action is-restore"}
               type="button"
               onClick={() => void (datasetMode === "workspace" ? quarantineSelected() : restoreSelected())}
-              disabled={!selected || activeCollection?.side !== side || Boolean(datasetAction)}
+              disabled={!selected || activeCollection?.side !== side || loading || Boolean(readError || datasetAction)}
             >
               {datasetMode === "workspace" ? <IconArchive size={15} /> : <IconRestore size={15} />}
               {datasetMode === "workspace" ? t("隔离") : t("恢复")}
@@ -1356,6 +1363,12 @@ export function DatasetView({
         </div>
       )}
 
+      {!activeItems.length ? (
+        !loading && !readError && activeCollection?.total === 0
+          ? <EmptyDataset side={side} recovery={datasetMode === "recovery"} workspace={workspace}
+              onOpenMedia={onOpenMedia} onOpenCommand={onOpenCommand} />
+          : <div id="dataset-browser-panel" />
+      ) : <>
       <details className="dataset-layout-controls"><summary>{t("调整查看面板")}</summary><label>{t("查看面板宽度")}<input type="range" min="280" max="680" step="20" value={detailWidth} aria-label={t("查看面板宽度")} onChange={event => { const value = Number(event.target.value); setDetailWidth(value); try { localStorage.setItem("dfl.dataset-detail-width", String(value)); } catch { /* The layout still works without storage. */ } }}/><output>{detailWidth} px</output></label></details>
       <div id="dataset-browser-panel" className={`dataset-layout ${editMasks ? "is-mask-editor" : "is-browser"}`} style={{ "--dataset-inspector-width": `${detailWidth}px` }}>
         <aside className="asset-browser">
@@ -1412,11 +1425,6 @@ export function DatasetView({
                 </small>
               </button>
             ))}
-            {!loading && !activeItems.length && (
-              <div className="asset-browser-empty">
-                {datasetMode === "recovery" ? t("恢复区暂无图片。") : t("尚未生成 aligned JPG。")}
-              </div>
-            )}
           </div>
           <div className="asset-browser-pager" role="navigation" aria-label={t("素材分页") }>
             <button
@@ -1459,11 +1467,11 @@ export function DatasetView({
                 ) : (
                   <AnnotationCanvas
                     side={side}
-                  item={selected}
-                  annotation={annotation}
-                  clipboard={maskClipboard}
-                  locked={loading}
-                  onClipboardChange={setMaskClipboard}
+                    item={selected}
+                    annotation={annotation}
+                    clipboard={maskClipboard}
+                    locked={loading || Boolean(readError)}
+                    onClipboardChange={setMaskClipboard}
                     onNavigate={navigateAsset}
                     onLoadPrevious={loadPreviousAnnotation}
                     onDirtyChange={setMaskDirty}
@@ -1494,8 +1502,34 @@ export function DatasetView({
           )}
         </section>
       </div>
+      </>}
     </section>
   );
+}
+
+function EmptyDataset({ side, recovery, workspace, onOpenMedia, onOpenCommand }) {
+  const { t } = useI18n();
+  const name = side.toUpperCase();
+  const frames = workspace?.datasets?.[side + "Frames"]?.count;
+  const video = workspace?.materials?.[side];
+  const command = frames > 0 ? "extract_faces" : frames === 0 && video ? "extract_frames" : null;
+  return <div className="asset-browser-empty" id="dataset-browser-panel">
+    {recovery ? <>
+      <IconShieldCheck size={28} />
+      <strong>{t("恢复区暂无图片。")}</strong>
+      <span>{t("隔离的图片会显示在这里，可按需恢复到原数据集。")}</span>
+    </> : <>
+      <IconPhoto size={28} />
+      <strong>{t("{side} 暂无对齐人脸", { side: name })}</strong>
+      <span>{command === "extract_faces" ? t("已有 {count} 张视频帧，切脸后可在这里检查人脸。", { count: frames.toLocaleString() })
+        : command === "extract_frames" ? t("已导入视频，请先提帧，再从视频帧中提取人脸。")
+        : t("检查 {side} 视频或帧序列，切脸后可在这里检查人脸。", { side: name })}</span>
+      <button type="button" className="button primary" onClick={() => command ? onOpenCommand(side + "." + command) : onOpenMedia()}>
+        {command === "extract_faces" ? t("配置 {side} 切脸", { side: name })
+          : command === "extract_frames" ? t("配置 {side} 提帧", { side: name }) : t("检查工作区素材")}
+      </button>
+    </>}
+  </div>;
 }
 
 export function ModelSummaryAside({ workspace, trainingJob, savedModel, onSelectModel }) {

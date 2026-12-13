@@ -4,13 +4,14 @@ import { useI18n } from "../i18n.jsx";
 import { searchTools } from "../domain/tool-search.js";
 import { useDialogFocus } from "./Overlays.jsx";
 
-export function ToolFinder({ commands, online, onClose, onSelect }) {
+export function ToolFinder({ commands, online, onClose, onSelect, datasetSide }) {
   const { t } = useI18n();
   const { dialogRef, initialFocusRef } = useDialogFocus(true, onClose);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const list = useRef(null);
-  const results = searchTools(online ? commands : [], query, t);
+  const results = searchTools(online ? commands : [], query, t, datasetSide);
+  const label = datasetSide ? t("搜索 {side} 数据集工具", { side: datasetSide.toUpperCase() }) : t("搜索工具和任务");
   const active = Math.min(index, results.length - 1);
   useEffect(() => {
     list.current.children[active]?.scrollIntoView({ block: "nearest" });
@@ -27,14 +28,14 @@ export function ToolFinder({ commands, online, onClose, onSelect }) {
   }
   return (
     <div className="modal-backdrop finder-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="tool-finder" ref={dialogRef} role="dialog" aria-modal="true" aria-label={t("搜索工具和任务")}>
+      <section className="tool-finder" ref={dialogRef} role="dialog" aria-modal="true" aria-label={label}>
         <header>
           <IconSearch size={20}/>
           <input ref={initialFocusRef} type="text" role="combobox" autoComplete="off" aria-autocomplete="list"
-            aria-label={t("搜索工具和任务")} aria-expanded="true" aria-controls="finder-options"
+            aria-label={label} aria-expanded="true" aria-controls="finder-options"
             aria-activedescendant={active >= 0 ? "finder-item-" + active : undefined}
             value={query} onChange={event => { setQuery(event.target.value); setIndex(0); }} onKeyDown={handleKey}
-            placeholder={t("搜索工具和任务，例如 DST 相似")} />
+            placeholder={datasetSide ? label : t("搜索工具和任务，例如 DST 相似")} />
           <button type="button" className="icon-button quiet" onClick={onClose} aria-label={t("关闭")}><IconX size={18}/></button>
         </header>
         <div className="finder-info" role="status">

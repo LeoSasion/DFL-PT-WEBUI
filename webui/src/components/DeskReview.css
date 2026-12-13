@@ -94,8 +94,17 @@
   .console-command-actions { margin-left: auto; gap: 5px; }
 }
 @media (max-width: 560px) {
-  .runtime-console .runtime-console-header { gap: 4px; padding-inline: 5px; }
+  .runtime-console .runtime-console-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 4px;
+    padding: 6px 5px;
+  }
   .runtime-console .runtime-console-header .runtime-badge { display: none; }
   .runtime-console-header .console-command-actions .button { padding-inline: 7px; }
-  .runtime-console-header .job-state-badge { white-space: nowrap; max-width: 82px; overflow: hidden; }
+  .runtime-console-header .job-state-badge { white-space: normal; max-width: 98px; overflow-wrap: anywhere; padding-inline: 5px; }
+  .runtime-console-header .console-title-button { gap: 3px; min-width: 0; }
+}
+@media (max-width: 360px) {
+  .runtime-console-header .console-title-button svg:first-child { display: none; }
 }

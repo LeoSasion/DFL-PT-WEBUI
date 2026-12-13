@@ -4,6 +4,7 @@ import {
   IconChartDots3,
   IconCheck,
   IconChevronRight,
+  IconCopy,
   IconFileExport,
   IconFolder,
   IconLayoutDashboard,
@@ -60,13 +61,13 @@ function useDesktopUiScale() {
 }
 
 const navItems = [
-  { id: "overview", label: "训练总览", icon: IconLayoutDashboard },
-  { id: "video", label: "素材管理", icon: IconFolder },
+  { id: "overview", label: "训练总览", compact: "总览", icon: IconLayoutDashboard },
+  { id: "video", label: "素材管理", compact: "素材", icon: IconFolder },
   { id: "src", label: "SRC 数据", icon: IconUsers },
   { id: "dst", label: "DST 数据", icon: IconUsers },
   { id: "xseg", label: "XSeg 遮罩", icon: IconMasksTheater, tone: "violet" },
   { id: "training", label: "模型训练", icon: IconBoxModel2 },
-  { id: "diagnostics", label: "质量诊断", icon: IconChartDots3 },
+  { id: "diagnostics", label: "质量诊断", compact: "诊断", icon: IconChartDots3 },
   { id: "merge", label: "模型应用", icon: IconStack2 },
   { id: "export", label: "视频导出", icon: IconFileExport },
   { id: "tools", label: "工具", icon: IconTool },
@@ -92,11 +93,13 @@ export function BrandBar() {
 export function Sidebar({ activeNav, onNavigate }) {
   const { t } = useI18n();
   const currentGroup = getNavigationWorkflowGroup(activeNav);
-  const renderItem = ({ id, label, icon: Icon, tone }) => (
+  const renderItem = ({ id, label, compact, icon: Icon, tone }) => (
     <button className={`nav-item ${activeNav === id ? "is-active" : ""} ${tone === "violet" ? "is-violet" : ""}`}
       key={id} type="button" aria-label={t(label)} data-label={t(label)} title={t(label)}
       aria-current={activeNav === id ? "page" : undefined} onClick={() => onNavigate(id, t(label))}>
-      <Icon size={20} stroke={1.8} /><span>{t(label)}</span>
+      <Icon size={20} stroke={1.8} />
+      <span>{t(label)}</span>
+      {compact && <span className="compact-nav-label">{t(compact)}</span>}
     </button>
   );
   return (
@@ -130,7 +133,7 @@ export function Sidebar({ activeNav, onNavigate }) {
   );
 }
 
-export function ProjectHeader({ projectName, workspacePath, serviceState, telemetry, onNewTask, onSearch, onMenu, onProjectMenu }) {
+export function ProjectHeader({ projectName, workspacePath, serviceState, telemetry, onNewTask, onSearch, onMenu, onProjectMenu, onCopyPath }) {
   const { language, setLanguage, t } = useI18n();
   const serviceOnline = serviceState === "online";
   const gpu = telemetry?.gpus?.[0];
@@ -138,12 +141,19 @@ export function ProjectHeader({ projectName, workspacePath, serviceState, teleme
     <header className="project-header">
       <div className="project-copy">
         <div className="project-title-row">
-          <h1 title={`DFL-PT-WEBUI${projectName ? ` · ${projectName}` : ""}`}><button className="project-switch-button" type="button" aria-label={t("打开项目菜单")} aria-haspopup="dialog" onClick={onProjectMenu}>{projectName || "DFL-PT-WEBUI"}<IconChevronRight size={17}/></button></h1>
+          <h1 title={`DFL-PT-WEBUI${projectName ? ` · ${projectName}` : ""}`}>
+            <button className="project-switch-button" type="button" aria-label={t("打开项目菜单")} aria-haspopup="dialog" onClick={onProjectMenu}>
+              <span>{projectName || "DFL-PT-WEBUI"}</span><IconChevronRight size={17}/>
+            </button>
+          </h1>
         </div>
         <div className="workspace-path">
           <span>{t("项目目录")}</span>
-          <code>{workspacePath}</code>
-          <IconFolder size={15} stroke={1.7} />
+          <code title={workspacePath}>{workspacePath}</code>
+          {onCopyPath && <button type="button" className="project-path-copy"
+            aria-label={t("复制项目目录")} title={t("复制项目目录")} onClick={onCopyPath}>
+            <IconCopy size={15} stroke={1.7} />
+          </button>}
         </div>
       </div>
       <div className="project-actions">
@@ -220,7 +230,8 @@ export function WorkflowBar({ activeNav = "overview", selectedStage, stageStates
           : actualState === "active"
             ? t("进行中")
             : actualState === "available" ? t("检测到已有产物")
-            : actualState === "unconfirmed" ? t("本次保存未确认")
+            : actualState === "delivery" ? t("发布待恢复")
+            : actualState === "unconfirmed" ? t(stage.id === "encode" ? "退出未确认" : "本次保存未确认")
             : actualState === "failed"
               ? t("失败")
               : actualState === "review" ? t("待复核") : t(stage.id === "mask" ? "可选" : "未运行");
@@ -255,6 +266,10 @@ export function WorkflowBar({ activeNav = "overview", selectedStage, stageStates
 
 export function AppShell({ children, activeNav, onNavigate }) {
   const uiScale = useDesktopUiScale();
+  useEffect(() => {
+    // Compact pages share the document scroller, unlike the desktop panels.
+    if (window.innerWidth <= DESKTOP_BREAKPOINT && window.scrollY) window.scrollTo(0, 0);
+  }, [activeNav]);
   const isScaled = Math.abs(uiScale - 1) > 0.001;
   const scaleStyle = isScaled
     ? {

@@ -4,6 +4,7 @@ import {
   IconArchive,
   IconBoxModel2,
   IconCheck,
+  IconChevronRight,
   IconFile,
   IconHistory,
   IconMovie,
@@ -42,10 +43,45 @@ function formatDuration(seconds) {
     .join(":");
 }
 
+function MaterialSteps({ side, material, frames, faces, role, busy, onOpenCommand, onOpenDataset, onOpenRoles }) {
+  const { t, language } = useI18n();
+  const hasFrames = frames > 0;
+  const hasFaces = faces > 0;
+  if (!material && !hasFrames && !hasFaces && !role) return null;
+  const name = side.toUpperCase();
+  const count = value => Number.isFinite(value) ? value.toLocaleString(language === "zh" ? "zh-CN" : "en-US") : "—";
+  const steps = [
+    { label: t("视频帧"), value: count(frames), action: t("配置提帧"),
+      disabled: !material || busy, next: !hasFrames && !hasFaces,
+      open: () => onOpenCommand(`${side}.extract_frames`) },
+    { label: t("对齐人脸"), value: count(faces), action: t(hasFaces ? "查看人脸" : "配置切脸"),
+      disabled: !hasFaces && (!hasFrames || busy), next: hasFrames && !hasFaces,
+      open: () => hasFaces ? onOpenDataset(side) : onOpenCommand(`${side}.extract_faces`) },
+    { label: t("人物"), value: role?.name || "—",
+      state: role ? t(role.current ? "已复核" : "待复核") : null,
+      action: t("选择 {side} 人物", { side: name }), disabled: !hasFaces, next: hasFaces && !role?.current,
+      open: () => onOpenRoles(side) },
+  ];
+  return <div className="material-steps" role="group" aria-label={t("{side} 素材处理", { side: name })}>
+    {steps.map(step => <button type="button" key={step.label} disabled={step.disabled} onClick={step.open}
+      className={step.next && !step.disabled ? "is-next" : undefined}>
+      <span>{step.label}</span>
+      <strong title={String(step.value)}>{step.value}</strong>
+      {step.state && <small className={role.current ? "is-current" : "is-stale"}>{step.state}</small>}
+      <span>{step.action}<IconChevronRight size={14} aria-hidden="true" /></span>
+    </button>)}
+  </div>;
+}
+
 function MaterialSlot({
   side,
   material,
-  hasAlignedFaces,
+  frames,
+  faces,
+  role,
+  onOpenCommand,
+  onOpenDataset,
+  onOpenRoles,
   busy,
   uploading,
   historyBusy,
@@ -60,6 +96,7 @@ function MaterialSlot({
   const inputRef = useRef(null);
   const [dragging, setDragging] = useState(false);
   const [selectionError, setSelectionError] = useState(null);
+  const [previewFailed, setPreviewFailed] = useState(null);
   const choose = files => {
     if (busy) return;
     const issue = videoSelectionIssue(files);
@@ -88,6 +125,7 @@ function MaterialSlot({
         ref={inputRef}
         className="visually-hidden"
         type="file"
+        tabIndex={-1}
         disabled={busy}
         aria-label={t("选择 {side} 视频文件", { side: side.toUpperCase() })}
         accept=".mp4,.mov,.avi,.mkv,.m4v,.webm"
@@ -102,24 +140,28 @@ function MaterialSlot({
           <h3>{label}</h3>
         </div>
         <span className={`readiness-dot ${material ? "is-ready" : "is-missing"}`}>
-          {material ? t("已导入") : t("缺少素材")}
+          {material ? t("已导入") : t(frames > 0 || faces > 0 ? "无原视频" : "缺少素材")}
         </span>
       </div>
       {material ? (
         <div className="material-overview">
-          <video
+          {previewFailed === materialVersion ? <div className="material-preview-error" role="status">
+            {t("浏览器无法播放此素材。可重试预览或检查本地文件。")}
+            <button type="button" className="text-button" onClick={() => setPreviewFailed(null)}>{t("重试预览")}</button>
+          </div> : <video
             key={materialVersion}
             className="material-preview"
             controls
             muted
             playsInline
             preload="metadata"
-            poster={hasAlignedFaces ? `/api/assets/${side}/poster?v=${materialVersion}` : undefined}
+            poster={faces > 0 ? `/api/assets/${side}/poster?v=${materialVersion}` : undefined}
             src={`/api/workspace/materials/${side}?v=${materialVersion}`}
             aria-label={t("{side} 素材预览", { side: side.toUpperCase() })}
-          />
+            onError={() => setPreviewFailed(materialVersion)}
+          />}
           <div className="material-details">
-            <strong>{material.name}</strong>
+            <strong title={material.name}>{material.name}</strong>
             <dl>
               <div><dt>{t("时长")}</dt><dd>{formatDuration(material.durationSeconds)}</dd></div>
               <div><dt>{t("分辨率")}</dt><dd>{material.width ? `${material.width} × ${material.height}` : "—"}</dd></div>
@@ -129,21 +171,22 @@ function MaterialSlot({
           </div>
         </div>
       ) : (
-        <div className="material-empty">
-          <IconUpload size={24} />
-          <p>{t("导入后会保存为固定的 data_{side}.* 素材。", { side })}</p>
-        </div>
+        <button type="button" className="material-empty" disabled={busy} onClick={() => inputRef.current?.click()}>
+          <strong><IconUpload size={18} />{t("导入 {side} 视频", { side: side.toUpperCase() })}</strong>
+          <span>{t(side === "src" ? "选择提供人脸的视频" : "选择需要替换人物的视频")}</span>
+          <small>{t("也可拖入单个视频，确认后导入 {side}。", { side: side.toUpperCase() })}</small>
+        </button>
       )}
       {selectionError && <p role="alert" className="material-selection-error">{t(selectionError)}</p>}
       <div className="material-slot-actions">
-        <button
+        {material && <button
           className="button secondary material-import"
           type="button"
           onClick={() => inputRef.current?.click()}
           disabled={busy}
         >
-          <IconUpload size={15} />{uploading ? t("正在导入…") : material ? t("更换") : t("导入")}
-        </button>
+          <IconUpload size={15} />{uploading ? t("正在导入…") : t("更换")}
+        </button>}
         <button
           className="button secondary material-history-trigger"
           type="button"
@@ -157,7 +200,8 @@ function MaterialSlot({
             : archiveCount == null ? t("查看恢复历史") : t("恢复历史（{count}）", { count: archiveCount })}
         </button>
       </div>
-      {!busy && <p className="drop-hint">{t("也可拖入单个视频，确认后导入 {side}。", { side: side.toUpperCase() })}</p>}
+      {material && !busy && <p className="drop-hint">{t("也可拖入单个视频，确认后导入 {side}。", { side: side.toUpperCase() })}</p>}
+      <MaterialSteps {...{ side, material, frames, faces, role, busy, onOpenCommand, onOpenDataset, onOpenRoles }} />
       {uploading ? (
         <LoadingProgress
           compact
@@ -360,10 +404,11 @@ function ReadinessItem({ label, value, ready, optional }) {
   );
 }
 
-export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, onWorkspaceChange, jobs, onOpenJob, onOpenRoles, selectedModel, onSelectModel,
+export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jobs, onOpenJob, onOpenRoles, selectedModel, onSelectModel,
+  workspace, loading, workspaceError, refresh, exportJob,
+  onOpenCommand, onOpenDataset, onOpenOutputs, guide,
   recoveryRequest, onRecoveryHandled }) {
   const { language, t } = useI18n();
-  const { data: workspace, loading, error: workspaceError, refresh } = useWorkspaceRead(runtimeApi.workspace, onWorkspaceChange);
   const srcHistory = useWorkspaceRead(() => runtimeApi.materialArchives("src"));
   const dstHistory = useWorkspaceRead(() => runtimeApi.materialArchives("dst"));
   const histories = { src: srcHistory, dst: dstHistory };
@@ -425,14 +470,6 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
   useEffect(() => {
     if (serviceOnline) void refreshEverything();
   }, [refreshEverything, serviceOnline]);
-
-  const completedJobsKey = (jobs ?? []).filter(job => job.endedAt).map(job => `${job.id}:${job.endedAt}`).join("|");
-  const lastCompletedJobs = useRef(completedJobsKey);
-  useEffect(() => {
-    if (lastCompletedJobs.current === completedJobsKey) return;
-    lastCompletedJobs.current = completedJobsKey;
-    if (serviceOnline) void refresh();
-  }, [completedJobsKey, serviceOnline, refresh]);
 
   // While a request is in flight, navigation inside the app may continue but
   // unloading the document would interrupt upload and discard its response.
@@ -547,13 +584,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
     );
   }
 
-  const data = workspace ?? {
-    materials: {},
-    datasets: {},
-    readiness: {},
-    models: [],
-    outputs: [],
-  };
+  const data = workspace;
   const readiness = [
     {
       label: t("视频帧"),
@@ -596,15 +627,16 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
   return (
     <section className="workspace-manager">
       <header className="workspace-manager-header">
-        <div>
-          <span>{t("本地素材、模型与输出")}</span>
-          <h2>{t("工作区管理")}</h2>
-          <code>{data.root}</code>
-        </div>
+        <h2>{t("工作区管理")}</h2>
+        {(exportJob || data.videoDeliveryPending || data.outputs?.length > 0) && <button type="button" className="button secondary"
+          onClick={onOpenOutputs}><IconMovie size={16} />
+          {exportJob ? t("查看导出任务") : data.videoDeliveryPending ? t("检查未完成的导出") : t("查看项目成果")}<IconChevronRight size={14} />
+        </button>}
         <button className="button secondary" type="button" onClick={() => void refreshEverything()} disabled={loading}>
           <IconRefresh size={15} />{loading ? t("扫描中") : t("刷新")}
         </button>
       </header>
+      {guide}
       {workspaceError ? <div className="workspace-read-error" role="alert"><strong>{t("工作区刷新失败，当前显示上次读取的内容。")}</strong><p>{t(workspaceError.message)}</p></div> : null}
       {activeJobCount > 0 ? <p className="workspace-mutation-hint">{t("任务运行期间暂不可更换或恢复视频，等待任务结束后即可操作。")}</p> : null}
       {loading && !importing ? (
@@ -637,37 +669,26 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
       <div className="workspace-layout">
         <div className="workspace-primary">
           <div className="material-grid">
-            <MaterialSlot
-              side="src"
-              material={data.materials.src}
-              hasAlignedFaces={data.datasets.srcFaces?.count > 0}
+            {["src", "dst"].map(side => <MaterialSlot
+              key={side}
+              side={side}
+              material={data.materials[side]}
+              frames={data.datasets[`${side}Frames`]?.count}
+              faces={data.datasets[`${side}Faces`]?.count}
+              role={data.roles?.[side]}
+              onOpenCommand={onOpenCommand}
+              onOpenDataset={onOpenDataset}
+              onOpenRoles={onOpenRoles}
               busy={materialBusy}
               historyBusy={actionBusy}
-              uploading={importing === "src"}
-              progress={importing === "src" ? importProgress : null}
-              archiveCount={srcHistory.data?.length}
-              archivesLoading={srcHistory.loading}
-              archivesError={srcHistory.error}
+              uploading={importing === side}
+              progress={importing === side ? importProgress : null}
+              archiveCount={histories[side].data?.length}
+              archivesLoading={histories[side].loading}
+              archivesError={histories[side].error}
               onImport={handleImport}
-              onOpenHistory={side => { setHistorySide(side); void histories[side].refresh(); }}
-            />
-            <MaterialSlot
-              side="dst"
-              material={data.materials.dst}
-              hasAlignedFaces={data.datasets.dstFaces?.count > 0}
-              busy={materialBusy}
-              historyBusy={actionBusy}
-              uploading={importing === "dst"}
-              progress={importing === "dst" ? importProgress : null}
-              archiveCount={dstHistory.data?.length}
-              archivesLoading={dstHistory.loading}
-              archivesError={dstHistory.error}
-              onImport={handleImport}
-              onOpenHistory={side => { setHistorySide(side); void histories[side].refresh(); }}
-            />
-          </div>
-          <div className="workspace-person-actions"><p>{t("SRC 提供人脸；DST 是需要替换人物的视频。")}</p>
-            {["src","dst"].map(side => <button key={side} type="button" className="button secondary" disabled={!(data.datasets[`${side}Faces`]?.count > 0)} onClick={() => onOpenRoles?.(side)}>{t("选择 {side} 人物",{side:side.toUpperCase()})}{data.roles?.[side]?.name ? ` · ${data.roles[side].name}` : ""}</button>)}
+              onOpenHistory={() => { setHistorySide(side); void histories[side].refresh(); }}
+            />)}
           </div>
 
           <section className="readiness-section">
@@ -690,7 +711,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
             <div className={`workspace-model ${isSelectedModel(model) ? "is-primary" : ""}`} key={`${model.type}-${model.name}`}>
               <div>
                 <span className={`model-type is-${model.type.toLowerCase()}`}>{model.type === "TAE" ? "TAEQI2.1" : model.type}</span>
-                <strong>{model.name}</strong>
+                <strong title={model.name}>{model.name}</strong>
               </div>
               <dl>
                 <div><dt>{t("文件")}</dt><dd>{model.fileCount}</dd></div>
@@ -710,7 +731,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
       </div>
 
       <section className="workspace-outputs">
-        <OutputGallery workspace={data} jobs={jobs} onError={onError} onNotice={onNotice} onOpenJob={onOpenJob}/>
+        <OutputGallery workspace={data} jobs={jobs} exportJob={exportJob} onError={onError} onNotice={onNotice} onOpenJob={onOpenJob}/>
         <div className="workspace-archive-row">
           <p>{t("归档只移动已结束任务的日志目录，不会删除素材、模型或输出。")}</p>
           <button className="button secondary" type="button" onClick={handleArchive} disabled={actionBusy || !completedJobCount}>

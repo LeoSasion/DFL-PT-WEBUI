@@ -29,7 +29,7 @@ export function pairedCommands(commands) {
   return [...groups.values()].flat();
 }
 
-export function searchTools(commands, query, t) {
+export function searchTools(commands, query, t, datasetSide) {
   const pages = [
     { id: "queue", label: t("任务队列与恢复"), shortLabel: "历史 终端 日志 失败 重试 jobs history logs", target: "queue" },
     { id: "environment", label: t("工具链检查"), shortLabel: "环境 依赖 版本 CUDA PyTorch Python FFmpeg FFprobe XSeg YOLO TUFA", target: "environment" },
@@ -46,7 +46,10 @@ export function searchTools(commands, query, t) {
       }
     }
   }
-  return [...searchTaskCommands(pages, query), ...searchTaskCommands(commands, query).map(command => ({
+  const entries = datasetSide ? pages.filter(page => page.side === datasetSide) : pages;
+  const tasks = datasetSide ? commands.filter(command => command.side === datasetSide
+    && ["dataset", "extract", "sort"].includes(command.category)) : commands;
+  return [...searchTaskCommands(entries, query), ...searchTaskCommands(tasks, query).map(command => ({
     id: command.id, label: command.label, side: command.side, target: "command",
   }))];
 }

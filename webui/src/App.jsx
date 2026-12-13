@@ -29,6 +29,8 @@ import {
 import { useI18n } from "./i18n.jsx";
 import { runtimeApi } from "./runtime/api.js";
 import { useRuntime } from "./runtime/useRuntime.js";
+import { useWorkspaceRead } from "./runtime/useWorkspaceRead.js";
+import { blockingExport } from "./domain/output-review.js";
 import { useTrainingHistory } from "./runtime/useTrainingHistory.js";
 import { activeJobStates as activeStates, isFailedJob } from "./domain/job-presentation.js";
 import { currentTrainingIteration, getNextWorkflowStep, getUsageReadiness, getWorkflowArtifactState, getTrainingSaveStatus } from "./domain/workflow-readiness.js";
@@ -140,14 +142,14 @@ export function App() {
   const [queueOpen, setQueueOpen] = useState(false);
   const [revealJob, setRevealJob] = useState(null);
   const openQueue = useCallback(() => setQueueOpen(true), []);
-  const [finderOpen, setFinderOpen] = useState(false);
+  const [finderScope, setFinderScope] = useState(null);
   useEffect(() => {
     const onKey = event => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
           !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k" ||
           event.target.closest?.(".xterm") || document.querySelector('[aria-modal="true"], dialog[open]')) return;
       event.preventDefault();
-      setFinderOpen(true);
+      setFinderScope("all");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -165,7 +167,8 @@ export function App() {
   const [roleSide, setRoleSide] = useState("src");
   const [xsegSide, setXsegSide] = useState("dst");
   const [xsegDirty, setXsegDirty] = useState(false);
-  const [loadedWorkspace, setWorkspaceSnapshot] = useState(null);
+  const { data: loadedWorkspace, loading: workspaceRefreshing, error: workspaceError,
+    refresh: refreshWorkspace, accept: setWorkspaceSnapshot } = useWorkspaceRead(runtimeApi.workspace);
   const workspaceScope = runtime.health?.runtime?.current?.workspace;
   const workspaceSnapshot = loadedWorkspace?.root === workspaceScope ? loadedWorkspace : null;
   const [datasetFocus, setDatasetFocus] = useState(null);
@@ -198,6 +201,7 @@ export function App() {
   );
   const selectLocalizedJobs = useMemo(createLocalizedJobSelector, []);
   const jobs = useMemo(() => selectLocalizedJobs(runtime.jobs, commandById), [commandById, runtime.jobs, selectLocalizedJobs]);
+  const exportJob = blockingExport(jobs);
   const selectedJob = useMemo(
     () => jobs.find((job) => job.id === runtime.selectedJobId) ?? null,
     [jobs, runtime.selectedJobId],
@@ -217,22 +221,17 @@ export function App() {
   }, [toast.message]);
 
   const workspaceRefreshKey = useMemo(
-    () => runtime.jobs.map((job) => `${job.id}:${job.state}:${job.endedAt ?? ""}`).join("|"),
+    () => runtime.jobs.map((job) => `${job.id}:${job.state}:${job.endedAt ?? ""}:${Boolean(job.exitUnconfirmed)}`).join("|"),
     [runtime.jobs],
   );
 
   useEffect(() => {
-    if (runtime.serviceState !== "online") return undefined;
-    let cancelled = false;
-    void runtimeApi.workspace().then((value) => {
-      if (!cancelled) setWorkspaceSnapshot(value);
-    }).catch((error) => {
-      if (!cancelled) showToast(t(error.message), "warning");
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [runtime.health?.runtime?.current?.workspace, runtime.serviceState, showToast, t, workspaceRefreshKey]);
+    if (runtime.serviceState === "online") void refreshWorkspace();
+  }, [workspaceScope, runtime.serviceState, workspaceRefreshKey, refreshWorkspace]);
+
+  useEffect(() => {
+    if (workspaceError) showError(workspaceError);
+  }, [workspaceError, showError]);
 
   const runAction = useCallback(async (action, successMessage, progressLabel = t("正在处理本地请求…")) => {
     setPendingAction(progressLabel);
@@ -299,6 +298,13 @@ export function App() {
           : t("可选：至少两个快照用于趋势比较"),
       };
     }
+    if (task.id === "export" && exportJob) {
+      return { ...task, state: exportJob.exitUnconfirmed ? "waiting" : "active",
+        time: t(exportJob.exitUnconfirmed ? "退出未确认" : "导出任务正在运行") };
+    }
+    if (task.id === "export" && workspaceSnapshot?.videoDeliveryPending) {
+      return { ...task, state: "waiting", time: t("发布待恢复") };
+    }
     const commandIds = pipelineCommandMap[task.id] ?? [];
     const matchingJobs = jobs.filter((candidate) => commandIds.includes(candidate.commandId));
     const latestJobs = task.id === "me" ? [trainingJob].filter(Boolean)
@@ -347,7 +353,7 @@ export function App() {
                 ? t("部分完成")
                 : t("未运行"),
     };
-  }), [diagnosticSnapshotCount, jobs, t, workspaceSnapshot, trainingJob, navigation.state, savedTrainingModel]);
+  }), [diagnosticSnapshotCount, jobs, t, workspaceSnapshot, trainingJob, navigation.state, savedTrainingModel, exportJob]);
 
   const workflowStates = useMemo(() => {
     const stateFor = (commandId, artifactReady = false) => {
@@ -386,23 +392,29 @@ export function App() {
       train: stateFor(trainingJob?.commandId ?? "train.me", Boolean(savedTrainingModel) || navigation.state === "ambiguous"),
       diagnose: diagnosticSnapshotCount >= 2 ? "done" : "waiting",
       merge: stateFor(latestWorkflowJob(jobs, pipelineCommandMap.merge)?.commandId ?? "merge.me", artifacts.exportConfiguredReady),
-      encode: latestEncoding ? stateFor(latestEncoding.commandId, artifacts.encodedAvailable) : artifacts.encodedAvailable ? "available" : "waiting",
+      encode: exportJob ? (exportJob.exitUnconfirmed ? "unconfirmed" : "active")
+        : workspaceSnapshot?.videoDeliveryPending ? "delivery"
+        : latestEncoding ? stateFor(latestEncoding.commandId, artifacts.encodedAvailable) : artifacts.encodedAvailable ? "available" : "waiting",
     };
-  }, [diagnosticSnapshotCount, jobs, workspaceSnapshot, trainingJob, savedTrainingModel, navigation.state]);
+  }, [diagnosticSnapshotCount, jobs, workspaceSnapshot, trainingJob, savedTrainingModel, navigation.state, exportJob]);
 
   const nextWorkflowStep = useMemo(
-    () => getNextWorkflowStep(
-      workspaceSnapshot,
-      diagnosticSnapshotCount,
-      Boolean(
-        evaluationJob?.commandId === "train.me"
-        && ["starting", "running", "waiting_input"].includes(evaluationJob.state)
-        && evaluationJob.controls?.includes("evaluate"),
-      ),
-      usageReadiness,
-      navigation,
-    ),
-    [diagnosticSnapshotCount, evaluationJob, usageReadiness, workspaceSnapshot, navigation],
+    () => {
+      if (workspaceError) return { label: "重新读取", target: "refresh" };
+      if (exportJob) return { label: "查看导出任务", target: "export" };
+      return getNextWorkflowStep(
+        workspaceSnapshot,
+        diagnosticSnapshotCount,
+        Boolean(
+          evaluationJob?.commandId === "train.me"
+          && ["starting", "running", "waiting_input"].includes(evaluationJob.state)
+          && evaluationJob.controls?.includes("evaluate"),
+        ),
+        usageReadiness,
+        navigation,
+      );
+    },
+    [diagnosticSnapshotCount, evaluationJob, usageReadiness, workspaceSnapshot, navigation, workspaceError, exportJob],
   );
 
   useEffect(() => {
@@ -554,6 +566,7 @@ export function App() {
   }, [handleNavigate, navigation.family, selection, trainingJob, workspaceScope]);
   const activateRecommendedAction = useCallback(() => {
     if (nextWorkflowStep.pending) return;
+    if (nextWorkflowStep.target === "refresh") return void refreshWorkspace();
     if (nextWorkflowStep.target === "choose-merge") return openCommand("merge");
     if (nextWorkflowStep.target === "choose-training") return openCommand("train");
     if (nextWorkflowStep.target === "settings") { setSettingsFocus({ target: "environment", request: Date.now() }); handleNavigate("settings", t("运行时与恢复")); return; }
@@ -569,7 +582,7 @@ export function App() {
     if (nextWorkflowStep.target === "roles") { handleNavigate("workflow.roles",t("选择人物")); setSelectedStage("clean"); return; }
     if (navigation.state === "recovery") return openRecovery();
     handleNavigate("video", t("工作区"));
-  }, [handleNavigate, navigation.state, nextWorkflowStep, openCommand, openRecovery, t]);
+  }, [handleNavigate, navigation.state, nextWorkflowStep, openCommand, openRecovery, refreshWorkspace, t]);
   const consoleRecommendedAction = useMemo(() => ({
     label: t(nextWorkflowStep.label),
     commandId: nextWorkflowStep.commandId,
@@ -836,16 +849,24 @@ export function App() {
     onOpenModels: openModelDirectory,
   }), [openModelDirectory, runtime.telemetry, trainingHistory.error, trainingHistory.points, trainingHistory.retry, trainingJob]);
 
+  const firstUseGuide = <FirstUseGuide readiness={usageReadiness} workspace={workspaceSnapshot}
+    project={runtime.health?.project} nextStep={nextWorkflowStep} onNext={activateRecommendedAction}
+    onMaterialsPage={activeNav === "video"} onProjects={() => setProjectPickerOpen(true)} />;
   let mainContent;
   if (activeNav === "video") {
     mainContent = (
       <WorkspaceView
         key={runtime.health?.runtime?.current?.workspace}
+        guide={firstUseGuide}
+        onOpenCommand={openCommand}
+        onOpenDataset={openDatasetSample}
+        onOpenOutputs={() => handleNavigate("export")}
         serviceOnline={runtime.serviceState === "online"}
         onError={showError}
         onNotice={showToast}
         onArchived={handleArchivedJobs}
-        onWorkspaceChange={setWorkspaceSnapshot}
+        workspace={workspaceSnapshot} loading={workspaceRefreshing} workspaceError={workspaceError}
+        refresh={refreshWorkspace} exportJob={exportJob}
         jobs={jobs}
         onOpenJob={openJobLog}
         onOpenRoles={openRoles}
@@ -887,11 +908,14 @@ export function App() {
         side={activeNav}
         commands={commands}
         jobs={jobs}
+        workspace={runtime.serviceState === "online" && !workspaceError ? workspaceSnapshot : null}
+        onOpenMedia={() => handleNavigate("video")}
         focusItem={datasetFocus?.side === activeNav ? datasetFocus.sample : null}
         focusNonce={datasetFocus?.side === activeNav ? datasetFocus.nonce : null}
         onFocusConsumed={consumeDatasetFocus}
         onOpenXSeg={openXSegSample}
         onOpenRoles={openRoles}
+        onOpenTools={setFinderScope}
         onOpenTool={openDatasetImageTool}
         onOpenCommand={openCommand}
         onError={showError}
@@ -904,6 +928,8 @@ export function App() {
         side={xsegSide}
         commands={commands}
         jobs={jobs}
+        workspace={runtime.serviceState === "online" && !workspaceError ? workspaceSnapshot : null}
+        onOpenMedia={() => handleNavigate("video")}
         editMasks
         focusItem={xsegFocus?.side === xsegSide ? xsegFocus.sample : null}
         focusNonce={xsegFocus?.side === xsegSide ? xsegFocus.nonce : null}
@@ -963,6 +989,8 @@ export function App() {
   } else if (activeNav === "export") {
     mainContent = (
       <ExportView workspace={workspaceSnapshot} commands={commands} jobs={jobs} onOpenCommand={openCommand}
+        online={runtime.serviceState === "online"} refreshing={workspaceRefreshing} workspaceError={workspaceError}
+        onRefresh={refreshWorkspace} onOpenMedia={() => handleNavigate("video")} exportJob={exportJob}
         onOpenJob={openJobLog} onError={showError} onNotice={showToast}/>
     );
   } else if (activeNav === "tools") {
@@ -1011,17 +1039,15 @@ export function App() {
         <ProjectHeader
           projectName={runtime.health?.project?.name}
           workspacePath={workspacePath}
+          onCopyPath={workspaceScope ? () => handleCopyText(workspaceScope, t("项目目录已复制")) : null}
           serviceState={runtime.serviceState}
           telemetry={runtime.telemetry}
           onNewTask={openNewTask}
-          onSearch={() => setFinderOpen(true)}
+          onSearch={() => setFinderScope("all")}
           onProjectMenu={() => setProjectPickerOpen(true)}
           onMenu={() => handleNavigate("video",t("工作区"))}
         />
         <ReleaseStrip release={releaseState.release} onOpen={() => { setSettingsFocus({ target: "release", request: Date.now() }); handleNavigate("settings", t("版本与反馈")); }} />
-        <div className="narrow-screen-notice" role="status">
-          {t("紧凑布局 · 页面可上下滚动")}
-        </div>
         {runtime.serviceState === "loading" ? (
           <LoadingProgress
             className="global-loading-progress"
@@ -1047,9 +1073,7 @@ export function App() {
             onSelectStage={handleStageSelect}
           />
         )}
-        {["video", "workflow.frames", "workflow.faces", "workflow.roles"].includes(activeNav) && (
-          <FirstUseGuide readiness={usageReadiness} workspace={workspaceSnapshot} project={runtime.health?.project} nextStep={nextWorkflowStep} onNext={activateRecommendedAction} onProjects={() => { setSettingsFocus({ target: "projects", request: Date.now() }); handleNavigate("settings", t("受管项目工作区")); }} />
-        )}
+        {["workflow.frames", "workflow.faces", "workflow.roles"].includes(activeNav) && firstUseGuide}
         <div className="route-content"><Suspense
           fallback={(
             <div className="route-loading-state">
@@ -1114,10 +1138,11 @@ export function App() {
         </div>
       </main>
       {queueOpen && <TaskQueueDialog key={workspaceScope} {...queueProps} onClose={() => setQueueOpen(false)}/>}
-      {finderOpen && <ToolFinder commands={commands} online={runtime.serviceState === "online"}
-        onClose={() => setFinderOpen(false)}
+      {finderScope && <ToolFinder commands={commands} online={runtime.serviceState === "online"}
+        datasetSide={finderScope === "all" ? null : finderScope}
+        onClose={() => setFinderScope(null)}
         onSelect={item => {
-          setFinderOpen(false);
+          setFinderScope(null);
           if (item.target === "command") {
             if (runtime.serviceState === "online" && commandById.has(item.id)) openCommand(item.id);
           } else if (item.target === "queue") {

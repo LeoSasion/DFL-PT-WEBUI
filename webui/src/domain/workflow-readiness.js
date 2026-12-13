@@ -111,9 +111,13 @@ export function getNextWorkflowStep(workspace, snapshotCount = 0, canEvaluate = 
   if (!workspace) return { stage: "material", task: "extract", label: "读取项目与素材状态", target: "workspace", pending: true };
   const readiness = workspace.readiness ?? {};
   const artifacts = getWorkflowArtifactState(workspace);
+  if (workspace.videoDeliveryPending) return { stage: "encode", task: "export", label: "检查未完成的导出", target: "export" };
   // An existing deliverable remains useful without original training inputs or
   // two diagnostics snapshots. Full navigation is available independently.
   if (artifacts.encodedAvailable) return { stage: "encode", task: "export", label: "查看项目成果", target: "export" };
+  if (artifacts.exportConfiguredReady && workspace.materials && !workspace.materials.dst) {
+    return { stage: "material", task: "extract", label: "导入 DST 素材", target: "workspace" };
+  }
   if (artifacts.exportConfiguredReady) return environment.toolsReady === false
     ? { stage: "encode", task: "export", label: "检查导出工具资源与运行环境", target: "settings" }
     : { stage: "encode", task: "export", label: "导出母版与播放版", commandId: "encode.quality" };

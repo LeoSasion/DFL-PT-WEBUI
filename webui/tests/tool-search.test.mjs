@@ -14,6 +14,19 @@ test("catalog pairs are ordered by operation without changing registry order", (
   }
 });
 const search = query => searchTools(commands, query, label => label);
+test("dataset tool picker includes the entire selected side and keeps native review available offline", () => {
+  for (const side of ["src", "dst"]) {
+    const lookup = (query, online = true) => searchTools(online ? commands : [], query, label => label, side);
+    const entries = lookup("");
+    assert.ok(entries.every(entry => entry.side === side));
+    const expected = commands.filter(command => command.side === side && ["extract", "dataset", "sort"].includes(command.category));
+    assert.deepEqual(entries.filter(entry => entry.target === "command").map(entry => entry.id), expected.map(command => command.id));
+    assert.equal(lookup("metadata_restore")[0].id, side + ".metadata_restore");
+    assert.equal(lookup("相似", false)[0].focus.mode, "similarity");
+    assert.ok(lookup("", false).every(entry => entry.target === "tools"));
+    assert.deepEqual(lookup(side === "src" ? "dst" : "src"), []);
+  }
+});
 test("file-changing commands show actual targets and the terminal deletion defaults before submission", () => {
   for (const side of ["src", "dst"]) {
     const lookup = id => commands.find(command => command.id === id);

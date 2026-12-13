@@ -323,7 +323,7 @@ function ConsoleDockComponent({
   return (
     <section className={`console-dock runtime-console ${collapsed ? "is-collapsed" : ""}`} aria-labelledby="console-title">
       <div className="runtime-console-header">
-        <button className="console-title-button" type="button" onClick={onToggle}>
+        <button className="console-title-button" type="button" aria-expanded={!collapsed} onClick={onToggle}>
           <IconTerminal2 size={17} stroke={1.8} />
           <strong id="console-title">{t("终端监视器")}</strong>
           <span>{collapsed ? t("展开") : t("收起")}</span>

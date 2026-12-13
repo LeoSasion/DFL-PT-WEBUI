@@ -1,0 +1,417 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { listCommands } from "../server/command-registry.mjs";
+import { startWorkstationFixture } from "./workstation-fixture.mjs";
+
+const fixture = `
+const ready = new URLSearchParams(location.search).has("results");
+const modifiedAt = "2026-12-12T01:00:00Z";
+const clip = name => ({ name, path: "demo/" + name, modifiedAt, width: 512, height: 512,
+  durationSeconds: 2, bytes: 20480, extension: name.slice(-4), url: "/clips/" + name });
+const model = { type: "ME", name: "fixture-model", format: "me-pytorch", ready: true,
+  files: ["me.pt"], fileCount: 2, bytes: 2048, modifiedAt };
+const preview = { id: "sample-1", commandId: "merge.preview_me", label: "ME", state: "succeeded",
+  createdAt: modifiedAt, endedAt: modifiedAt, controls: [], sequence: 1,
+  parameters: { forceModelName: model.name, frameStart: 5, frameCount: 3 } };
+jobs = ready ? [preview] : [];
+const media = window.__media = {
+  saves: 0,
+  workspace: {
+    root: projectRoot, models: ready ? [model] : [],
+    materials: ready ? { src: clip("data_src.mp4"), dst: clip("data_dst.mp4") } : { dst: clip("data_dst.mp4") },
+    datasets: Object.fromEntries(["srcFrames", "dstFrames", "srcFaces", "dstFaces", "merged", "mergedMask"]
+      .map(key => [key, { count: ready || key === "srcFrames" ? 12 : 0 }])),
+    roles: ready ? { src: { current: true, name: "A" }, dst: { current: false, name: "B" } } : {},
+    readiness: { me: ready, frames: ready, faces: ready, materials: ready, merged: ready, frameIdsMatch: ready, encoded: ready },
+    outputs: ready ? ["result.mp4", "result_mask.mp4", "result.nut", "result_mask.nut"].map(clip) : [],
+  },
+  receipt: {
+    jobId: preview.id, status: "complete", completeCount: 3, outputLocation: "demo",
+    preview: { modelClass: "ME", modelName: model.name, frameStart: 5, frameCount: 3, totalSourceFrames: 12 },
+    items: [5, 6, 7].map(n => ({ name: n + ".png", sourceUrl: "/frames/source" + n,
+      mergedUrl: "/frames/merged" + n, maskUrl: "/frames/mask" + n })),
+  },
+};
+if (new URLSearchParams(location.search).has("publishing")) {
+  media.workspace.videoDeliveryPending = { commandId: "encode.quality" };
+  const uncertain = new URLSearchParams(location.search).has("uncertain");
+  jobs = [{ ...preview, id: "live-export", commandId: "encode.quality", exitUnconfirmed: uncertain,
+    state: uncertain ? "orphaned" : "running", endedAt: null }];
+}
+const alignedAssets = runtimeApi.alignedAssets;
+Object.assign(runtimeApi, {
+  commands: async () => ${JSON.stringify(listCommands())},
+  workspace: async () => {
+    if (media.readFailed) throw new Error("Fixture read failure");
+    return structuredClone(media.workspace);
+  },
+  alignedAssets: async (side, { offset = 0, limit = 200 } = {}) => {
+    if (media.scanFailed) throw new Error("Fixture scan failure");
+    const total = media.paged ? 201 : 1;
+    if (ready) return { side, total, offset, limit,
+      items: Array.from({ length: Math.min(limit, total - offset) }, (_, index) => ({
+        name: side + "-test" + (offset + index) + ".jpg", imageUrl: "/frames/face", hasDflMetadata: Boolean(media.annotated),
+        polygonCount: 0, pointCount: 0,
+      })) };
+    return alignedAssets(side);
+  },
+  alignedAnnotation: async () => ({ width: 100, height: 100, polygons: [] }),
+  saveAlignedAnnotation: async () => { media.saves++; return { polygonCount: 0 }; },
+  materialArchives: async () => [],
+  mergePreview: async () => structuredClone(media.receipt),
+});
+`;
+
+// Only local, tracked tutorial videos are served. Seeking needs the same byte
+// range responses as the workstation. All other API or write attempts fail.
+async function intercept(page, origin, issues) {
+  const clips = new Map();
+  for (const name of ["result.mp4", "result_mask.mp4"]) {
+    clips.set(name, await readFile(new URL("../../docs/tutorials/me-e2e-20261212/media/" + name, import.meta.url)));
+  }
+  await page.route("**/*", route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin === origin && request.method() === "GET") {
+      const file = url.pathname;
+      if (file.startsWith("/frames/") || /^\/api\/assets\/(src|dst)\/poster$/.test(file)) {
+        const width = file === "/frames/mismatch" ? 150 : file.endsWith("5") ? 40 : file.endsWith("7") ? 200 : 100;
+        return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="100"><rect width="100%" height="100%" fill="teal"/></svg>' });
+      }
+      const video = /^\/api\/workspace\/materials\/(src|dst)$/.test(file) ? clips.get("result.mp4")
+        : file.startsWith("/clips/") && clips.get(file.slice(7));
+      if (video) {
+        const range = request.headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+        if (!range) return route.fulfill({ contentType: "video/mp4", body: video });
+        const start = Number(range[1]);
+        const end = Math.min(Number(range[2] || video.length - 1), video.length - 1);
+        return route.fulfill({ status: 206, contentType: "video/mp4", body: video.subarray(start, end + 1),
+          headers: { "Accept-Ranges": "bytes", "Content-Range": `bytes ${start}-${end}/${video.length}` } });
+      }
+      if (!file.startsWith("/api/")) return route.continue();
+    }
+    issues.push(request.method() + " " + url.href);
+    return route.abort();
+  });
+}
+
+async function navigate(page, groupIndex, itemIndex) {
+  await page.locator(".environment-badge svg").waitFor({ state: "attached" });
+  const group = page.locator(".sidebar-group").nth(groupIndex);
+  const button = group.locator(".nav-item").nth(itemIndex);
+  if (!await button.isVisible()) await group.locator(".sidebar-group-title").click();
+  await button.click();
+}
+
+async function checkLayout(page) {
+  const problems = await page.evaluate(() => {
+    const clipped = [];
+    if (document.documentElement.scrollWidth > innerWidth + 1) clipped.push("page");
+    for (const element of document.querySelectorAll(".project-header, .stage-copy, .dataset-command-primary, .output-picker, .merge-modes, .runtime-console-header, .material-steps button")) {
+      if (element.scrollWidth > element.clientWidth + 1) clipped.push(element.className);
+    }
+    const consoleArea = document.querySelector(".runtime-console").getBoundingClientRect();
+    const queue = document.querySelector(".queue-trigger").getBoundingClientRect();
+    if (queue.right > consoleArea.right || queue.bottom > consoleArea.bottom) clipped.push("queue");
+    return clipped;
+  });
+  assert.deepEqual(problems, [], JSON.stringify(page.viewportSize()));
+}
+
+async function responsive(page) {
+  const initial = page.viewportSize();
+  for (const [width, height] of [[1920, 1080], [1366, 768], [1024, 720], [1020, 720], [819, 576],
+    [781, 630], [780, 630], [561, 800], [390, 844], [320, 640]]) {
+    await page.setViewportSize({ width, height });
+    await checkLayout(page);
+  }
+  await page.setViewportSize(initial);
+}
+
+async function prepareMedia(page, origin) {
+  await page.goto(origin + "/__workstation?lang=zh");
+  await navigate(page, 0, 0);
+  const importButton = page.locator(".material-empty");
+  const choosing = page.waitForEvent("filechooser");
+  await importButton.press("Enter");
+  await (await choosing).setFiles({ name: "new.mp4", mimeType: "video/mp4", buffer: Buffer.from("fixture") });
+  const dialog = page.locator(".workspace-action-dialog");
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /SRC[\s\S]*new\.mp4/);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await importButton.evaluate(el => document.activeElement === el), true);
+
+  const checkCommand = async (trigger, expected) => {
+    await trigger.press("Enter");
+    const title = page.locator(".task-wizard .wizard-section-heading strong").first();
+    assert.equal(await title.innerText(), expected);
+    await page.keyboard.press("Escape");
+    await page.locator(".task-wizard").waitFor({ state: "hidden" });
+  };
+  const steps = page.locator(".material-steps");
+  await checkCommand(steps.first().getByRole("button", { name: /配置切脸/ }), "提取 SRC 人脸");
+  await checkCommand(steps.last().getByRole("button", { name: /配置提帧/ }), "提取 DST 视频帧");
+  await page.evaluate(() => { window.__media.scanFailed = true; });
+  await navigate(page, 0, 1);
+  await page.locator(".dataset-view [role=alert]").waitFor();
+  assert.equal(await page.locator(".asset-browser-empty").count(), 0);
+  assert.equal(await page.locator(".dataset-mode-count").innerText(), "—");
+  await page.evaluate(() => { window.__media.scanFailed = false; });
+  await page.locator(".dataset-header-actions button").click();
+  await checkCommand(page.locator(".asset-browser-empty button"), "提取 SRC 人脸");
+  await responsive(page);
+  const tools = page.getByRole("button", { name: "SRC 全部工具" });
+  await tools.press("Enter");
+  const search = page.getByRole("combobox", { name: "搜索 SRC 数据集工具" });
+  await search.fill("metadata_restore");
+  assert.equal(await page.getByRole("option").count(), 1);
+  assert.match(await page.getByRole("option").innerText(), /SRC/);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.activeElement?.matches(".dataset-command-primary button[aria-haspopup]"));
+  await page.locator(".dataset-mode-toggle").click();
+  assert.match(await page.locator(".asset-browser-empty").innerText(), /恢复区暂无/);
+  assert.equal(await page.locator(".asset-browser-empty button").count(), 0);
+  await navigate(page, 0, 3);
+  await checkCommand(page.locator(".asset-browser-empty button"), "提取 DST 视频帧");
+  await page.locator(".side-switch button").first().click();
+  await page.getByRole("button", { name: "配置 SRC 切脸" }).waitFor();
+}
+
+async function reviewSamples(page, origin) {
+  await page.goto(origin + "/__workstation?lang=en&results");
+  await navigate(page, 2, 0);
+  const zoom = page.locator(".merge-review .image-comparison-toolbar input");
+  await zoom.press("ArrowRight");
+  const frames = page.locator(".merge-preview-triptych .image-comparison-viewport");
+  await frames.first().press("ArrowLeft");
+  const transforms = await frames.locator("img").evaluateAll(images => images.map(img => img.style.transform));
+  assert.equal(transforms.length, 3);
+  assert.equal(new Set(transforms).size, 1);
+  assert.match(transforms[0], /translate\(5%, 0%\) scale\(1\.25\)/);
+  await zoom.press("End");
+  const first = frames.first();
+  await first.scrollIntoViewIfNeeded();
+  const box = await first.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 2, box.y + box.height / 2, { steps: 4 });
+  await page.mouse.up();
+  // The fitted image, including a portrait in a wide viewport, must stay visible.
+  assert.ok(await first.evaluate(panel => {
+    const image = panel.querySelector("img");
+    const bounds = image.getBoundingClientRect();
+    const width = Math.min(bounds.width, bounds.height * image.naturalWidth / image.naturalHeight);
+    const visibleLeft = bounds.left + (bounds.width - width) / 2;
+    return visibleLeft < panel.getBoundingClientRect().right;
+  }), "panning a portrait must not move the entire frame out of view");
+  const modes = page.locator(".merge-modes button");
+  await modes.nth(1).click();
+  const divider = page.locator(".merge-wipe input");
+  await divider.press("ArrowRight");
+  assert.equal(await divider.inputValue(), "51");
+  await page.locator(".merge-preview-stepper input").press("End");
+  await modes.nth(2).click();
+  await divider.waitFor();
+  await responsive(page);
+  assert.equal(await divider.inputValue(), "51");
+  assert.deepEqual(await page.locator(".merge-wipe img").evaluateAll(imgs => imgs.map(i => i.getAttribute("src"))),
+    ["/frames/mask7", "/frames/merged7"]);
+  assert.equal(await page.locator(".merge-preview-footer button").isEnabled(), true);
+  await page.evaluate(() => {
+    const receipt = window.__media.receipt;
+    receipt.status = "partial";
+    receipt.completeCount = 2;
+    receipt.items[0].mergedUrl = "/frames/mismatch";
+    receipt.items[1].mergedUrl = null;
+  });
+  await page.locator(".merge-preview-controls button").first().click();
+  await page.locator(".merge-preview-summary").filter({ hasText: "2 / 3" }).waitFor();
+  assert.equal(await page.locator(".merge-preview-stepper input").inputValue(), "1");
+  assert.equal(await page.locator(".merge-preview-footer button").isDisabled(), true);
+  await modes.nth(1).click();
+  await page.locator(".merge-review [role=alert]").waitFor();
+  assert.equal(await divider.count(), 0);
+  await page.locator(".merge-preview-stepper button").last().click();
+  await page.locator(".merge-review [role=status]").waitFor();
+  assert.equal(await divider.count(), 0);
+  const last = page.locator(".merge-workflow-page .command-row").last();
+  await last.scrollIntoViewIfNeeded();
+  await last.click({ trial: true });
+}
+
+async function browseFaces(page, origin) {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(origin + "/__workstation?lang=en&results");
+  await navigate(page, 0, 0);
+  const browse = page.locator(".material-steps").last().getByRole("button", { name: /Browse faces/ });
+  await browse.scrollIntoViewIfNeeded();
+  assert.ok(await page.evaluate(() => scrollY > 0));
+  await browse.press("Enter");
+  await page.locator(".asset-thumbnail").waitFor();
+  await page.waitForFunction(() => document.querySelector(".dataset-header").getBoundingClientRect().top
+    >= document.querySelector(".sidebar").getBoundingClientRect().bottom);
+  assert.match(await page.locator(".asset-thumbnail").innerText(), /dst-test/);
+  await page.evaluate(() => { window.__media.scanFailed = true; });
+  await page.locator(".dataset-header-actions button").click();
+  await page.locator(".dataset-view [role=alert]").waitFor();
+  assert.equal(await page.locator(".dataset-context-action").isDisabled(), true);
+  assert.match(await page.locator(".asset-thumbnail").innerText(), /dst-test/);
+  await page.evaluate(() => { window.__media.scanFailed = false; });
+  await page.locator(".dataset-header-actions button").click();
+  await page.locator(".dataset-view [role=alert]").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".dataset-context-action").isEnabled(), true);
+}
+
+async function staleAnnotations(page, origin) {
+  await page.goto(origin + "/__workstation?lang=zh&results");
+  await page.evaluate(() => { window.__media.annotated = true; window.__media.paged = true; });
+  await navigate(page, 0, 3);
+  const save = page.locator(".annotation-save-button");
+  await save.waitFor();
+  assert.ok(await save.isEnabled());
+  const reload = page.locator(".dataset-header-actions > button");
+  await page.evaluate(() => { window.__media.scanFailed = true; });
+  await page.locator(".asset-browser-pager button").last().click();
+  await page.locator(".dataset-view [role=alert]").waitFor();
+  assert.equal(await page.locator(".asset-thumbnail.is-active").count(), 1);
+  assert.equal(await page.locator(".annotation-canvas").count(), 1);
+  assert.ok(await save.isDisabled());
+  await page.keyboard.press("Control+s");
+  assert.equal(await page.evaluate(() => window.__media.saves), 0);
+  await page.evaluate(() => { window.__media.scanFailed = false; });
+  await reload.click();
+  await page.locator(".annotation-save-button:enabled").waitFor();
+  await page.locator(".asset-browser-pager button").last().click();
+  await page.locator(".asset-thumbnail.is-active").filter({ hasText: "dst-test200.jpg" }).waitFor();
+  await page.locator(".annotation-save-button:enabled").waitFor();
+  await page.evaluate(() => { window.__media.scanFailed = true; });
+  await page.keyboard.press("ArrowLeft");
+  await page.locator(".dataset-view [role=alert]").waitFor();
+  assert.match(await page.locator(".asset-thumbnail.is-active").innerText(), /dst-test200/);
+  assert.equal(await page.locator(".annotation-canvas").count(), 1);
+  assert.ok(await save.isDisabled());
+}
+
+async function staleWorkspace(page, origin) {
+  await page.goto(origin + "/__workstation?lang=zh&results");
+  await navigate(page, 0, 0);
+  const header = page.locator(".workspace-manager-header");
+  await header.waitFor();
+  await page.evaluate(() => { window.__media.readFailed = true; });
+  await header.locator("button").last().click();
+  await page.locator(".workspace-manager [role=alert]").waitFor();
+  await header.locator("button").first().click();
+  await page.locator(".export-view video").waitFor();
+  assert.ok(await page.locator(".export-recommended button").isDisabled());
+  await page.locator(".export-view [role=alert]").waitFor();
+  await navigate(page, 0, 0);
+  await page.locator(".workspace-manager .workspace-read-error").waitFor();
+  assert.equal(await page.locator(".material-preview").count(), 2);
+  assert.ok(await page.locator(".material-import").first().isDisabled());
+  await page.evaluate(() => { window.__media.readFailed = false; });
+  await header.locator("button").last().click();
+  await page.locator(".material-import:enabled").first().waitFor();
+}
+
+async function publishing(page, origin) {
+  for (const uncertain of [false, true]) {
+    await page.goto(origin + "/__workstation?lang=zh&results&publishing" + (uncertain ? "&uncertain" : ""));
+    await navigate(page, 2, 1);
+    await page.locator(".export-view .output-warning").waitFor();
+    assert.equal(await page.locator(".export-view video, .export-view .output-warning button").count(), 0);
+    assert.match(await page.locator(".workflow-step.is-current").innerText(), uncertain ? /退出未确认/ : /进行中/);
+    assert.doesNotMatch(await page.locator(".export-view").innerText(), /重新执行|已暂停读取成片/);
+  }
+}
+
+async function reviewExport(page, origin) {
+  await page.goto(origin + "/__workstation?lang=en&results");
+  await navigate(page, 0, 0);
+  await page.locator(".material-steps .is-current").waitFor();
+  await page.locator(".material-steps .is-stale").waitFor();
+  await responsive(page);
+  await page.locator(".workspace-manager-header button").first().click();
+  const player = page.locator(".export-view video");
+  await page.waitForFunction(() => document.querySelector(".export-view video")?.readyState > 0);
+  await responsive(page);
+  await player.evaluate(video => { video.currentTime = 1.25; });
+  await page.locator(".output-variants button").nth(1).click();
+  await page.waitForFunction(() => {
+    const video = document.querySelector(".export-view video");
+    return video?.currentSrc.includes("result_mask.mp4") && !video.seeking && Math.abs(video.currentTime - 1.25) < 0.05;
+  });
+  assert.equal(await player.evaluate(video => video.paused), true);
+  await page.locator(".output-picker select").selectOption(".nut");
+  assert.equal(await player.count(), 0);
+  assert.equal(await page.locator(".output-actions a[download]").getAttribute("download"), "result_mask.nut");
+  await page.locator(".output-picker select").selectOption(".mp4");
+  const refresh = page.locator(".export-view .operation-header button").last();
+  await page.evaluate(() => { window.__media.readFailed = true; });
+  await refresh.click();
+  await page.locator(".export-view [role=alert]").waitFor();
+  assert.match(await player.getAttribute("src"), /result_mask\.mp4/);
+  assert.equal(await page.locator(".export-recommended button").isDisabled(), true);
+  await page.evaluate(() => {
+    window.__media.readFailed = false;
+    window.__media.workspace.videoDeliveryPending = { commandId: "encode.quality" };
+  });
+  await refresh.click();
+  const warning = page.locator(".export-view .output-warning");
+  await warning.locator("button").waitFor();
+  assert.ok(await warning.locator("button").isEnabled());
+  assert.equal(await player.count(), 0);
+  assert.equal(await page.locator(".export-recommended").count(), 0);
+  await page.evaluate(() => { window.__media.workspace.videoDeliveryPending.commandId = null; });
+  await refresh.click();
+  await warning.locator("button").waitFor({ state: "detached" });
+  assert.ok(await warning.isVisible());
+  assert.equal(await page.locator(".export-readiness .tabler-icon-check").count(), 0);
+  assert.doesNotMatch(await page.locator(".export-readiness").innerText(), /Counts match/i);
+  await page.evaluate(() => {
+    window.__media.workspace.videoDeliveryPending = null;
+    window.__media.workspace.materials.dst = null;
+  });
+  await refresh.click();
+  await player.waitFor();
+  assert.ok(await page.locator(".export-recommended button").isDisabled());
+  assert.equal(await page.locator(".export-formats").first().locator(".command-row:enabled").count(), 0);
+  await page.locator(".export-readiness button").click();
+  await page.locator(".material-empty").waitFor();
+}
+
+test("non-training media workflows use only the isolated UI fixture", { timeout: 120_000 }, async t => {
+  const evidence = process.env.DFL_MEDIA_QA_ROOT || await mkdtemp(path.join(os.tmpdir(), "dfl-media-"));
+  const { browser, origin } = await startWorkstationFixture(t, evidence, fixture);
+  for (const [name, run] of [
+    ["import confirmation, dataset tools, scan errors and side-specific extraction", prepareMedia],
+    ["phone navigation and retained faces after a failed refresh", browseFaces],
+    ["XSeg blocks saving to stale JPGs until a successful rescan", staleAnnotations],
+    ["workspace read errors and last good inventory survive page changes", staleWorkspace],
+    ["a live delivery must not be described as a failed export", publishing],
+    ["linked zoom, keyboard wipe, incomplete samples and full-merge actions", reviewSamples],
+    ["paired playback, NUT, retained inventory and pending delivery", reviewExport],
+  ]) {
+    await t.test(name, async () => {
+      const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+      const issues = [];
+      page.on("pageerror", error => issues.push(error.message));
+      page.setDefaultTimeout(25_000);
+      await intercept(page, origin, issues);
+      try {
+        await run(page, origin);
+        await responsive(page);
+        assert.deepEqual(issues, []);
+      } catch (error) {
+        await page.screenshot({ path: path.join(evidence, run.name + ".png") });
+        console.error({ evidence, issues });
+        throw error;
+      } finally {
+        await page.close();
+      }
+    });
+  }
+});

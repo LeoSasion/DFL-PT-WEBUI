@@ -2264,7 +2264,7 @@
     },
     {
       "path": "webui/src/App.jsx",
-      "sha256": "6f758c1164a2176343bf4cf9a9a89faa703eea4c50395050eab4a2e5132aa67f"
+      "sha256": "019f1deb1844463531739dd1916e9c200f54e687c35ff252c33364e04fe4c6a6"
     },
     {
       "path": "webui/src/__tests__/tae-ui-fixture.jsx",
@@ -2296,27 +2296,27 @@
     },
     {
       "path": "webui/src/components/Chrome.jsx",
-      "sha256": "013983474cdac35eddc5a959f07dc21625a4d427ffa7f58cd667ba8c83961098"
+      "sha256": "e3371bcfbdfe25894f45ac58d01f3b38ec97259709e6a46fe92f6ec232da6332"
     },
     {
       "path": "webui/src/components/ConsoleDock.jsx",
-      "sha256": "e130a67ea3fa249eefbac55e509f7a3d72ae465e2c35ff3acedf1cb1195f3577"
+      "sha256": "ffa92ccd26ab81c49ab9ea9ce75846fc46196066cf24d102f4074618cc62bab3"
     },
     {
       "path": "webui/src/components/DeskReview.css",
-      "sha256": "137eeff466e364da6e9cde676cd71152959fc90e15965d56826d9bd1b0142214"
+      "sha256": "b0b171a0e10e94c6981b3f9a41652a0b639da2c1c340ac8d09fccd3bf6ec8384"
     },
     {
       "path": "webui/src/components/ExportView.jsx",
-      "sha256": "8f8c0ab6a538ae95147236fd8f0a515b4d78d61fc569fc0bf3e9c68852e154f4"
+      "sha256": "c8b11637d9e92dab2e39b4b9db1e95af591c3616277110bf71db7a2efd9e5bdd"
     },
     {
       "path": "webui/src/components/FirstUseGuide.jsx",
-      "sha256": "19fb473e9d7306dbb22c452e883d6dcf8e611060568a9cc5a8c0b41d03503a8d"
+      "sha256": "c1b73079d3f979e4fb2a56d7523c38d38caa4b29b4abb23e5eed61adee2ad6c8"
     },
     {
       "path": "webui/src/components/ImageResultComparison.jsx",
-      "sha256": "dd965985eb638960ca05fb6379bbc73f4cdd60e82b54a5ba9aad8f6dada35790"
+      "sha256": "0b3213475bd32bab47936f452fd7e71cf5bb3ac44ced22a7d6276aa76ea18d34"
     },
     {
       "path": "webui/src/components/ImageServiceWorkbench.jsx",
@@ -2339,12 +2339,16 @@
       "sha256": "c2f28034326f7f2e65ab44cf5fb96149bcbbc429743ed8ea8e04c0cffb8f04b3"
     },
     {
+      "path": "webui/src/components/MergeFrameReview.jsx",
+      "sha256": "78c8caba61db1b30abdf314ec186637450b9d2b4b74cb236483a0e0a5dce5f28"
+    },
+    {
       "path": "webui/src/components/MergePreviewPanel.css",
-      "sha256": "1773415d947c3e570726a47b09ef227025855e14537e466c0262cc642e50c44a"
+      "sha256": "b91b326c5fd6e80ec3a876dbb88c59538930ebfca72ddaee5252b4eb06537f85"
     },
     {
       "path": "webui/src/components/MergePreviewPanel.jsx",
-      "sha256": "65f892ef3b59ccf3db28f4c93a94605db2ee4e2f2bd866f15f0450b92cecbf5d"
+      "sha256": "8cebe58eedf3df53c99e426558f5b71bddbb36b27d2bf5e4b6085bbc061afbb9"
     },
     {
       "path": "webui/src/components/NewTaskDialog.jsx",
@@ -2352,11 +2356,11 @@
     },
     {
       "path": "webui/src/components/OperationsView.jsx",
-      "sha256": "f79acb8f8801d017ae1d6a6dbd4d4d9a87b724fd8f783f2ece648d5faded2fc4"
+      "sha256": "2ca0daf836d5322a47e391c25153517dad4587319c59f1bdcd7f77c34a98e688"
     },
     {
       "path": "webui/src/components/OutputGallery.jsx",
-      "sha256": "f5d8068b5ad6476122dbbfb56ff048a906cc7045496a280a72ac81d0737c755b"
+      "sha256": "d6f1b795d4a8f777d4ffa83aac6b886a64d3539865c74c614ae34e0109a13d7c"
     },
     {
       "path": "webui/src/components/Overlays.jsx",
@@ -2428,7 +2432,7 @@
     },
     {
       "path": "webui/src/components/ToolFinder.jsx",
-      "sha256": "8535a451bf0aabee0ed3316013de7b1b5d678cff5424d5b20b04a0404caf1f74"
+      "sha256": "b96e79db51ce8025a5b67740b1a6bc07b0bf747fbdad338faafc1b66162a26a4"
     },
     {
       "path": "webui/src/components/ToolLabView.jsx",
@@ -2464,7 +2468,7 @@
     },
     {
       "path": "webui/src/components/WorkspaceView.jsx",
-      "sha256": "583d227f5b495ce7d006ebc7aa9aa5dc9d96f766f699e423fe94f4b684293b25"
+      "sha256": "b665d5539be01baba359bc1ef1f927972a84de3d609621a6e19775a2bc8a53b9"
     },
     {
       "path": "webui/src/components/best-faceset.css",
@@ -2472,15 +2476,15 @@
     },
     {
       "path": "webui/src/components/first-use-guide.css",
-      "sha256": "4e6779a9f762871d42f6f087b07014a6957a491068dd3b6dd34f77d38a52efcd"
+      "sha256": "29945d4011fc25238bd05348842b9b0f9f3868792e102c4327664862e47df901"
     },
     {
       "path": "webui/src/components/image-result-comparison.css",
-      "sha256": "d7c909f7eef37a0205bcf2e0a11ecfcc08183295e2e3f48b486bd3f0cdd8c624"
+      "sha256": "475da1d6e4825db3b8f4699672a2c628d302e94a3936e06050895f9dfeaecc43"
     },
     {
       "path": "webui/src/components/project-workflow.css",
-      "sha256": "8b46085411e91354ea8b3f03e91e6a3cd97eac2c0ab6dbeca02e5db271044184"
+      "sha256": "332ee83f17822125fc17a523a2ca4947ba6df5e4eab6c8d7fc2209cd13a8a2b5"
     },
     {
       "path": "webui/src/components/quality-pipeline.css",
@@ -2527,6 +2531,10 @@
       "sha256": "1f23a34c851d31a4940abc0e6cc4b15a3ed8cb2265646123d31590c135281db5"
     },
     {
+      "path": "webui/src/domain/output-review.js",
+      "sha256": "dd48bc4c94fae123c91e348003f06788348de26483698abeebf034cb1b853163"
+    },
+    {
       "path": "webui/src/domain/pose-comparison.js",
       "sha256": "7c33d4fd6fbc32ea98f26711729a2163de6e48fa6d02a8c7e57d163f9077de68"
     },
@@ -2564,7 +2572,7 @@
     },
     {
       "path": "webui/src/domain/tool-search.js",
-      "sha256": "9aedf0eafaf3a107003ffc3f1b8af6ae53e815da89b9adf363f137ff4ca362f6"
+      "sha256": "bd7f5d7513f7de9edd09baec599089e06084497ab97d99b03102f19646af088c"
     },
     {
       "path": "webui/src/domain/training-context.js",
@@ -2584,7 +2592,7 @@
     },
     {
       "path": "webui/src/domain/workflow-readiness.js",
-      "sha256": "2cb54349bae5ff4f30797f90174a766a8121dde8bb302565bf75073df8d2b487"
+      "sha256": "6dbd04338a1455afe4d2cb35d0cac61ddc29f9c01b3f6df9020ecc270f656875"
     },
     {
       "path": "webui/src/i18n.jsx",
@@ -2640,15 +2648,15 @@
     },
     {
       "path": "webui/src/runtime/useWorkspaceRead.js",
-      "sha256": "1b355cb4c7dc9533d09dc5b975934222ee6f2cd8cc9f8a33e4efe7be24ab5825"
+      "sha256": "5acdb4ccf4fe266e844a2a0d046a8037b1905888bd1996830fb8561a8dc56767"
     },
     {
       "path": "webui/src/styles.css",
-      "sha256": "27c78681836eb725c419e0320b8525894a8fa78568a7a60f32beefbf01617745"
+      "sha256": "9b3607e12aa6c002df19574f3be45eec9690490efa8a182cb6ee13273b5bad1a"
     },
     {
       "path": "webui/src/ux-translations.mjs",
-      "sha256": "85d13d22cd0bf2868ae454845404eec6467a8815664767af2b9f3c20356f3395"
+      "sha256": "45dd0133a2e7b95e7e84993e063c0b5db5bd23b13b470ab1145c9e5d1b6b81cd"
     },
     {
       "path": "webui/vite.config.mjs",

@@ -1,21 +1,65 @@
-.merge-preview-panel { min-width: 0; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 16px; margin-block: 16px; }
+.merge-workflow-page { min-width: 0; overflow: auto; }
+.merge-workflow-page > .operation-view { overflow: visible; }
+.merge-preview-panel { min-width: 0; border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 10px; }
 .merge-preview-panel > header { display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; align-items: flex-start; }
 .merge-preview-panel h3 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0; }
-.merge-preview-panel p { color: var(--text-soft); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.merge-preview-panel p { margin: 6px 0; color: var(--text-soft); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.merge-preview-panel .merge-model-hint, .merge-preview-panel [role="alert"] { color: var(--amber); }
+.merge-preview-policy { color: var(--muted); overflow-wrap: anywhere; }
+.merge-preview-policy summary { width: fit-content; cursor: pointer; padding-block: 4px; }
+.merge-preview-policy summary:hover { color: var(--text); }
 .merge-preview-panel > header > div { min-width: 0; flex: 1 1 320px; }
-.merge-preview-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-block: 14px; }
+.merge-preview-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-block: 8px 12px; }
 .merge-preview-controls label { display: grid; gap: 6px; flex: 1 1 300px; min-width: 0; font-size: 13px; }
 .merge-preview-controls select { width: 100%; min-width: 0; padding: 8px; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px; }
 .merge-preview-summary { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 13px; }
 .merge-preview-summary > span { color: var(--text-soft); }
-.merge-preview-triptych { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.merge-preview-triptych figure { min-width: 0; margin: 0; }
-.merge-preview-triptych figcaption { font-size: 13px; padding-block: 8px; }
-.merge-preview-triptych img, .merge-preview-triptych figure > div { width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--surface-2); }
-.merge-preview-triptych figure > div { display: grid; place-items: center; font-size: 13px; color: var(--text-soft); }
-.merge-preview-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
-.merge-preview-stepper { display: flex; min-width: 0; align-items: center; gap: 8px; font-size: 13px; }
-.merge-preview-stepper > span { overflow-wrap: anywhere; }
-.merge-preview-stepper button { flex: 0 0 32px; width: 32px; height: 32px; border: 1px solid var(--border); border-radius: 4px; color: var(--text); background: var(--surface-2); }
+.merge-review { margin-top: 12px; border-block: 1px solid var(--border); }
+.merge-review-toolbar, .merge-preview-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.merge-review-toolbar { padding-block: 8px; }
+.merge-preview-footer { margin-top: 12px; color: var(--text-soft); overflow-wrap: anywhere; }
+.merge-modes, .merge-preview-stepper { display: flex; min-width: 0; align-items: center; gap: 8px; font-size: 13px; }
+.merge-modes { gap: 2px; background: var(--bg); border-radius: 6px; padding: 2px; }
+.merge-modes button, .merge-preview-stepper button {
+  display: grid; place-items: center; padding: 6px 10px; min-height: 32px; border: 1px solid transparent;
+  color: var(--text-soft); border-radius: 4px; background: transparent;
+}
+.merge-modes button[aria-pressed="true"] { color: var(--green); background: var(--surface-highlight); border-color: var(--green-selected-border); }
+.merge-preview-stepper button { flex: none; border-color: var(--border); background: var(--surface-2); }
+.merge-modes button:hover, .merge-preview-stepper button:enabled:hover { color: var(--green-strong); border-color: var(--border-strong); }
+.merge-preview-stepper > span { flex: none; font-variant-numeric: tabular-nums; }
+.merge-preview-stepper input { min-width: 0; width: clamp(60px, 13vw, 200px); accent-color: var(--green); cursor: pointer; }
 .merge-preview-stepper button:disabled { opacity: .45; }
-@media (max-width: 850px) { .merge-preview-triptych { grid-template-columns: minmax(0, 1fr); } }
+.merge-preview-triptych { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.merge-preview-triptych .image-comparison-viewport {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: clamp(180px, 30vh, 420px); color: var(--muted);
+}
+.merge-review .image-comparison-toolbar { border-bottom: 0; padding: 8px 0; }
+.merge-wipe { margin: 0; background: var(--bg); }
+.merge-wipe figcaption { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px; }
+.merge-wipe figcaption span { color: var(--muted); text-align: center; }
+.merge-wipe-stage {
+  position: relative; width: min(100%, calc(min(58vh, 760px) * var(--ratio))); aspect-ratio: var(--ratio);
+  margin-inline: auto; display: grid; place-items: center; overflow: hidden;
+}
+.merge-wipe-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
+.merge-wipe-stage[aria-busy="true"] img { visibility: hidden; }
+.merge-wipe-stage img + img { clip-path: inset(0 calc(100% - var(--split)) 0 0); }
+.merge-divider { position: absolute; inset: 0 auto 0 var(--split); width: 2px; display: grid; align-items: center; background: var(--green); }
+.merge-divider svg { width: 32px; height: 32px; padding: 5px; margin-left: -15px; color: var(--bg); background: var(--green); border-radius: 50%; }
+.merge-wipe-stage input {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; cursor: ew-resize; opacity: 0; touch-action: pan-y;
+}
+.merge-wipe-stage:has(input:focus-visible) { outline: 2px solid var(--green); outline-offset: 2px; }
+@media (max-width: 1020px) {
+  .merge-workflow-page { overflow: visible; }
+}
+@media (max-width: 700px) {
+  .merge-preview-panel { padding: 10px; }
+  .merge-preview-triptych { grid-template-columns: minmax(0, 1fr); }
+  .merge-modes, .merge-preview-stepper { width: 100%; }
+  .merge-modes button { flex: 1; padding: 4px; font-size: 12px; }
+  .merge-preview-stepper input { flex: 1; }
+  .merge-wipe figcaption { flex-wrap: wrap; }
+  .merge-wipe figcaption span { order: 1; width: 100%; }
+}

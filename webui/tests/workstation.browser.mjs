@@ -2,13 +2,8 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { chromium } from "playwright";
-import { createServer } from "vite";
-import react from "@vitejs/plugin-react";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+import { startWorkstationFixture } from "./workstation-fixture.mjs";
 
 // Extend only the existing synthetic fixture. No application or trainer service
 // is started, and no request may escape the local static server.
@@ -49,41 +44,10 @@ Object.assign(runtimeApi, {
 });
 `;
 
-async function launchBrowser() {
-  for (const channel of [undefined, "msedge", "chrome"]) {
-    try { return await chromium.launch({ headless: true, channel }); } catch { /* Only installed browsers. */ }
-  }
-  throw new Error("An installed Chromium browser is required for the workstation checks");
-}
-
 test("workstation retains the chosen model, save evidence and recovery flow on narrow screens", { timeout: 120_000 }, async t => {
   const evidence = process.env.DFL_WORKSTATION_QA_ROOT || await mkdtemp(path.join(os.tmpdir(), "dfl-workstation-"));
   await mkdir(evidence, { recursive: true });
-  const server = await createServer({
-    root, configFile: false, cacheDir: path.join(evidence, "vite-cache"),
-    server: { host: "127.0.0.1", port: 0, hmr: false },
-    optimizeDeps: { include: ["react", "react-dom/client", "@tabler/icons-react", "recharts", "@xterm/xterm", "@xterm/addon-fit"] },
-    plugins: [{
-      name: "isolated-workstation", enforce: "pre",
-      transform(source, id) {
-        if (!id.replaceAll("\\", "/").endsWith("/src/__tests__/training-render-fixture.jsx")) return;
-        return source.replace("const { App } = await", workstation + "\nconst { App } = await");
-      },
-      configureServer(instance) {
-        instance.middlewares.use(async (request, response, next) => {
-          if (request.url?.split("?")[0] !== "/__workstation") return next();
-          const html = await instance.transformIndexHtml(request.url, '<!doctype html><html><head><meta charset="utf-8"><title>DFL-PT-WEBUI workstation QA</title></head><body><div id="root"></div><script type="module" src="/src/__tests__/training-render-fixture.jsx"></script></body></html>');
-          response.setHeader("Content-Type", "text/html; charset=utf-8");
-          response.end(html);
-        });
-      },
-    }, react()],
-  });
-  t.after(() => server.close());
-  await server.listen();
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  const browser = await launchBrowser();
-  t.after(() => browser.close());
+  const { browser, origin } = await startWorkstationFixture(t, evidence, workstation);
   console.log({ evidence, origin });
   for (const [lang, width, height, scale] of [["zh", 1024, 720, 1], ["en", 819, 576, 1.25]]) {
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale, locale: lang === "zh" ? "zh-CN" : "en-US" });

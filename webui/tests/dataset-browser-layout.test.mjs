@@ -236,7 +236,7 @@ test("XSeg save guards drafts, freezes mutations, and ignores the active side to
   assert.match(annotationCanvasSource, /if \(editorBusy \|\| dragging \|\| event\.button !== 0\) return/);
   assert.match(annotationCanvasSource, /if \(editorBusy \|\| !dragging \|\| !svgRef\.current\) return/);
   assert.match(annotationCanvasSource, /disabled=\{editorBusy \|\| draft\.length > 0\}/);
-  assert.match(source, /locked=\{loading\}/);
+  assert.match(source, /locked=\{loading \|\| Boolean\(readError\)\}/);
   assert.match(
     source,
     /onClick=\{\(\) => \{\s*if \(value === side \|\| !confirmDiscardMask\(\)\) return;/,
