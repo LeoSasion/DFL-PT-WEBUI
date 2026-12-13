@@ -46,6 +46,15 @@ namespace DflPtWebUi.Launcher {
             LauncherInstallation.Initialize();
             LogBuffer logs = new LogBuffer();
             if (LauncherInstallation.Pending) {
+                // Keep this copy alive until Pester holds its process handle.
+                // Publish the PID atomically so a reader never sees an empty file.
+                using (var child = System.Diagnostics.Process.GetCurrentProcess())
+                    File.WriteAllText("installed.pid.tmp", child.Id.ToString());
+                File.Move("installed.pid.tmp", "installed.pid");
+                for (int index = 0; !File.Exists("test-attached"); index++) {
+                    if (index >= 400) return 6;
+                    Thread.Sleep(50);
+                }
                 LauncherInstallation.CompleteStartup(logs);
                 for (int index = 0; index < 100; index++) {
                     if (!File.Exists(original)) {
@@ -68,21 +77,39 @@ namespace DflPtWebUi.Launcher {
         $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
         & $compiler /nologo /target:winexe "/out:$exe" $programPath (Join-Path $PSScriptRoot '..\host\LauncherInstallation.cs') (Join-Path $PSScriptRoot '..\host\LogBuffer.cs') (Join-Path $PSScriptRoot '..\host\LauncherConstants.cs')
         $LASTEXITCODE | Should Be 0
+        $installed = $null
+        $pidFile = Join-Path $project 'installed.pid'
+        $attached = Join-Path $project 'test-attached'
         $process = Start-Process -FilePath $exe -ArgumentList ('"' + $project + '"') -WindowStyle Hidden -PassThru
         try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while (-not [IO.File]::Exists($pidFile)) {
+                if ($process.HasExited -or $timer.ElapsedMilliseconds -ge 15000) { throw 'Installed fixture did not report its PID.' }
+                Start-Sleep -Milliseconds 50
+            }
+            $installed = [Diagnostics.Process]::GetProcessById([int][IO.File]::ReadAllText($pidFile))
+            $null = $installed.Handle
+            $installed.MainModule.FileName | Should Be (Join-Path $project 'DFL-PT-WEBUI.exe')
+            [IO.File]::WriteAllText($attached, 'ready')
             if (-not $process.WaitForExit(20000)) { throw 'Relocation fixture did not acknowledge startup.' }
             $process.ExitCode | Should Be 0
+            if (-not $installed.WaitForExit(15000)) { throw 'Installed fixture did not finish the handoff.' }
+            $installed.ExitCode | Should Be 0
             $complete = Join-Path $project 'handoff-complete.txt'
-            foreach ($attempt in 1..50) {
-                if (Test-Path $complete) { break }
-                Start-Sleep -Milliseconds 100
-            }
             $complete | Should Exist
             $exe | Should Not Exist
             (Join-Path $project 'DFL-PT-WEBUI.exe') | Should Exist
         } finally {
-            if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
-            $process.Dispose()
+            try {
+                if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+                if ($null -ne $installed -and -not $installed.HasExited) {
+                    [IO.File]::WriteAllText($attached, 'ready')
+                    if (-not $installed.WaitForExit(15000)) { throw 'Installed fixture still running during cleanup.' }
+                }
+            } finally {
+                if ($null -ne $installed) { $installed.Dispose() }
+                $process.Dispose()
+            }
         }
     }
 }

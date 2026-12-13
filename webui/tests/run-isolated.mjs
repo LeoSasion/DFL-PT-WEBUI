@@ -139,6 +139,7 @@ try {
   const layout = await prepareRepository(testRoot);
   await generateFixture(layout);
   const tests = await listUnitTests(layout.webuiRoot);
+  tests.push(path.join("src", "domain", "tae-training.test.js"));
   const result = spawnSync(process.execPath, [
     "--test",
     "--test-concurrency=1",

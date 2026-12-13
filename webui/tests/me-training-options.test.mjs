@@ -30,6 +30,27 @@ async function faceset(t, name, file = "faceset.pak") {
   return directory;
 }
 
+test("ME interrupted restore blocks new training, resume and initialization before reading model files", isolated, async t => {
+  const models = path.join(PATHS.workspaceRoot, "model");
+  await mkdir(models, { recursive: true });
+  const directory = await mkdtemp(path.join(models, "me-recovery-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const name = path.basename(directory);
+  const marker = path.join(directory, ".me-restore.json");
+  await writeFile(marker, "{");
+  for (const parameters of [{ forceModelName: name, silentStart: true }, { forceModelName: name },
+    { forceModelName: name + "-new", initializeFrom: name }]) {
+    await assert.rejects(prepare({ ...parameters, cpuOnly: true }),
+      error => error.code === "ME_RESTORE_PENDING" && /重试恢复/.test(error.message));
+  }
+  for (const command of ["merge.me", "export.dfm_me"]) {
+    await assert.rejects(prepareCommand(command, { launchMode: "guided", parameters: { forceModelName: name } }),
+      { code: "ME_RESTORE_PENDING" });
+  }
+  await rm(marker);
+  await assert.rejects(prepare({ forceModelName: name, silentStart: true, cpuOnly: true }), { code: "MODEL_MISSING" });
+});
+
 test("shared ME schema defaults exactly cover the Python configuration", () => {
   const source = "import json,sys; sys.path.insert(0,sys.argv[1]); from me_backend.config import MEConfig; print(json.dumps(MEConfig().to_dict()))";
   const result = spawnSync(PATHS.python, ["-c", source, PATHS.currentDflRoot], { encoding: "utf8", timeout: 30000 });

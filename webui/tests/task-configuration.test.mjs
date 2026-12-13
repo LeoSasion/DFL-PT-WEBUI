@@ -30,6 +30,25 @@ test("new extraction uses verified quality defaults while retaining explicit com
   assert.equal(compatibility.parameters.jpegQuality, 92);
 });
 
+test("guided extraction always selects a debug mode and CLI keeps the question", () => {
+  for (const side of ["src", "dst"]) {
+    const id = `${side}.extract_faces`;
+    const field = command(id).parameters.find(item => item.id === "outputDebug");
+    assert.equal(field.advanced, true);
+    assert.equal(createTaskConfiguration(command(id)).parameters.outputDebug, false);
+    for (const [launchMode, raw, expected] of [
+      ["guided", {}, ["--no-output-debug"]],
+      ["guided", { outputDebug: true }, ["--output-debug"]],
+      ["cli", {}, []],
+    ]) {
+      const parameters = validateCommandParameters(id, raw, launchMode);
+      const { launch } = buildCommand(getCommandDefinition(id), { launchMode, parameters });
+      assert.deepEqual(launch.args.filter(arg => arg.endsWith("output-debug")), expected, id);
+    }
+    assert.ok(!command(`${side}.extract_restored`).parameters.some(item => item.id === "outputDebug"));
+  }
+});
+
 test("quality export declares all four video files and four verification records", () => {
   const output = taskOutputLocations(command("encode.quality"));
   assert.deepEqual(output.paths, ["result.nut", "result_mask.nut", "result.mp4", "result_mask.mp4",
@@ -130,7 +149,10 @@ test("output summaries follow the actual fixed workflow destinations", () => {
   assert.deepEqual(taskOutputLocations(command("xseg.train")).paths, ["xseg_model"]);
   assert.deepEqual(taskOutputLocations(command("dst.denoise_frames")).paths, ["data_dst"]);
   assert.deepEqual(taskOutputLocations(command("merge.me")).paths, ["data_dst/merged", "data_dst/merged_mask"]);
-  assert.deepEqual(taskOutputLocations(command("encode.mov_lossless")).paths, ["result.mov", "result_mask.mov"]);
+  for (const [mode, extension] of [["mov_lossless", "mov"], ["mp4", "mp4"], ["mp4_lossless", "mp4"], ["avi", "avi"], ["master", "nut"]]) {
+    const names = [`result.${extension}`, `result_mask.${extension}`];
+    assert.deepEqual(taskOutputLocations(command(`encode.${mode}`)).paths, [...names, ...names.map(name => name + ".media.json")]);
+  }
   assert.deepEqual(taskOutputLocations(command("src.faces_resize")).paths, ["data_src/aligned_resized"]);
   assert.deepEqual(taskOutputLocations(command("src.faces_enhance")), {
     paths: ["data_src/aligned_enhanced/<独立批次>"], note: "independent-enhancement",

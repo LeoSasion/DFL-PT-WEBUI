@@ -13,6 +13,7 @@ import shutil
 import stat
 import uuid
 from core.file_hash import file_sha256
+from me_backend.model_lock import protect_pretrained_parent
 
 
 class PublicationRecoveryError(RuntimeError):
@@ -62,6 +63,7 @@ def _copy_durable(source, target):
 
 @contextmanager
 def _publication_lock(output):
+    protect_pretrained_parent(output.parent)
     lock = output.with_name(output.name + '.publish.lock')
     try:
         _plain(lock)

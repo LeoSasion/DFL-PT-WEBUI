@@ -17,6 +17,7 @@ import { pipeline } from "node:stream/promises";
 import { buildDflEnvironment } from "./environment.mjs";
 import { PATHS, assertWithin, pathExists } from "./paths.mjs";
 import { compareEnglishNaturalNames } from "./directory-files.mjs";
+import { sha256File } from "./hash-file.mjs";
 
 const IMAGE_NAME = /^[^<>:"/\\|?*\u0000-\u001f]{1,220}\.(?:jpe?g|png)$/i;
 const QUARANTINE_TOKEN = /^\d{14}-[a-f0-9]{10}$/;
@@ -24,6 +25,10 @@ const MAX_HELPER_OUTPUT = 4 * 1024 * 1024;
 const ANALYSIS_CACHE_TTL_MS = 30_000;
 const MAX_ANALYSIS_CACHE_ENTRIES = 64;
 const analysisCache = new Map();
+// Annotation JSON can include an encoded mask. Keep just a few recently
+// opened files, independently of the audit and similarity caches.
+const annotationCache = new Map();
+const MAX_ANNOTATION_ENTRIES = 8;
 
 export class AssetError extends Error {
   constructor(message, code = "ASSET_ERROR", status = 400, details) {
@@ -90,9 +95,9 @@ async function verifyPlainDirectory(target, label, code = "QUARANTINE_PATH_UNSAF
   }
 }
 
-async function verifyAlignedDirectory(side) {
+async function inspectAlignedDirectory(side) {
   const directory = alignedDirectory(side);
-  const directoryInfo = await lstatIfPresent(directory);
+  const directoryInfo = await lstatIfPresent(directory, { bigint: true });
   if (!directoryInfo) return null;
   const dataDirectory = path.dirname(directory);
   await verifyPlainDirectory(dataDirectory, "数据集目录", "ALIGNED_PATH_UNSAFE");
@@ -108,32 +113,38 @@ async function verifyAlignedDirectory(side) {
   } catch {
     throw new AssetError("aligned 目录超出工作区", "ALIGNED_PATH_UNSAFE", 400);
   }
-  return directory;
+  return { directory, directoryRealPath, directoryInfo };
+}
+
+async function verifyAlignedDirectory(side) {
+  return (await inspectAlignedDirectory(side))?.directory ?? null;
 }
 
 async function resolveExistingAlignedImage(side, encodedName) {
   const target = resolveAlignedImage(side, encodedName);
-  const directory = await verifyAlignedDirectory(side);
-  if (!directory) {
+  const root = await inspectAlignedDirectory(side);
+  if (!root) {
     throw new AssetError("aligned 图片不存在", "IMAGE_MISSING", 404);
   }
-  const fileInfo = await lstatIfPresent(target);
+  await inspectAlignedFile(target, root.directoryRealPath);
+  return target;
+}
+
+async function inspectAlignedFile(target, directoryRealPath) {
+  const fileInfo = await lstatIfPresent(target, { bigint: true });
   if (!fileInfo) {
     throw new AssetError("aligned 图片不存在", "IMAGE_MISSING", 404);
   }
   if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) {
     throw new AssetError("aligned 图片不是安全的本地图片", "ALIGNED_PATH_UNSAFE", 400);
   }
-  const [directoryRealPath, targetRealPath] = await Promise.all([
-    realpath(directory),
-    realpath(target),
-  ]);
+  const targetRealPath = await realpath(target);
   try {
     assertWithin(directoryRealPath, targetRealPath, "aligned 图片");
   } catch {
     throw new AssetError("aligned 图片超出工作区", "ALIGNED_PATH_UNSAFE", 400);
   }
-  return target;
+  return fileInfo;
 }
 
 function sameFileIdentity(left, right) {
@@ -367,6 +378,9 @@ function invalidateAnalysis(side) {
   for (const key of analysisCache.keys()) {
     if (key.startsWith(`${side}:`)) analysisCache.delete(key);
   }
+  for (const key of annotationCache.keys()) {
+    if (key.startsWith(`${side}:`)) annotationCache.delete(key);
+  }
 }
 
 export async function buildAlignedPoseAtlas(side, { signal, onProgress } = {}) {
@@ -496,21 +510,36 @@ function normalizeSimilarityParameters({ threshold = 0.86, limit = 500, offset =
 }
 
 export async function roleDatasetSnapshot(side, { includeIdentities = false } = {}) {
-  const directory = await verifyAlignedDirectory(side);
-  if (!directory) return { names: [], fingerprint: createHash("sha256").update("[]").digest("hex"),
+  const root = await inspectAlignedDirectory(side);
+  if (!root) return { names: [], fingerprint: createHash("sha256").update("[]").digest("hex"),
     ...(includeIdentities ? { identities: new Map() } : {}) };
-  const entries = (await readdir(directory, { withFileTypes: true }))
-    .filter((entry) => IMAGE_NAME.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name, "en"));
-  const records = [];
-  const identities = new Map();
-  for (const entry of entries) {
-    const target = await resolveExistingAlignedImage(side, encodeURIComponent(entry.name));
-    const info = await lstat(target, { bigint: true });
-    records.push([entry.name, String(info.size), String(info.mtimeNs), String(info.ctimeNs)]);
-    if (includeIdentities) identities.set(entry.name, info);
+  const names = (await readdir(root.directory)).filter(name => IMAGE_NAME.test(name))
+    .sort((a, b) => a.localeCompare(b, "en"));
+  const identities = includeIdentities ? new Map() : null;
+  const digest = createHash("sha256").update("[");
+  // Each scan is fresh. Hash the original JSON rows in order, keeping only a
+  // bounded batch of stat results unless a reviewed move needs file identities.
+  const batchSize = 16;
+  for (let start = 0; start < names.length; start += batchSize) {
+    const batch = await Promise.allSettled(names.slice(start, start + batchSize).map(name =>
+      inspectAlignedFile(path.join(root.directory, name), root.directoryRealPath)));
+    for (const [index, result] of batch.entries()) {
+      if (result.status === "rejected") throw result.reason;
+      const name = names[start + index];
+      const info = result.value;
+      if (start + index) digest.update(",");
+      digest.update(JSON.stringify([name, String(info.size), String(info.mtimeNs), String(info.ctimeNs)]));
+      identities?.set(name, info);
+    }
   }
-  return { names: records.map((record) => record[0]),
-    fingerprint: createHash("sha256").update(JSON.stringify(records)).digest("hex"),
+  const after = await inspectAlignedDirectory(side);
+  if (!after || after.directoryRealPath !== root.directoryRealPath
+      || after.directoryInfo.mtimeNs !== root.directoryInfo.mtimeNs
+      || after.directoryInfo.ctimeNs !== root.directoryInfo.ctimeNs
+      || !sameFileIdentity(root.directoryInfo, after.directoryInfo)) {
+    throw new AssetError("分析期间素材已变化，请重新分析", "ROLE_DATASET_CHANGED", 409);
+  }
+  return { names, fingerprint: digest.update("]").digest("hex"),
     ...(includeIdentities ? { identities } : {}) };
 }
 
@@ -634,8 +663,8 @@ export async function auditAlignedAssets(side, {
       cached: false,
     };
   }
-  const result = await cachedAnalysis(side, `audit:${safeOffset}:${safeLimit}`, refresh, () => (
-    runAssetHelper([
+  const result = await cachedAnalysis(side, `audit:${safeOffset}:${safeLimit}`, refresh, async () => ({
+    ...await runAssetHelper([
       "audit",
       "--directory",
       directory,
@@ -643,14 +672,15 @@ export async function auditAlignedAssets(side, {
       String(safeOffset),
       "--limit",
       String(safeLimit),
-    ], undefined, { signal, onProgress, timeoutMs: 600_000 })
-  ));
+    ], undefined, { signal, onProgress, timeoutMs: 600_000 }),
+    reviewId: randomBytes(16).toString("hex"),
+  }));
   return {
     side,
     ...result,
-    items: result.items.map((item) => ({
+    items: result.items.map(({ reviewSha256, ...item }) => ({
       ...item,
-      imageUrl: `/api/assets/${side}/aligned/${encodeURIComponent(item.name)}`,
+      imageUrl: `/api/assets/${side}/aligned/${encodeURIComponent(item.name)}?v=${reviewSha256}`,
     })),
   };
 }
@@ -718,7 +748,35 @@ export async function inspectExtractionCoverage(
 
 export async function inspectAlignedAnnotation(side, encodedName) {
   const target = await resolveExistingAlignedImage(side, encodedName);
-  return runAssetHelper(["inspect", "--file", target]);
+  const { fileHandle, fileInfo } = await openVerifiedImage(target, "aligned 图片", "ALIGNED_PATH_UNSAFE");
+  const hash = createHash("sha256");
+  try {
+    for await (const chunk of fileHandle.createReadStream({ autoClose: false })) hash.update(chunk);
+  } finally {
+    await fileHandle.close();
+  }
+  // A mask can change in place without changing the filename, size or mtime.
+  // Only share successful reads of the same verified source, never a write.
+  const fingerprint = hash.digest("hex");
+  const key = `${side}:${target}`;
+  let entry = annotationCache.get(key);
+  if (!entry || entry.fingerprint !== fingerprint || !sameReviewedImage(fileInfo, entry.fileInfo)
+      || Date.now() - entry.createdAt >= ANALYSIS_CACHE_TTL_MS) {
+    entry = { createdAt: Date.now(), fingerprint, fileInfo, result: runAssetHelper(["inspect", "--file", target]) };
+    annotationCache.set(key, entry);
+    if (annotationCache.size > MAX_ANNOTATION_ENTRIES) annotationCache.delete(annotationCache.keys().next().value);
+  }
+  try {
+    const result = await entry.result;
+    const current = await lstatIfPresent(target, { bigint: true });
+    if (!current || !sameReviewedImage(current, fileInfo)) {
+      throw new AssetError("分析期间素材已变化，请重新分析", "ALIGNED_IMAGE_CHANGED", 409);
+    }
+    return structuredClone(result);
+  } catch (error) {
+    if (annotationCache.get(key) === entry) annotationCache.delete(key);
+    throw error;
+  }
 }
 
 export async function saveAlignedAnnotation(side, encodedName, payload) {
@@ -868,6 +926,31 @@ export async function quarantineAlignedImage(side, encodedName) {
   return { side, token, name: path.basename(target), recoverable: true };
 }
 
+async function reviewedAuditFiles(side, names, review) {
+  // Only the server's bounded audit cache defines eligible names and hashes.
+  const entry = typeof review.id === "string" && [...analysisCache].find(([key, cached]) =>
+    key.startsWith(side + ":audit:") && cached.value.reviewId === review.id);
+  if (!entry || review.side !== side || review.workspaceKey !== PATHS.workspaceRoot
+      || new Set(names).size !== names.length) {
+    throw new AssetError("本批复核已失效，请刷新分析后重新勾选。", "AUDIT_REVIEW_INVALID", 409);
+  }
+  const items = new Map(entry[1].value.items.map(item => [item.name, item.reviewSha256]));
+  const identities = new Map();
+  for (const name of names) {
+    if (typeof name !== "string" || !items.has(name)) {
+      throw new AssetError("只能隔离本批已审计的图片。", "AUDIT_SELECTION_INVALID", 409);
+    }
+    const file = await resolveExistingAlignedImage(side, encodeURIComponent(name));
+    const info = await lstat(file, { bigint: true });
+    if (await sha256File(file) !== items.get(name)
+        || !sameReviewedImage(await lstat(file, { bigint: true }), info)) {
+      throw new AssetError("图片已变化，请刷新分析后重新勾选。", "AUDIT_IMAGE_CHANGED", 409);
+    }
+    identities.set(name, info);
+  }
+  return identities;
+}
+
 export async function quarantineAlignedImages(side, names, { maximum = 500, review } = {}) {
   if (!Array.isArray(names) || !names.length || names.length > maximum) {
     throw new AssetError(`批量隔离需要 1–${maximum} 个文件`, "QUARANTINE_BATCH_INVALID");
@@ -875,7 +958,9 @@ export async function quarantineAlignedImages(side, names, { maximum = 500, revi
   const uniqueNames = [...new Set(names.map((name) => String(name)))];
   let reviewedFingerprint = null;
   let reviewedIdentities = null;
-  if (review !== undefined) {
+  if (review?.kind === "quality-audit") {
+    reviewedIdentities = await reviewedAuditFiles(side, names, review);
+  } else if (review !== undefined) {
     if (!review || typeof review !== "object" || Array.isArray(review)
         || typeof review.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(review.fingerprint)
         || review.side !== side || review.workspaceKey !== PATHS.workspaceRoot

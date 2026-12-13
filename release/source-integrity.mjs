@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 export function isSourceSnapshotPath(file) {
   return typeof file === "string" && !/[\\:\x00-\x1f]/.test(file)
     && !file.split("/").some(part => !part || part === "." || part === "..")
-    && /^(?:webui\/(?:src|shared|server|scripts|public|worker|python)\/|webui\/(?:package.json|pnpm-lock.yaml|vite.config.mjs)$|release\/|launcher\/|tools\/|_internal\/DeepFaceLab\/|legacy-cli\/)/.test(file);
+    && /^(?:webui\/(?:src|shared|server|scripts|public|worker|python)\/|webui\/(?:index\.html|package\.json|pnpm-lock\.yaml|vite\.config\.mjs)$|release\/|launcher\/|tools\/|_internal\/DeepFaceLab\/|legacy-cli\/)/.test(file);
 }
 
 // Git archives store LF while Windows checkouts may use CRLF for scripts.

@@ -20,6 +20,8 @@ from merger import FrameInfo, InteractiveMergerSubprocessor, MergerConfig
 from merger.quality_merge import load_reviewed_masks, sha256
 from merger.temporal_geometry import bind_timeline, stabilize_geometry, hard_cut_thumbnail
 from core.media_timeline import write_json
+from core.merge_sequence import check_merge_directories, check_order, frame_inventory, validate_merge_sequence
+from me_backend.model_lock import protect_pretrained_parent
 
 
 def apply_web_merge_config(cfg, raw):
@@ -102,11 +104,11 @@ def alignment_identity(entry, packed_identities, reviewed):
             'reviewedMask': reviewed}
 
 
-def prepare_merge_frames(paths, alignments, cfg, aligned_path, packed_identities=None):
+def prepare_merge_frames(paths, alignments, cfg, aligned_path, packed_identities=None, *, require_all=True):
     """Preflight precedes the subprocess clearing/publishing output images."""
     if not paths:
         raise ValueError("No merge input frames")
-    timings, timing_audit = bind_timeline(paths)
+    timings, timing_audit = bind_timeline(paths, require_all=require_all)
     packed_identities = packed_identities or {}
     required = [entry[1].name for path in paths for entry in alignments.get(Path(path).stem, [])]
     reviewed = load_reviewed_masks(aligned_path, Path(paths[0]).parent, required) if cfg.mask_mode in (10, 11) else {}
@@ -178,7 +180,42 @@ def select_preview_frames(paths, frame_start, frame_count):
         raise ValueError('Preview frame count must be an integer from 1 to 20')
     if frame_start - 1 + frame_count > len(paths):
         raise ValueError(f'Preview range {frame_start}–{frame_start + frame_count - 1} exceeds {len(paths)} source frames')
-    return paths[frame_start - 1:frame_start - 1 + frame_count]
+    selected = paths[frame_start - 1:frame_start - 1 + frame_count]
+    if len({Path(path).stem.casefold() for path in selected}) != len(selected):
+        raise ValueError('Preview frame names would overwrite the same output PNG')
+    return selected
+
+
+def _preview_checkpoint_identity(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('Preview checkpoint must be a regular file')
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def preview_model_binding(model, model_class, before_load=None):
+    """Bind the selected family and loaded encoder without disclosing its local path."""
+    if model_class not in ('ME', 'TAE'):
+        raise ValueError('Unsupported preview model family')
+    checkpoint = model.directory / (model_class.lower() + '.pt')
+    identity = _preview_checkpoint_identity(checkpoint)
+    if before_load is not None and identity != before_load:
+        raise ValueError('Preview checkpoint changed during model loading')
+    binding = dict(modelClass=model_class, modelName=model.name, checkpoint=checkpoint.name,
+                   checkpointIteration=model.get_iter(), modelSha256=sha256(checkpoint))
+    if _preview_checkpoint_identity(checkpoint) != identity:
+        raise ValueError('Preview checkpoint changed during hashing')
+    if model_class == 'TAE':
+        from tae.vae import WEIGHTS_SHA256
+        if (model.engine.vae_sha256 != WEIGHTS_SHA256 or
+                model.engine.vae_contract.get('weights_sha256') != WEIGHTS_SHA256):
+            raise ValueError('TAE preview encoder differs from the loaded checkpoint')
+        binding['vaeSha256'] = model.engine.vae_sha256
+    return binding
+
+
+def _inventory_sha256(paths):
+    return hashlib.sha256('\n'.join(Path(item).name for item in paths).encode('utf-8')).hexdigest()
 
 
 def validate_preview_output_paths(input_path, output_path, output_mask_path):
@@ -220,19 +257,44 @@ def main (model_class_name=None,
 
     rpc_functions = []
     model = None
+    audit_started = False
     try:
         if not input_path.exists():
             raise FileNotFoundError(f'未找到输入目录：{input_path}')
 
         preview_directory = None
-        input_path_image_paths = pathex.get_image_paths(input_path)
+        check_merge_directories(input_path, output_path, output_mask_path)
+        # A fresh merger clears both destinations. Validate both before creating
+        # even the first directory, audit, progress file or worker.
+        protected = [Path(p).resolve() for p in (saved_models_path, aligned_path, xseg_models_path) if p is not None]
+        for target in (output_path, output_mask_path):
+            resolved = target.resolve()
+            protect_pretrained_parent(resolved)
+            if (any(resolved.is_relative_to(p) or p.is_relative_to(resolved) for p in protected)
+                    or any((folder / name).is_file() for folder in (resolved, *resolved.parents)
+                           for name in ('me.pt', 'tae.pt'))):
+                raise ValueError('Merge output must not overlap model or aligned directories')
+        input_path_image_paths = frame_inventory(input_path)
+        check_order(input_path_image_paths)
         total_source_frames = len(input_path_image_paths)
-        source_frame_inventory_sha256 = hashlib.sha256('\n'.join(Path(item).name for item in input_path_image_paths).encode('utf-8')).hexdigest()
+        checkpoint_identity = None
+        resume_merge = (preview_frame_count is None and force_model_name
+                        and os.environ.get('DFL_WEB_MERGE_CONFIG', '').strip()
+                        and os.environ.get('DFL_MERGE_RESUME') == '1')
+        if resume_merge:
+            from me_backend.web_bridge import validate_model_name
+            selected = saved_models_path / validate_model_name(force_model_name)
+            checkpoint_identity = _preview_checkpoint_identity(selected / (model_class_name.lower() + '.pt'))
         if preview_frame_count is not None:
             preview_directory = validate_preview_output_paths(input_path, output_path, output_mask_path)
+            source_frame_inventory_sha256 = _inventory_sha256(input_path_image_paths)
             input_path_image_paths = select_preview_frames(input_path_image_paths, preview_frame_start, preview_frame_count)
             if not os.environ.get('DFL_WEB_MERGE_CONFIG', '').strip():
                 raise ValueError('Preview requires explicit guided merge parameters')
+            if force_model_name:
+                from me_backend.web_bridge import validate_model_name
+                selected = saved_models_path / validate_model_name(force_model_name)
+                checkpoint_identity = _preview_checkpoint_identity(selected / (model_class_name.lower() + '.pt'))
         elif preview_frame_start != 1:
             raise ValueError('Preview frame start requires preview frame count')
 
@@ -256,7 +318,16 @@ def main (model_class_name=None,
         predictor_func, predictor_input_shape, cfg = model.get_MergerConfig()
 
         # Preparing MP functions
-        predictor_func = MPFunc(predictor_func)
+        batch_size = os.getenv('DFL_MERGE_BATCH', '1')
+        if (not cpu_only and hasattr(predictor_func, 'batch') and batch_size in ('2', '3', '4', '5', '6', '7', '8')
+                and os.environ.get('DFL_WEB_MERGE_CONFIG', '').strip()):
+            from core.joblib.MPFunc import MPBatchFunc
+            predict_many = predictor_func.batch
+            def batched(faces):
+                return predict_many(faces, combine=cfg.mask_mode == 4 and cfg.super_resolution_power == 0)
+            predictor_func = MPBatchFunc(predictor_func, batched, int(batch_size))
+        else:
+            predictor_func = MPFunc(predictor_func)
         rpc_functions.append(predictor_func)
 
         run_on_cpu = len(nn.getCurrentDeviceConfig().devices) == 0
@@ -284,6 +355,10 @@ def main (model_class_name=None,
                 help_message="指定用于处理的线程/进程数量；该值不得超过 CPU 核心数。",
             )
 
+        # Only interactive merges persist a model session. Check the destination
+        # before starting work, while keeping guided reads of a parent available.
+        session_path = (model.get_strpath_storage_for_file('merger_session.dat') if is_interactive
+                        else (preview_directory or output_path) / 'merger_session.dat')
         from facelib.FaceEnhancement import AlignedFaceEnhancer, validate_enhancement_assets
         if cfg.super_resolution_power:
             validate_enhancement_assets(cfg.super_resolution_model)
@@ -300,6 +375,8 @@ def main (model_class_name=None,
             packed_identities = {}
 
             if packed_samples is not None:
+                if preview_directory is not None:
+                    raise ValueError('Independent previews require an unpacked aligned set')
                 io.log_info ("检测到 PackedFaceset，将使用打包 faceset。")
                 def generator():
                     for sample in io.progress_bar_generator(packed_samples, "正在收集对齐信息"):
@@ -307,8 +384,9 @@ def main (model_class_name=None,
                         packed_identities[filepath.as_posix()] = digest
                         yield filepath, dflimg
             else:
+                aligned_files = pathex.get_image_paths(aligned_path)
                 def generator():
-                    for filepath in io.progress_bar_generator(pathex.get_image_paths(aligned_path), "正在收集对齐信息"):
+                    for filepath in io.progress_bar_generator(aligned_files, "正在收集对齐信息"):
                         filepath = Path(filepath)
                         yield filepath, DFLIMG.load(filepath)
 
@@ -356,35 +434,46 @@ def main (model_class_name=None,
                 io.log_info ("")
 
             frames, merge_audit = prepare_merge_frames(input_path_image_paths, alignments, cfg, aligned_path,
-                                                       packed_identities=packed_identities)
+                                                       packed_identities=packed_identities, require_all=preview_directory is None)
             if preview_directory is not None:
                 merge_audit['preview'] = {'kind': 'bounded-independent-preview',
+                    'frameOrder': 'numeric-stem-v1',
                     'frameStart': preview_frame_start, 'frameCount': preview_frame_count,
-                    'totalSourceFrames': total_source_frames, 'modelName': model.name,
+                    'totalSourceFrames': total_source_frames,
                     'sourceFrameInventorySha256': source_frame_inventory_sha256,
-                    'modelSha256': sha256(model.directory / ('tae.pt' if model_class_name == 'TAE' else 'me.pt')),
-                    'alignedPath': str(aligned_path.resolve().relative_to(input_path.resolve().parent)),
+                    **preview_model_binding(model, model_class_name, checkpoint_identity),
+                    'alignedPath': aligned_path.resolve().relative_to(input_path.resolve().parent).as_posix(),
+                    'alignedInventorySha256': _inventory_sha256(aligned_files),
                     'requestedParameters': json.loads(web_config),
                     'device': {'cpuOnly': bool(cpu_only), 'gpuIndexes': force_gpu_idxs or ''},
                     'configurationSource': 'DFL_WEB_MERGE_CONFIG', 'notFullSequence': True}
+            progress = None
+            work_frames = frames
+            if resume_merge and cfg.mask_mode < 6 and not cfg.super_resolution_power:
+                from merger.progress import MergeProgress
+                binding = preview_model_binding(model, model_class_name, checkpoint_identity)
+                progress = MergeProgress(output_path, output_mask_path, merge_audit, binding,
+                    [cpu_only, force_gpu_idxs, os.environ.get('DFL_MERGE_BATCH', '1'), json.loads(web_config)])
+                work_frames = progress.pending(frames)
+                merge_audit['resumedFrames'] = len(progress.reused)
+                merge_audit['model'] = binding
             write_json(output_path / 'merge.audit.json', merge_audit)
+            audit_started = True
 
 
         if len(frames) == 0:
             raise ValueError("输入目录中没有可合成的帧。")
-        else:
-            if False:
-                pass
-            else:
-                InteractiveMergerSubprocessor (
+        elif work_frames:
+            InteractiveMergerSubprocessor (
                             is_interactive         = is_interactive,
-                            merger_session_filepath = (preview_directory / 'merger_session.dat') if preview_directory is not None else model.get_strpath_storage_for_file('merger_session.dat'),
+                            merger_session_filepath = session_path,
                             predictor_func         = predictor_func,
                             predictor_input_shape  = predictor_input_shape,
                             face_enhancer_func     = face_enhancer_func,
                             xseg_256_extract_func = xseg_256_extract_func,
                             merger_config          = cfg,
-                            frames                 = frames,
+                            frames                 = work_frames,
+                            progress               = progress,
                             frames_root_path       = input_path,
                             output_path            = output_path,
                             output_mask_path       = output_mask_path,
@@ -393,19 +482,35 @@ def main (model_class_name=None,
                         ).run()
 
         merge_audit["status"] = "complete"
+        if progress and _preview_checkpoint_identity(model.directory / binding['checkpoint']) != checkpoint_identity:
+            raise ValueError('Checkpoint changed during merge')
         for item, frame in zip(merge_audit["frames"], frames):
             result = output_path / (frame.frame_info.filepath.stem + ".png")
             mask_result = output_mask_path / result.name
             item["outputSha256"] = sha256(result) if result.is_file() else None
             item["outputMaskSha256"] = sha256(mask_result) if mask_result.is_file() else None
+            if progress and progress.done.get(result.name) != dict(
+                    file=result.name, image=item["outputSha256"], mask=item["outputMaskSha256"]):
+                raise ValueError('Merged frame or mask changed after processing')
         if any(item["outputSha256"] is None or item["outputMaskSha256"] is None for item in merge_audit["frames"]):
             merge_audit["status"] = "incomplete"
+        if preview_directory is not None and checkpoint_identity is not None:
+            if _preview_checkpoint_identity(model.directory / merge_audit['preview']['checkpoint']) != checkpoint_identity:
+                raise ValueError('Preview checkpoint changed while producing samples')
+            if merge_audit['status'] == 'complete':
+                from merger.quality_merge import preview_temporal_change
+                merge_audit['temporalChange'] = preview_temporal_change(
+                    merge_audit['frames'], input_path, output_path, output_mask_path)
         write_json(output_path / "merge.audit.json", merge_audit)
         if preview_directory is not None and merge_audit['status'] != 'complete':
             raise ValueError('Preview output sequence is incomplete')
+        if preview_directory is None:
+            validate_merge_sequence(input_path, merged_dir=output_path, mask_dir=output_mask_path, require_audit=True)
+            if progress:
+                progress.path.unlink()
 
     except Exception as e:
-        if 'merge_audit' in locals():
+        if audit_started:
             merge_audit['status'] = 'failed'
             merge_audit['error'] = str(e)
             write_json(output_path / 'merge.audit.json', merge_audit)

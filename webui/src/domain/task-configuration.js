@@ -1,9 +1,10 @@
 import { initializeMEParameters, modelMEParameters } from "./me-training-configuration.js";
-import { faceModelFamily, modelTAEParameters, restoreTAEModelConfiguration } from "./tae-training-configuration.js";
+import { faceModelFamily, initializeTAEParameters, modelTAEParameters, restoreTAEModelConfiguration } from "./tae-training-configuration.js";
 
 export function commandModelFamily(command) {
   if (command?.id === "xseg.train") return "XSEG";
   if (["model.import_me_tf", "merge.preview_me"].includes(command?.id)) return "ME";
+  if (["merge.preview_tae", "evaluate.tae", "tune.tae"].includes(command?.id)) return "TAE";
   const family = /^(?:train|merge|export\.dfm)[._](me|tae)$/i.exec(command?.id ?? "")?.[1].toUpperCase() ?? null;
   return family;
 }
@@ -12,7 +13,8 @@ export function taskModels(command, models = []) {
   const family = commandModelFamily(command);
   return models.filter(model => {
     if (!family || faceModelFamily(model) !== family) return false;
-    if (model.ready === false) return false;
+    if (model.ready === false || model.restorePending) return false;
+    if (command.id === "tune.tae" && model.training_mode === "pretraining") return false;
     if (family === "ME") return model.format === "me-pytorch" && model.files?.includes("me.pt");
     if (family === "TAE") return model.format === "tae-liae-pytorch" && model.files?.includes("tae.pt");
     if (Array.isArray(model.files)) return model.files.some(file => /_data\.dat$/i.test(file));
@@ -30,7 +32,8 @@ export function createTaskConfiguration(command, supplied = {}, models = []) {
   const saved = taskModels(command, models);
   const importing = command?.id === "model.import_me_tf";
   let newModel = importing;
-  if (hasModel && !importing && !Object.hasOwn(supplied ?? {}, "forceModelName") && saved.length === 1) {
+  const deriving = command?.id === "train.tae" && Boolean(parameters.initializeFrom);
+  if (hasModel && !importing && !deriving && !Object.hasOwn(supplied ?? {}, "forceModelName") && saved.length === 1) {
     parameters.forceModelName = saved[0].name;
     if (Object.hasOwn(parameters, "silentStart")) parameters.silentStart = true;
   }
@@ -38,7 +41,15 @@ export function createTaskConfiguration(command, supplied = {}, models = []) {
     newModel = parameters.forceModelName
       ? !saved.some(model => model.name === parameters.forceModelName)
       : saved.length === 0 && !Object.hasOwn(supplied ?? {}, "forceModelName");
+    if (parameters.silentStart && parameters.forceModelName) newModel = false;
+    if (deriving) newModel = true;
     if (newModel && Object.hasOwn(parameters, "silentStart")) parameters.silentStart = false;
+  }
+  if (command?.id === "train.tae" && Object.hasOwn(parameters, "initializeSha256")) parameters.initializeSha256 = "";
+  if (deriving) Object.assign(parameters, initializeTAEParameters(schemas, parameters, parameters.initializeFrom, saved));
+  if (command?.id === "evaluate.tae" && !Object.hasOwn(supplied ?? {}, "evaluationMode")
+      && saved.some(model => model.name === parameters.forceModelName && model.training_mode === "pretraining")) {
+    parameters.evaluationMode = "pretraining-holdout";
   }
   if (command?.id === "train.me" && !newModel) {
     const selected = saved.find(model => model.name === parameters.forceModelName);
@@ -108,6 +119,12 @@ export function selectTaskModel(command, current, name, models = []) {
     parameters = restoreTAEModelConfiguration(command, parameters, creating ? null : model);
     parameters.forceModelName = creating ? "" : name;
   }
+  if (command?.id === "evaluate.tae" && current.forceModelName !== name) {
+    parameters.evaluationMode = model?.training_mode === "pretraining" ? "pretraining-holdout" : "fixed";
+    parameters.manifestId = "";
+    parameters.checkpointSha256 = "";
+    parameters.pretrainingDataDir = "";
+  }
   if (Object.hasOwn(parameters, "silentStart")) parameters.silentStart = !creating && Boolean(name);
   return { parameters, newModel: creating };
 }
@@ -126,7 +143,9 @@ export function searchTaskCommands(commands, query = "") {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   return commands.filter(command => {
     const content = `${command.label ?? ""} ${command.shortLabel ?? ""} ${command.description ?? ""} ${command.id}`.toLocaleLowerCase();
-    return terms.every(term => content.includes(term));
+    return terms.every(term => (term === "src" || term === "dst") && command.side
+      ? command.side === term || command.side === "both"
+      : content.includes(term));
   });
 }
 
@@ -136,6 +155,7 @@ export function taskOutputLocations(command, workspace = {}, parameters = {}) {
   const side = ["src", "dst"].includes(command?.side) ? command.side : null;
   if (side && id.endsWith("extract_restored")) return { paths: [`data_${side}/aligned_restored/${parameters.restorationTaskId || "<修复记录>"}`] };
   if (id === "runtime.prepare_vision") return { paths: [], note: "runtime" };
+  if (id === "tune.tae") return { paths: [], note: "benchmark" };
   if (id === "xseg.train") return { paths: ["xseg_model"] };
   if (id.startsWith("export.dfm_") && parameters.forceModelName) {
     const filename = parameters.exportMode === "extreme" ? "model_extreme.dfm" : "model.dfm";
@@ -145,14 +165,15 @@ export function taskOutputLocations(command, workspace = {}, parameters = {}) {
   if (["train.me", "train.tae", "model.import_me_tf"].includes(id) && parameters.forceModelName) {
     return { paths: [`model/${parameters.forceModelName}`] };
   }
+  if (id === "evaluate.tae") return { paths: [".webui/training-evaluations"] };
   if (["training", "model"].includes(command?.category)) return { paths: ["model"] };
-  if (id === "merge.preview_me") return { paths: [".webui/merge-previews/<本次小样>/merged", ".webui/merge-previews/<本次小样>/merged_mask"], note: "independent-merge-preview" };
+  if (["merge.preview_me", "merge.preview_tae"].includes(id)) return { paths: [".webui/merge-previews/<本次小样>/merged", ".webui/merge-previews/<本次小样>/merged_mask"], note: "independent-merge-preview" };
   if (command?.category === "merge") return { paths: ["data_dst/merged", "data_dst/merged_mask"] };
   if (command?.category === "encode") {
     if (id === "encode.quality") return { paths: ["result.nut", "result_mask.nut", "result.mp4", "result_mask.mp4", "result.nut.media.json", "result_mask.nut.media.json", "result.mp4.media.json", "result_mask.mp4.media.json"], note: "overwrite-video" };
     const extension = id === "encode.master" ? "nut" : id === "encode.avi" ? "avi" : id === "encode.mov_lossless" ? "mov" : "mp4";
     const paths = [`result.${extension}`, `result_mask.${extension}`];
-    if (id === "encode.master") paths.push(...paths.map(name => `${name}.media.json`));
+    paths.push(...paths.map(name => `${name}.media.json`));
     return { paths, note: "overwrite-video" };
   }
   if (side && id.startsWith("video.cut_")) {
@@ -162,7 +183,13 @@ export function taskOutputLocations(command, workspace = {}, parameters = {}) {
   if (side && (id.endsWith("extract_frames") || id.endsWith("denoise_frames"))) return { paths: [`data_${side}`] };
   if (side && id.endsWith("faces_enhance")) return { paths: [`data_${side}/aligned_enhanced/<独立批次>`], note: "independent-enhancement" };
   if (side && id.endsWith("faces_resize")) return { paths: [`data_${side}/aligned_resized`], note: "merge-back" };
-  if (side && id.endsWith("fetch_labels")) return { paths: [`data_${side}/aligned_xseg`] };
+  if (side && id.endsWith(".faces_pack")) return {
+    paths: [`data_${side}/aligned/faceset.${parameters.archiveType === "zip" ? "zip" : "pak"}`], note: "file-change",
+  };
+  if (side && id.endsWith(".metadata_save")) return { paths: [`data_${side}/aligned/meta.dat`, `data_${side}/aligned/meta.dat.manifest.json`] };
+  if (side && id.endsWith(".landmarks_debug")) return { paths: [`data_${side}/aligned/*_debug.jpg`] };
+  if (side && id.endsWith("fetch_labels")) return { paths: [`data_${side}/aligned_xseg`], note: "file-change" };
+  if (side && /(?:\.faces_unpack|_remove_labels|_remove_mask)$/.test(id)) return { paths: [`data_${side}/aligned`], note: "file-change" };
   if (side) return { paths: [`data_${side}/aligned`] };
   return { paths: [""] };
 }

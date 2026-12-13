@@ -190,8 +190,8 @@ export async function createMeDetachedRunner(options) {
   if (initialState && initialState.token !== token) {
     throw new Error("ME supervisor identity does not match the persisted job");
   }
-  if (attach && !initialState) {
-    throw new Error("ME supervisor state is missing");
+  if (attach && !["starting", "running", "exited", "failed"].includes(initialState?.status)) {
+    throw new Error("ME supervisor state is missing or invalid");
   }
   if (!attach) {
     if (initialState) throw new Error("ME supervisor already exists for this job");
@@ -214,20 +214,26 @@ export async function createMeDetachedRunner(options) {
     let sidecarExit = null;
     child.once("exit", (exitCode, signal) => { sidecarExit = { exitCode, signal }; });
     child.unref();
-    const deadline = Date.now() + START_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      initialState = await readState(stateFile);
-      if (initialState?.token === token && ["running", "exited", "failed"].includes(initialState.status)) break;
-      if (sidecarExit && !initialState) {
-        throw new Error(`ME supervisor exited before startup (code ${sidecarExit.exitCode ?? "unknown"})`);
+    try {
+      const deadline = Date.now() + START_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        initialState = await readState(stateFile);
+        if (initialState?.token === token && ["running", "exited", "failed"].includes(initialState.status)) break;
+        if (sidecarExit && !initialState) {
+          throw new Error(`ME supervisor exited before startup (code ${sidecarExit.exitCode ?? "unknown"})`);
+        }
+        await delay(100);
       }
-      await delay(100);
-    }
-    if (!initialState || initialState.token !== token || initialState.status === "starting") {
-      throw new Error(`ME supervisor did not start (PID ${supervisorPid ?? "unknown"})`);
-    }
-    if (initialState.status === "failed") {
-      throw new Error(initialState.error || "ME Trainer did not start");
+      if (initialState?.token !== token || !["running", "exited", "failed"].includes(initialState.status)) {
+        throw new Error(`ME supervisor did not start (PID ${supervisorPid ?? "unknown"})`);
+      }
+      if (initialState.status === "failed") {
+        throw new Error(initialState.error || "ME Trainer did not start");
+      }
+    } catch (error) {
+      // A failed handshake is not proof that the detached child never ran.
+      error.supervisorPid = supervisorPid;
+      throw error;
     }
   }
   return new MeDetachedRunner({ directory, token, outputOffset, initialState });

@@ -12,7 +12,7 @@ export const workflowStages = [
 
 export const workflowGroups = [
   { id: "preprocess", label: "预处理", description: "素材与人脸集", stage: "material", nav: "video", pages: ["video", "src", "dst", "xseg", "workflow.frames", "workflow.faces", "workflow.clean", "workflow.roles"] },
-  { id: "training", label: "训练", description: "ME 训练与评估", stage: "train", nav: "training", pages: ["overview", "training", "diagnostics"] },
+  { id: "training", label: "训练", description: "训练与评估", stage: "train", nav: "training", pages: ["overview", "training", "diagnostics"] },
   { id: "postprocess", label: "后处理", description: "合成与封装", stage: "merge", nav: "merge", pages: ["merge", "export"] },
 ];
 

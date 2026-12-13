@@ -113,7 +113,12 @@ function metricAggregate(baselineSamples, currentSamples, sampleIds, channel, me
   };
 }
 
-export function snapshotCompatibility(baseline, current) {
+function metricPath(side, channel, metricKey) {
+  if (metricKey === "maskDice") return "masks." + (channel === "swap" ? "swap" : side) + "Dice";
+  return (channel === "swap" ? "swap." : "reconstruction." + side + ".") + metricKey;
+}
+
+export function snapshotCompatibility(baseline, current, metric) {
   const checks = [
     {
       id: "model",
@@ -143,6 +148,18 @@ export function snapshotCompatibility(baseline, current) {
       detail: "分辨率、脸型、架构和数据格式必须一致。",
     },
   ];
+  if ([baseline, current].some(item => item?.modelSignature?.modelClass === "TAE")) {
+    const a = baseline?.evaluation;
+    const b = current?.evaluation;
+    checks.push({
+      id: "tae",
+      label: "同一评测方式与有效指标",
+      passed: [baseline, current].every(item => item?.modelSignature?.modelClass === "TAE")
+        && Boolean(a?.comparisonKey) && a.comparisonKey === b?.comparisonKey && a.mode === b.mode
+        && [a, b].every(report => Array.isArray(report.nonComparableMetrics) && !report.nonComparableMetrics.includes(metric)),
+      detail: "评测方式、样本或推理配置发生变化，或所选指标缺少有效值。请复用同一清单并选择有效指标。",
+    });
+  }
   return { comparable: checks.every((check) => check.passed), checks };
 }
 
@@ -168,7 +185,9 @@ export function buildTrainingPoseRegression({
   channel = "reconstruction",
   metricKey = "maskedMse",
 } = {}) {
-  const compatibility = snapshotCompatibility(baseline, current);
+  const compatibility = snapshotCompatibility(baseline, current, metricPath(side, channel, metricKey));
+  const unavailable = new Set([...(baseline?.evaluation?.nonComparableMetrics ?? []),
+    ...(current?.evaluation?.nonComparableMetrics ?? [])]);
   const yawTicks = defaultTicks(manifest, side, "yawTicks", DEFAULT_YAW_TICKS);
   const pitchTicks = defaultTicks(manifest, side, "pitchTicks", DEFAULT_PITCH_TICKS);
   const baselineSamples = samplesFor(baseline, side);
@@ -190,7 +209,8 @@ export function buildTrainingPoseRegression({
       const metrics = Object.fromEntries(
         Object.keys(REGRESSION_METRICS).map((key) => [
           key,
-          metricAggregate(baselineSamples, currentSamples, sampleIds, channel, key),
+          unavailable.has(metricPath(side, channel, key)) ? null
+            : metricAggregate(baselineSamples, currentSamples, sampleIds, channel, key),
         ]),
       );
       const selectedMetric = metrics[metricKey];

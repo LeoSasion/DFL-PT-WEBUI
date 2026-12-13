@@ -157,7 +157,7 @@ export class ProjectManager {
   async activate(id, jobs = []) {
     await this.initialize();
     if (!PROJECT_ID.test(id)) throw new ProjectError("项目标识无效", "PROJECT_ID_INVALID");
-    const activeJobs = jobs.filter((job) => ACTIVE_JOB_STATES.has(job?.state));
+    const activeJobs = jobs.filter((job) => ACTIVE_JOB_STATES.has(job?.state) || job?.exitUnconfirmed);
     if (activeJobs.length) {
       throw new ProjectError(
         "切换项目前请先停止所有运行中任务",

@@ -1,4 +1,4 @@
-"""Sparse eye/mouth dilation keeps the original complete mask bit-for-bit."""
+"""Sparse dilation and blur keep the original complete mask bit-for-bit."""
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -20,6 +20,10 @@ def full_dilation(mask, kernel):
     return cv2.dilate(mask, kernel, iterations=1)
 
 
+def full_blur(mask, blur):
+    return cv2.GaussianBlur(mask, (blur, blur), 0)
+
+
 @pytest.mark.parametrize('shape', [(256, 256), (448, 448), (512, 512), (640, 640), (832, 832), (512, 640)])
 def test_sparse_dilation_preserves_full_eye_and_mouth_masks_for_boundaries_and_random_landmarks(shape):
     height, width = shape
@@ -32,7 +36,8 @@ def test_sparse_dilation_preserves_full_eye_and_mouth_masks_for_boundaries_and_r
         rng.uniform(-height * .5, height * 1.5, canonical.shape)]
     for landmarks in cases:
         for function in [LandmarksProcessor.get_image_eye_mask, LandmarksProcessor.get_image_mouth_mask]:
-            with patch.object(LandmarksProcessor, '_dilate_sparse_mask', full_dilation):
+            with patch.object(LandmarksProcessor, '_dilate_sparse_mask', full_dilation), \
+                    patch.object(LandmarksProcessor, '_blur_sparse_mask', full_blur):
                 expected = function((height, width, 3), landmarks)
             actual = function((height, width, 3), landmarks)
             np.testing.assert_array_equal(actual, expected)
@@ -45,7 +50,8 @@ def test_aligned_rgb_full_and_encoded_masks_remain_exact_for_all_crop_types(tmp_
     folder = make_aligned(tmp_path / 'aligned', count=2, size=resolution)
     settings = TrainConfig(resolution=resolution, face_type=face_type, inter_dims=8, hidden_dims=8)
     for path in sorted(folder.glob('*.jpg')):
-        with patch.object(LandmarksProcessor, '_dilate_sparse_mask', full_dilation):
+        with patch.object(LandmarksProcessor, '_dilate_sparse_mask', full_dilation), \
+                patch.object(LandmarksProcessor, '_blur_sparse_mask', full_blur):
             expected = read_aligned(path, settings)
         actual = read_aligned(path, settings)
         for left, right in zip(actual, expected):
@@ -86,3 +92,18 @@ def test_large_sparse_dilation_uses_bounded_region_and_small_kernel_retains_nati
     with patch.object(cv2, 'boundingRect', side_effect=AssertionError('small kernels retain the native path')):
         np.testing.assert_array_equal(LandmarksProcessor._dilate_sparse_mask(mask, small),
             native(mask, small, iterations=1))
+
+
+@pytest.mark.parametrize('blur', [9, 17, 33, 53])
+@pytest.mark.parametrize('rows', [(0, 0), (0, 1), (20, 75), (260, 261), (499, 512), (0, 512)])
+def test_sparse_blur_matches_native_at_image_and_artificial_boundaries(blur, rows):
+    # Odd width and non-contiguous input exercise the end of OpenCV's SIMD rows.
+    mask = np.zeros((512, 514), dtype=np.float32)[:, ::2]
+    mask[slice(*rows), ::3] = 1
+    expected = full_blur(mask, blur)
+    with patch.object(cv2, 'GaussianBlur', wraps=cv2.GaussianBlur) as blur_call:
+        result = LandmarksProcessor._blur_sparse_mask(mask, blur)
+    np.testing.assert_array_equal(result, expected)
+    assert not np.shares_memory(result, mask)
+    if rows == (260, 261) and blur > 9:
+        assert blur_call.call_args.args[0].shape == (2 * blur + 1, mask.shape[1])

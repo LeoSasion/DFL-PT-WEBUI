@@ -1,0 +1,101 @@
+.material-slot.is-dragging {
+  border-color: var(--green);
+  background: var(--green-deep);
+}
+.material-slot .drop-hint, .material-selection-error {
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 8px 0 0;
+  color: var(--muted);
+}
+.material-selection-error { color: var(--amber); }
+.material-impact {
+  display: grid;
+  gap: 5px;
+  color: var(--text-soft);
+  padding-block: 10px;
+  border-block: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.import-preview { width: 100%; max-height: 25vh; background: var(--bg); }
+.history-search { color: var(--muted); padding-bottom: 12px; line-height: 1.6; }
+.history-search label { display: flex; gap: 10px; align-items: center; }
+.history-search input, .queue-filters input {
+  min-width: 0;
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 0 10px;
+  height: 38px;
+  color: var(--text);
+  font: inherit;
+}
+.console-command-actions, .queue-filters, .queue-filters > div, .queue-actions,
+.task-queue > header, .task-queue > footer, .queue-results article {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.console-command-actions { justify-self: end; grid-column: -2 / -1; }
+.console-command-actions .button { min-height: 34px; height: auto; padding: 0 10px; }
+.queue-trigger b { color: var(--green); font-variant-numeric: tabular-nums; }
+.modal-card.queue-dialog { width: min(825px, 100%); }
+.task-queue {
+  color: var(--text-soft);
+  background: var(--surface);
+  container: queue / inline-size;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  min-width: 0;
+  padding-inline: 16px;
+}
+.queue-dialog .task-queue { max-height: min(82dvh, 760px); }
+.settings-view .task-queue { margin-top: 16px; border: 1px solid var(--border); border-radius: var(--radius); }
+.task-queue > header { justify-content: space-between; padding: 14px 0; border: 0; }
+.task-queue h3 { margin: 0 auto 0 0; font-size: 16px; color: var(--text); }
+.queue-filters { justify-content: space-between; padding-bottom: 12px; flex-wrap: wrap; }
+.queue-filters > div { gap: 3px; flex-wrap: wrap; }
+.queue-filters button {
+  cursor: pointer;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  min-height: 36px;
+  padding-inline: 9px;
+}
+.queue-filters button:hover { background: var(--green-hover-surface); }
+.queue-filters button[aria-pressed="true"] { color: var(--green); background: var(--green-deep); border-color: var(--green-selected-border); }
+.queue-filters button span { margin-left: 3px; font-variant-numeric: tabular-nums; }
+.queue-results { overflow: auto; overscroll-behavior: contain; max-height: 55dvh; min-height: 0; }
+.queue-results article { justify-content: space-between; border-top: 1px solid var(--border); padding: 13px 6px; }
+.queue-results article > div:first-child { min-width: 0; overflow-wrap: anywhere; line-height: 1.65; }
+.queue-results article strong { color: var(--text); font-size: 13px; }
+.queue-results article small { display: block; color: var(--muted); font-size: 12px; }
+.queue-results p { margin: 4px 0 0; }
+.queue-state { margin-left: 12px; }
+.queue-state.is-green { color: var(--green); }
+.queue-state.is-amber, .queue-state.is-danger, .queue-results .queue-error, .queue-offline { color: var(--amber); }
+.queue-actions { flex: none; }
+.task-queue > footer { border-top: 1px solid var(--border); min-height: 48px; }
+.task-queue > footer span { margin-right: auto; font-variant-numeric: tabular-nums; }
+@container queue (max-width: 600px) {
+  .queue-filters input { flex-basis: 100%; }
+  .queue-filters > div { width: 100%; justify-content: space-between; }
+  .queue-filters button { padding-inline: 4px; }
+  .queue-results article { flex-direction: column; align-items: start; }
+}
+@media (max-width: 1080px) {
+  .runtime-console-header .queue-trigger span { display: none; }
+}
+@media (max-width: 780px) {
+  .console-command-actions { margin-left: auto; gap: 5px; }
+}
+@media (max-width: 560px) {
+  .runtime-console .runtime-console-header { gap: 4px; padding-inline: 5px; }
+  .runtime-console .runtime-console-header .runtime-badge { display: none; }
+  .runtime-console-header .console-command-actions .button { padding-inline: 7px; }
+  .runtime-console-header .job-state-badge { white-space: nowrap; max-width: 82px; overflow: hidden; }
+}

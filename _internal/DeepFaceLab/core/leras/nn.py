@@ -68,8 +68,8 @@ class nn:
         nn.set_data_format(data_format)
 
     @staticmethod
-    def initialize_main_env():
-        Devices.initialize_main_env()
+    def initialize_main_env(*, cpu_only=False, in_process=False):
+        Devices.initialize_main_env(cpu_only=cpu_only, in_process=in_process)
         if nn.torch is None:
             nn.initialize(nn.DeviceConfig.BestGPU())
 

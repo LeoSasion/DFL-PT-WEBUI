@@ -20,7 +20,8 @@ import { LoadingProgress } from "./ProgressFeedback.jsx";
 import { METrainingFields } from "./METrainingFields.jsx";
 import { METrainingReview } from "./METrainingReview.jsx";
 import { TAETrainingFields } from "./TAETrainingFields.jsx";
-import { faceModelFamily } from "../domain/tae-training-configuration.js";
+import { confirmedTAEParent, isTAEParent } from "../domain/tae-training-configuration.js";
+import { TAEWeightsCheck } from "./TAEWeightsCheck.jsx";
 import { TrainingInputPicker } from "./TrainingInputPicker.jsx";
 import "./WorkflowGuidance.css";
 
@@ -84,20 +85,35 @@ export function NewTaskDialog({
   const importingME = selectedCommand?.id === "model.import_me_tf";
   const configuringME = selectedCommand?.id === "train.me" || importingME;
   const configuringTAE = selectedCommand?.id === "train.tae";
+  const evaluatingTAE = selectedCommand?.id === "evaluate.tae";
+  const isTAE = commandModelFamily(selectedCommand) === "TAE";
+  const hiddenEvaluationField = id => evaluatingTAE && (parameters.evaluationMode === "pretraining-holdout"
+    ? ["evaluationSrcFaceset", "evaluationDstFaceset"].includes(id) : id === "pretrainingDataDir");
   const configuringFaceModel = configuringME || configuringTAE;
-  const mergingME = ["merge.me", "merge.tae", "merge.preview_me"].includes(selectedCommand?.id);
+  const previewing = ["merge.preview_me", "merge.preview_tae"].includes(selectedCommand?.id);
+  const mergingME = previewing || ["merge.me", "merge.tae"].includes(selectedCommand?.id);
   const runtimeLabel = commandModelFamily(selectedCommand) === "TAE" ? "TAEQI2.1 PyTorch"
     : selectedCommand?.id === "train.me" ? "ME PyTorch" : "PyTorch 素材工具";
   const models = taskModels(selectedCommand, workspace?.models);
   const selectedModel = models.find(model => model.name === parameters.forceModelName);
-  const modelIssue = modelNameIssue(parameters.forceModelName, newModel,
-    (workspace?.models ?? []).filter(model => faceModelFamily(model) === commandModelFamily(selectedCommand)));
+  const modelIssue = modelNameIssue(parameters.forceModelName, newModel, workspace?.models);
+  const modelMissing = !newModel && Boolean(parameters.forceModelName) && !selectedModel
+    && ["ME", "TAE"].includes(commandModelFamily(selectedCommand));
+  const parentMissing = configuringTAE && parameters.initializeFrom
+    && !models.some(model => model.name === parameters.initializeFrom && isTAEParent(model));
+  const parent = configuringTAE && confirmedTAEParent(parameters, preflight.data);
+  const evaluationDigest = evaluatingTAE && preflight.data?.evaluation?.checkpointSha256;
   const matchingCommands = searchTaskCommands(availableCommands, commandSearch);
+  const matchesSelection = matchingCommands.some(command => command.id === selectedCommand?.id);
   const outputLocations = taskOutputLocations(selectedCommand, workspace, parameters);
+  const receipts = outputLocations.paths.filter(name => name.endsWith(".media.json"));
+  const renderPath = location => <span className="wizard-output-path" key={location}
+    title={displayWorkspacePath(workspacePath, location)}>{location || workspacePath}</span>;
   const hasModelChoice = parameterSchemas.some(schema => schema.id === "forceModelName");
   const hasDeviceChoice = parameterSchemas.some(schema => schema.id === "gpuIndexes");
   const visibleParameters = parameterSchemas.filter(
-    (parameter) => !["forceModelName", "gpuIndexes", "cpuOnly"].includes(parameter.id)
+    (parameter) => !parameter.hidden && !["forceModelName", "gpuIndexes", "cpuOnly"].includes(parameter.id)
+      && !hiddenEvaluationField(parameter.id)
       && (parameter.id !== "silentStart" || (showAdvanced && !newModel))
       && (showAdvanced || !parameter.advanced),
   );
@@ -147,6 +163,12 @@ export function NewTaskDialog({
       void preflightRef.current(selectedCommand.id, {
         launchMode: "guided", parameters,
       }).then(data => {
+        if (selectedCommand.id === "train.tae" && parameters.initializeFrom && !confirmedTAEParent(parameters, data)) {
+          throw new Error("未能确认预训练底模的名称、步数与摘要，请重新检查。");
+        }
+        if (selectedCommand.id === "evaluate.tae" && !/^[a-f0-9]{64}$/i.test(data?.evaluation?.checkpointSha256)) {
+          throw new Error("未能确认评测检查点摘要，请重新检查。");
+        }
         if (!cancelled) setPreflight({ state: "ready", data, error: null });
       }).catch(error => {
         if (!cancelled) setPreflight({ state: "failed", data: null, error });
@@ -167,7 +189,8 @@ export function NewTaskDialog({
       value = schema.options.find((option) => String(option.value) === String(rawValue))?.value
         ?? rawValue;
     }
-    setParameters((current) => ({ ...current, [schema.id]: value }));
+    setParameters((current) => ({ ...current, [schema.id]: value,
+      ...(evaluatingTAE && schema.id === "evaluationMode" && { manifestId: "" }) }));
     setPreflight({ state: "idle", data: null, error: null });
   };
 
@@ -203,13 +226,16 @@ export function NewTaskDialog({
 
   const launch = async (launchMode) => {
     if (submittingRef.current || !serviceOnline || (launchMode === "guided" && preflight.state !== "ready")) return;
+    if (modelMissing || parentMissing || (configuringTAE && parameters.initializeFrom && !parent)) return;
     submittingRef.current = true;
     setSubmitting(true);
     setLaunchError(null);
     try {
       await onCreate({
         launchMode,
-        parameters: launchMode === "guided" ? parameters : {},
+        parameters: launchMode === "guided" ? { ...parameters,
+          ...(parent && { initializeSha256: parent.checkpoint_sha256 }),
+          ...(evaluationDigest && { checkpointSha256: evaluationDigest }) } : {},
       });
     } catch (error) {
       setLaunchError(error);
@@ -284,28 +310,34 @@ export function NewTaskDialog({
         <div className="wizard-body">
           <section className="wizard-main" ref={stepPanelRef} tabIndex={-1} aria-label={stepLabels[step - 1]} aria-busy={submitting} inert={submitting || undefined}>
             {step === 1 && (
-              <div className="wizard-step-panel">
+              <div className="wizard-step-panel wizard-task-selection">
                 {recommendedCommandId && availableCommands.some(command => command.id === recommendedCommandId) ? <button type="button" className="button secondary" onClick={() => { onTaskType(recommendedCommandId); setCommandSearch(""); }}>
                   {t("当前项目建议")} · {availableCommands.find(command => command.id === recommendedCommandId)?.label}
                 </button> : null}
                 <label className="wizard-field"><span>{t("搜索任务")}</span><input ref={initialFocusRef} type="search" value={commandSearch} onChange={event => setCommandSearch(event.target.value)} placeholder={t("输入任务名称")} /></label>
                 {commandSearch.trim() ? <div className="wizard-search-feedback" role="status">
-                  <span>{matchingCommands.length ? t("找到 {count} 个任务", { count: matchingCommands.length }) : t("没有匹配任务，当前选择仍保留。")}</span>
+                  <span>{matchingCommands.length ? t("找到 {count} 个任务", { count: matchingCommands.length }) : t("没有匹配任务，请更换关键词或清除搜索。")}</span>
                   <button className="text-button" type="button" onClick={() => { setCommandSearch(""); initialFocusRef.current?.focus(); }}>{t("清除搜索")}</button>
                 </div> : null}
+                {commandSearch.trim() && matchingCommands.length > 0 && matchingCommands.length <= 5 &&
+                  <div className="wizard-matches">{matchingCommands.map(command => (
+                    <button type="button" key={command.id} aria-pressed={command.id === selectedCommand?.id}
+                      onClick={() => { onTaskType(command.id); setCommandSearch(""); }}>{command.label}</button>
+                  ))}</div>}
                 <label className="wizard-field">
                   <span>{t("任务类型")}</span>
                   <select
-                    value={selectedCommand?.id ?? ""}
-                    onChange={(event) => onTaskType(event.target.value)}
+                    value={matchesSelection ? selectedCommand.id : ""}
+                    disabled={!matchingCommands.length}
+                    onChange={(event) => { onTaskType(event.target.value); setCommandSearch(""); }}
                   >
-                    {selectedCommand && !matchingCommands.some(command => command.id === selectedCommand.id) ? <optgroup label={t("当前选择（不在搜索结果中）")}><option value={selectedCommand.id}>{selectedCommand.label}</option></optgroup> : null}
-                    {[...new Set(matchingCommands.map(command => command.category ?? "other"))].map(category => <optgroup key={category} label={t(({extract:"素材提取",dataset:"数据集工具",training:"模型训练",sort:"排序清洗",mask:"XSeg 遮罩",merge:"模型应用",encode:"视频封装",model:"模型工具",video:"视频处理",utility:"环境维护",other:"其他任务"})[category] ?? category)}>
+                    {!matchesSelection && <option disabled value="">{t("请从搜索结果中选择任务")}</option>}
+                    {[...new Set(matchingCommands.map(command => command.category ?? "other"))].map(category => <optgroup key={category} label={t(({extract:"素材提取",dataset:"数据集工具",training:"模型训练",sort:"排序清洗",mask:"XSeg 遮罩",merge:"模型应用",encode:"视频封装",model:"模型工具",evaluation:"评估与测速",video:"视频处理",utility:"环境维护",other:"其他任务"})[category] ?? category)}>
                       {matchingCommands.filter(command => (command.category ?? "other") === category).map(command => <option key={command.id} value={command.id}>{command.label}</option>)}
                     </optgroup>)}
                   </select>
                 </label>
-                <div className="command-profile">
+                {matchesSelection && <div className="command-profile">
                   <span className="command-profile-icon"><IconSettings size={20} /></span>
                   <div className="preflight-copy">
                     <strong>{selectedCommand?.label}</strong>
@@ -316,7 +348,7 @@ export function NewTaskDialog({
                       <span>{selectedCommand?.side?.toUpperCase?.() ?? "LOCAL"}</span>
                     </details>
                   </div>
-                </div>
+                </div>}
               </div>
             )}
 
@@ -345,9 +377,9 @@ export function NewTaskDialog({
                       setNewModel(next.newModel);
                       setMEParameters(next.parameters);
                     }}>
-                      <option value="">{configuringFaceModel || selectedCommand.category === "merge" || selectedCommand.category === "model" ? t("请选择模型") : t("由终端选择模型")}</option>
+                      <option value="">{configuringFaceModel || isTAE || selectedCommand.category === "merge" || selectedCommand.category === "model" ? t("请选择模型") : t("由终端选择模型")}</option>
                       {models.map(model => <option key={model.name} value={model.name}>{model.name}</option>)}
-                      {parameters.forceModelName && !newModel && !models.some(model => model.name === parameters.forceModelName) ? <option value={parameters.forceModelName}>{parameters.forceModelName}</option> : null}
+                      {parameters.forceModelName && !newModel && !selectedModel ? <option value={parameters.forceModelName} disabled>{parameters.forceModelName}</option> : null}
                       {selectedCommand.category === "training" ? <option value="__new__">{t("新建模型")}</option> : null}
                     </select>
                   </label> : null}
@@ -357,6 +389,7 @@ export function NewTaskDialog({
                     </small>
                   </label>
                     : selectedModel?.modifiedAt ? <p>{t("保存时间")} · {new Date(selectedModel.modifiedAt).toLocaleString()}</p> : null}
+                  {modelMissing ? <p role="alert" className="wizard-field-error">{t("所选模型不可用，请重新选择或检查恢复状态。")}</p> : null}
                   {!newModel && selectedModel && selectedCommand.category === "training" ? <p>{t("继续所选模型的训练；已有进度和模型设置会保留。")}</p> : null}
                 </div> : null}
                 {hasDeviceChoice ? <label className="wizard-field device-choice"><span>{t("运行设备")}</span>
@@ -364,11 +397,17 @@ export function NewTaskDialog({
                     <option value="">{t("自动选择 GPU")}</option>
                     {(telemetry?.gpus ?? []).map(gpu => <option key={gpu.index} value={String(gpu.index)}>{gpu.name ?? `GPU ${gpu.index}`}{Number.isFinite(gpu.memoryTotalMiB) ? ` · ${(gpu.memoryTotalMiB / 1024).toFixed(1)} GB` : ""}</option>)}
                     {parameters.gpuIndexes && !(telemetry?.gpus ?? []).some(gpu => String(gpu.index) === parameters.gpuIndexes) ? <option value={parameters.gpuIndexes}>GPU {parameters.gpuIndexes}</option> : null}
-                    <option value="cpu">{t("CPU（较慢）")}</option>
+                    {selectedCommand.id !== "tune.tae" && <option value="cpu">{t("CPU（较慢）")}</option>}
                   </select>
-                  <small>{t(configuringTAE ? "TAE 使用单张设备；可指定 CUDA GPU，或选择 CPU。" : "自动模式由 DFL 沿用或询问设备；指定 GPU 可避免设备选择问答。")}</small>
-                  {!configuringTAE && !parameters.cpuOnly && (showAdvanced || selectedCommand.id === "train.me") ? <details><summary>{t("选择多张 GPU")}</summary><input aria-label={t("多 GPU 索引")} placeholder="0,1" value={parameters.gpuIndexes ?? ""} onChange={event => setMEParameters(current => ({...current,gpuIndexes:event.target.value}))} /></details> : null}
+                  <small>{t(selectedCommand.id === "tune.tae" ? "仅支持单张 CUDA GPU。测速结果显示在终端，模型配置保持不变。" : isTAE ? "TAE 使用单张设备；可指定 CUDA GPU，或选择 CPU。" : "自动模式由 DFL 沿用或询问设备；指定 GPU 可避免设备选择问答。")}</small>
+                  {!isTAE && !parameters.cpuOnly && (showAdvanced || selectedCommand.id === "train.me") ? <details><summary>{t("选择多张 GPU")}</summary><input aria-label={t("多 GPU 索引")} placeholder="0,1" value={parameters.gpuIndexes ?? ""} onChange={event => setMEParameters(current => ({...current,gpuIndexes:event.target.value}))} /></details> : null}
                 </label> : null}
+                {evaluatingTAE && parameters.manifestId ? <p className="me-config-note">
+                  {t("复用固定评测清单，请指定同一批样本的当前位置。")} <code>{parameters.manifestId}</code>
+                  <button type="button" className="text-button" onClick={() => setMEParameters(current => ({ ...current, manifestId: "" }))}>
+                    {t("新建评测清单")}
+                  </button>
+                </p> : null}
                 {["train.me", "train.tae"].includes(selectedCommand.id) && !(configuringTAE && parameters.pretraining) && projectKey ? <TrainingInputPicker
                   projectKey={projectKey} value={trainingInputs} onChange={onTrainingInputsChange}
                   configuration={parameters} onApply={inputs => setMEParameters(current => ({
@@ -378,7 +417,7 @@ export function NewTaskDialog({
                   }))}
                 /> : null}
                 {configuringTAE ? <TAETrainingFields schemas={parameterSchemas} parameters={parameters}
-                  selectedModel={selectedModel} newModel={newModel} onChange={setMEParameters}
+                  selectedModel={selectedModel} newModel={newModel} models={models} weights={workspace?.taeWeights} onChange={setMEParameters}
                 /> : configuringME ? <METrainingFields
                   schemas={parameterSchemas}
                   parameters={parameters}
@@ -442,11 +481,13 @@ export function NewTaskDialog({
                     <p>{t("继续后会检查素材、模型与资源锁。")}</p>
                   </div>
                 ) : null}
+                {!configuringTAE && commandModelFamily(selectedCommand) === "TAE" && visibleParameters.some(schema => schema.id === "vae_weights")
+                  ? <TAEWeightsCheck key={parameters.vae_weights} info={workspace?.taeWeights} path={parameters.vae_weights} /> : null}
                 {mergingME ? <section className="wizard-merge-guidance" aria-label={t("当前合成用途")}>
                   <strong>{t("当前合成设置")}</strong>
                   <p>{t(mergeModeDescriptions[parameters.mode] ?? "按当前模式生成合成帧。")}</p>
-                  {selectedCommand.id === "merge.preview_me" ? <p>{t("本次仅处理第 {start}–{end} 帧（最多 20 张），输出到独立小样目录。正式合成序列保持独立；检查小样后再明确启动全片合成。", { start: parameters.frameStart, end: Number(parameters.frameStart) + Number(parameters.frameCount) - 1 })}</p> : null}
-                  {selectedCommand.id === "merge.me" && parameters.previewJobId ? <div className="wizard-merge-preview-binding" role="status">
+                  {previewing ? <p>{t("本次仅处理第 {start}–{end} 帧（最多 20 张），输出到独立小样目录。正式合成序列保持独立；检查小样后再明确启动全片合成。", { start: parameters.frameStart, end: Number(parameters.frameStart) + Number(parameters.frameCount) - 1 })}</p> : null}
+                  {!previewing && parameters.previewJobId ? <div className="wizard-merge-preview-binding" role="status">
                     <strong>{t("已采用小样参数")}</strong><p>{t("启动前会再次检查此小样的素材、模型和合成参数。若调整参数，可重新生成小样；也可清除绑定后按普通合成预检执行。")}</p>
                     <button type="button" className="text-button" onClick={() => setMEParameters(current => ({ ...current, previewJobId: "" }))}>{t("清除小样绑定，保留当前参数")}</button>
                   </div> : null}
@@ -519,10 +560,16 @@ export function NewTaskDialog({
                 {configuringME ? <METrainingReview schemas={parameterSchemas} parameters={parameters} importing={importingME} preflight={preflight.data} /> : <dl className="wizard-review">
                   <div><dt>{t("任务")}</dt><dd>{selectedCommand?.label}</dd></div>
                   {hasDeviceChoice ? <div><dt>{t("运行设备")}</dt><dd>{parameters.cpuOnly ? t("CPU（较慢）") : parameters.gpuIndexes ? `GPU ${parameters.gpuIndexes}` : t("自动选择 GPU")}</dd></div> : null}
-                  {parameterSchemas.filter(schema => !["gpuIndexes","cpuOnly","silentStart"].includes(schema.id)
+                  {parent ? <>
+                    <div><dt>{t("预训练底模")}</dt><dd>{parent.model_name} · {t("第 {count} 步", { count: parent.iteration })}</dd></div>
+                    <div><dt>{t("底模 SHA-256")}</dt><dd><code>{parent.checkpoint_sha256}</code></dd></div>
+                  </> : null}
+                  {parameterSchemas.filter(schema => !schema.hidden && !hiddenEvaluationField(schema.id) && !["gpuIndexes","cpuOnly","silentStart"].includes(schema.id)
+                    && !(configuringTAE && schema.id === "initializeFrom")
                     && !(configuringTAE && parameters.pretraining && ["srcFaceset", "dstFaceset"].includes(schema.id))
                     && !(configuringTAE && !parameters.pretraining && schema.id === "pretrainingDataDir")).map((schema) => (
-                    <div key={schema.id}><dt>{schema.label}</dt><dd>{formatParameter(schema)}</dd></div>
+                    <div key={schema.id}><dt>{schema.label}</dt><dd>{evaluationDigest && schema.id === "checkpointSha256"
+                      ? <code>{evaluationDigest}</code> : formatParameter(schema)}</dd></div>
                   ))}
                 </dl>}
               </div>
@@ -531,12 +578,20 @@ export function NewTaskDialog({
 
           <aside className="wizard-summary">
             <h3>{t("执行摘要")}</h3>
+            {step === 1 && !matchesSelection ? <p>{t("请从搜索结果中选择任务")}</p> : <>
             <dl>
               <div><dt>{t("任务")}</dt><dd>{selectedCommand?.label}</dd></div>
               <div><dt>{t("工作区")}</dt><dd title={workspacePath}>{workspacePath}</dd></div>
-              <div><dt>{t("保存位置")}</dt><dd>{outputLocations.paths.length ? outputLocations.paths.map(location => <span className="wizard-output-path" key={location} title={displayWorkspacePath(workspacePath, location)}>{displayWorkspacePath(workspacePath, location)}</span>) : t("项目运行环境与缓存目录")}</dd></div>
+              <div><dt>{t("保存位置")}</dt><dd>{outputLocations.paths.length
+                ? outputLocations.paths.filter(name => !receipts.includes(name)).map(renderPath)
+                : outputLocations.note === "benchmark" ? t("测速结果显示在终端，不保存训练更新。") : t("项目运行环境与缓存目录")}
+                {receipts.length > 0 && <details><summary>{t("媒体记录")} · {receipts.length}</summary>{receipts.map(renderPath)}</details>}
+              </dd></div>
             </dl>
             {outputLocations.note === "merge-back" ? <p className="wizard-summary-note">{t("先生成到此目录；处理完成后，终端会询问是否合并回原人脸集。")}</p> : null}
+            {outputLocations.note === "file-change" && <div className="wizard-summary-note file-change">
+              <IconAlertTriangle size={16}/><p>{selectedCommand.description}</p>
+            </div>}
             {outputLocations.note === "independent-enhancement" ? <p className="wizard-summary-note">{t("保存完整独立副本，原件保留；本批增强结果需要复核。")}</p> : null}
             {outputLocations.note === "independent-merge-preview" ? <p className="wizard-summary-note">{t("仅用于复核当前参数的小样；不能作为全片导出的合成输入。")}</p> : null}
             {outputLocations.note === "dfm-bundle" ? <p className="wizard-summary-note">{t("大模型会附带外置权重；极致量化还会生成本机 TensorRT 引擎。请按导出回执一并复制配套文件。")}</p> : null}
@@ -553,6 +608,7 @@ export function NewTaskDialog({
               <IconCode size={16} />
               <p>{t("如有额外问题，任务会等待你的回答，并在终端提示。")}</p>
             </div> : null}
+            </>}
           </aside>
         </div>
 
@@ -571,7 +627,7 @@ export function NewTaskDialog({
                 className="button cli-button"
                 type="button"
                 onClick={() => void launch("cli")}
-                disabled={!serviceOnline || submitting || ["train.me", "train.tae", "model.import_me_tf", "merge.me", "merge.tae", "merge.preview_me", "export.dfm_me", "export.dfm_tae"].includes(selectedCommand?.id)}
+                disabled={!serviceOnline || submitting || mergingME || evaluatingTAE || ["train.me", "train.tae", "model.import_me_tf", "export.dfm_me", "export.dfm_tae"].includes(selectedCommand?.id)}
               >
                 <IconCode size={16} />{t("保留 CLI 问答")}
               </button>
@@ -594,7 +650,7 @@ export function NewTaskDialog({
                   }
                   setStep((current) => current + 1);
                 }}
-                disabled={!selectedCommand || submitting || (step === 2 && Boolean(modelIssue))}
+                disabled={!selectedCommand || submitting || (step === 1 && !matchesSelection) || (step === 2 && Boolean(modelIssue || modelMissing || parentMissing))}
               >
                 {t("下一步")}<IconArrowRight size={16} />
               </button>
@@ -603,7 +659,7 @@ export function NewTaskDialog({
                 className="button primary"
                 type="button"
                 onClick={() => void launch("guided")}
-                disabled={!serviceOnline || preflight.state !== "ready" || submitting}
+                disabled={!serviceOnline || preflight.state !== "ready" || submitting || Boolean(modelMissing || parentMissing)}
               >
                 <IconPlus size={17} />{t("启动任务")}
               </button>

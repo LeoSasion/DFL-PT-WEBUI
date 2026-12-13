@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAlertTriangle,
   IconArchive,
@@ -15,6 +15,8 @@ import {
   IconSearch,
   IconShieldCheck,
 } from "@tabler/icons-react";
+import { QuarantineConfirmation } from "./QuarantineConfirmation.jsx";
+import { clearSimilarityReview, pendingSimilarityReview, rememberSimilarityReview, similarityReceiptMatches } from "../domain/similarity-review.js";
 import { useI18n } from "../i18n.jsx";
 import { runtimeApi } from "../runtime/api.js";
 import { LoadingProgress } from "./ProgressFeedback.jsx";
@@ -83,7 +85,7 @@ function AuditMetric({ label, value, display, detail, tone = "default" }) {
 }
 
 export function DatasetAuditPanel({
-  side,
+  side, workspaceKey,
   refreshVersion,
   onError,
   onNotice,
@@ -102,12 +104,19 @@ export function DatasetAuditPanel({
   const [offset, setOffset] = useState(0);
   const [actionBusy, setActionBusy] = useState(false);
 
-  useEffect(() => setOffset(0), [side]);
+  const [checked, setChecked] = useState(new Set());
+  const [confirmation, setConfirmation] = useState(null);
+  const [pending, setPending] = useState(() => pendingSimilarityReview(workspaceKey, side));
+  const [notice, setNotice] = useState(null);
+  const inFlight = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     setAudit(null);
     setError(null);
+    setChecked(new Set());
+    setConfirmation(null);
+    if (pending) return undefined;
     void runtimeApi.alignedAudit(side, {
       refresh: refreshVersion > 0 || retry > 0,
       offset,
@@ -115,6 +124,10 @@ export function DatasetAuditPanel({
     })
       .then((value) => {
         if (cancelled) return;
+        if (offset && offset >= value.total) {
+          setOffset(Math.max(0, Math.floor((value.total - 1) / AUDIT_PAGE_SIZE) * AUDIT_PAGE_SIZE));
+          return;
+        }
         setAudit(value);
         setSelectedName((current) => (
           value.items.some((item) => item.name === current) ? current : value.items[0]?.name ?? null
@@ -126,7 +139,7 @@ export function DatasetAuditPanel({
         onError(nextError);
       });
     return () => { cancelled = true; };
-  }, [offset, onError, refreshVersion, retry, side]);
+  }, [offset, onError, pending, refreshVersion, retry, side]);
 
   const visibleItems = useMemo(() => {
     if (!audit) return [];
@@ -151,28 +164,81 @@ export function DatasetAuditPanel({
     ? Math.max(0, 1 - Math.abs((selected.brightness ?? 0) - 0.5) / 0.5)
     : 0;
 
-  const quarantineSelected = async () => {
-    if (!selected) return;
-    if (!window.confirm(t("将 {name} 移入可恢复隔离区吗？", { name: selected.name }))) return;
+  const marked = visibleItems.filter(item => checked.has(item.name)).map(item => item.name);
+  const toggle = name => setChecked(current => {
+    const next = new Set(current);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    return next;
+  });
+  const proposeMove = () => {
+    if (!selected || pending || !workspaceKey || !audit.reviewId) return;
+    setConfirmation({
+      side, workspaceKey, names: marked.length ? marked : [selected.name],
+      review: { kind: "quality-audit", id: audit.reviewId, side, workspaceKey },
+    });
+  };
+  const confirmMove = async () => {
+    const action = confirmation;
+    if (!action || pending || inFlight.current || action.review.id !== audit?.reviewId) return;
+    try { rememberSimilarityReview(action); }
+    catch (failure) { setPending(pendingSimilarityReview(workspaceKey, side)); onError(failure); return; }
+    inFlight.current = true;
     setActionBusy(true);
+    setNotice(null);
     try {
-      await runtimeApi.quarantineAligned(side, selected.name);
-      onNotice(t("{name} 已移入可恢复隔离区", { name: selected.name }));
-      setRetry((value) => value + 1);
-    } catch (nextError) {
-      onError(nextError);
+      const receipt = await runtimeApi.quarantineAlignedBatch(side, action.names, action.review);
+      if (!similarityReceiptMatches(receipt, action)) throw new Error("隔离响应不完整，结果尚未确认，请先检查");
+      clearSimilarityReview(action);
+      setNotice(t("已隔离 {count} 张，可在隔离区恢复。", { count: receipt.count }));
+      setRetry(value => value + 1);
+    } catch (failure) {
+      if (!failure.status || failure.status >= 500 || failure.status === 408) setPending(action);
+      else {
+        clearSimilarityReview(action);
+        if ([404, 409].includes(failure.status)) setRetry(value => value + 1);
+      }
+      onError(failure);
     } finally {
+      inFlight.current = false;
       setActionBusy(false);
+      setConfirmation(null);
     }
   };
-
+  const checkMove = async () => {
+    if (inFlight.current || !pending) return;
+    inFlight.current = true;
+    setActionBusy(true);
+    try {
+      const state = await runtimeApi.similarityReviewState(side);
+      if (state?.side !== side || state.workspaceKey !== workspaceKey || !Array.isArray(state.names)
+          || state.names.some(name => typeof name !== "string") || !/^[a-f0-9]{64}$/.test(state.fingerprint ?? "")) {
+        throw new Error("隔离状态读取不完整，请继续检查");
+      }
+      const remaining = new Set(state.names);
+      setNotice(t("原选 {total} 张，仍在 aligned 中 {count} 张。", {
+        total: pending.names.length, count: pending.names.filter(name => remaining.has(name)).length,
+      }));
+      clearSimilarityReview(pending);
+      setPending(null);
+      setRetry(value => value + 1);
+    } catch (failure) { onError(failure); }
+    finally { inFlight.current = false; setActionBusy(false); }
+  };
+  const recovery = <button type="button" className="text-button" onClick={() => onNavigateDataset(side, { recovery: true })}>{t("查看隔离区")}</button>;
+  if (pending) return <section className="tool-workbench-state" role="alert">
+    <IconAlertTriangle size={24}/><strong>{t("隔离结果尚未确认，请先检查")}</strong>
+    <span>{side.toUpperCase()} · {t("{count} 张待处理", { count: pending.names.length })}</span>
+    <button type="button" className="button primary" disabled={actionBusy} onClick={checkMove}>{t("核对结果")}</button>{recovery}
+  </section>;
   if (error) return <ErrorState error={error} onRetry={() => setRetry((value) => value + 1)} />;
   if (!audit) return <LoadingState label={t("正在读取 DFL 元数据并计算质量指标…")} />;
   if (!audit.total) {
     return (
       <div className="tool-workbench-state">
         <IconPhoto size={26} />
-        <strong>{t("还没有 aligned 人脸可审计")}</strong>
+        {notice && <span role="status">{notice}</span>}
+        <strong>{t("还没有 aligned 人脸可审计")}</strong>{recovery}
         <span>{t("先完成人脸提取，质量和元数据检查会自动出现。")}</span>
         <button className="button primary" type="button" onClick={() => onOpenCommand(`${side}.extract_faces`)}>
           <IconPlayerPlay size={15} />{t("打开人脸提取")}
@@ -183,13 +249,11 @@ export function DatasetAuditPanel({
 
   return (
     <div className="audit-workbench">
-      {actionBusy ? (
-        <LoadingProgress compact label={t("正在隔离审计样本…")} detail={t("完成后会重新计算本批质量摘要")} />
-      ) : null}
+      <QuarantineConfirmation action={confirmation} busy={actionBusy} onClose={() => setConfirmation(null)} onConfirm={confirmMove}/>
       <header className="audit-ready-header">
         <div className="audit-ready-state">
           <span><IconShieldCheck size={21} /></span>
-          <div><strong>{t("数据审计就绪")}</strong><small>{t("已完成本批次质量分析，可开始筛选与复核。")}</small></div>
+          <div><strong>{notice ?? t("数据审计就绪")}</strong><small>{t("每批最多 {count} 张，切换批次或筛选会清空勾选。", { count: AUDIT_PAGE_SIZE })}</small></div>
         </div>
         <dl>
           <div><dt>{t("数据集")}</dt><dd>{side.toUpperCase()} ALIGNED</dd></div>
@@ -211,9 +275,9 @@ export function DatasetAuditPanel({
       <div className="dataset-audit-layout">
         <section className="dataset-audit-main">
           <div className="audit-filter-bar">
-            <label className="audit-search"><IconSearch size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("搜索文件名或源帧…")} aria-label={t("搜索审计样本")} /></label>
+            <label className="audit-search"><IconSearch size={15} /><input value={query} onChange={(event) => { setChecked(new Set()); setQuery(event.target.value); }} placeholder={t("搜索文件名或源帧…")} aria-label={t("搜索审计样本")} /></label>
             <label><IconFilter size={14} /><span>{t("问题")}</span>
-              <select aria-label={t("按问题筛选") } value={issue} onChange={(event) => setIssue(event.target.value)}>
+              <select aria-label={t("按问题筛选") } value={issue} onChange={(event) => { setChecked(new Set()); setIssue(event.target.value); }}>
                 <option value="all">{t("全部样本")}</option>
                 {Object.entries(ISSUE_LABELS).map(([value, label]) => (
                   <option key={value} value={value}>{t(label)} · {audit.issueCounts[value] ?? 0}</option>
@@ -221,7 +285,7 @@ export function DatasetAuditPanel({
               </select>
             </label>
             <label><IconMask size={14} /><span>{t("遮罩")}</span>
-              <select aria-label={t("按遮罩状态筛选") } value={maskFilter} onChange={(event) => setMaskFilter(event.target.value)}>
+              <select aria-label={t("按遮罩状态筛选") } value={maskFilter} onChange={(event) => { setChecked(new Set()); setMaskFilter(event.target.value); }}>
                 <option value="all">{t("全部遮罩状态")}</option>
                 <option value="xseg">{t("已有 XSeg")}</option>
                 <option value="none">{t("无 XSeg")}</option>
@@ -242,24 +306,32 @@ export function DatasetAuditPanel({
             </div>
           </div>
 
-          <div className="audit-grid-heading"><span>{t("对齐人脸样本")}</span><small>{t("显示 {count} / {pageTotal}", { count: visibleItems.length, pageTotal: audit.analyzedCount })}</small></div>
+          <div className="audit-grid-heading">
+            <span>{t("显示 {count} / {pageTotal}", { count: visibleItems.length, pageTotal: audit.analyzedCount })}</span>
+            <button type="button" className="text-button" disabled={!visibleItems.length || marked.length === visibleItems.length}
+              onClick={() => setChecked(new Set(visibleItems.map(item => item.name)))}>{t("勾选筛选结果")}</button>
+            <button type="button" className="text-button" disabled={!marked.length} onClick={() => setChecked(new Set())}>{t("清空勾选")}</button>
+            {recovery}
+          </div>
           {visibleItems.length ? (
             <div className="audit-face-grid">
               {visibleItems.map((item) => (
+                <div key={item.name} className="audit-sample">
                 <button
                   className={selected?.name === item.name ? "is-selected" : ""}
-                  key={item.name}
                   type="button"
                   onClick={() => setSelectedName(item.name)}
                   aria-pressed={selected?.name === item.name}
                 >
-                  <span className="audit-card-check"><IconCheck size={11} /></span>
                   <span className={`audit-card-mask ${item.hasAppliedMask ? "is-xseg" : "is-empty"}`}><IconMask size={10} />{item.hasAppliedMask ? "XSEG" : t("无遮罩")}</span>
                   <img src={item.imageUrl} alt="" loading="lazy" decoding="async" />
                   <span className="audit-card-title"><strong>{item.name}</strong><small>{(item.qualityScore ?? 0).toFixed(2)}</small></span>
                   <i className="audit-card-score"><b style={{ width: percent(item.qualityScore) }} /></i>
                   <span className="audit-card-meta"><small>{item.sourceFilename ?? t("无源帧信息")}</small>{item.issues[0] && <em>{t(ISSUE_LABELS[item.issues[0]] ?? item.issues[0])}</em>}</span>
                 </button>
+                <input type="checkbox" aria-label={t("勾选 {name}", { name: item.name })} checked={checked.has(item.name)}
+                  onChange={() => toggle(item.name)}/>
+                </div>
               ))}
             </div>
           ) : (
@@ -299,11 +371,11 @@ export function DatasetAuditPanel({
       </div>
 
       <footer className="audit-action-dock">
-        <div><span><IconShieldCheck size={17} /></span><p><strong>{selected ? t("已选中 1 个样本") : t("尚未选择样本")}</strong><small>{selected ? `${selected.name} · ${selected.hasAppliedMask ? t("XSeg 区域判定") : t("全图判定")}` : t("从上方网格选择样本开始复核")}</small></p></div>
+        <div><span><IconShieldCheck size={17} /></span><p><strong>{marked.length ? t("已勾选 {count} 张", { count: marked.length }) : t("当前预览")}</strong><small>{selected ? `${selected.name} · ${selected.hasAppliedMask ? t("XSeg 区域判定") : t("全图判定")}` : t("从上方网格选择样本开始复核")}</small></p></div>
         <dl><div><dt>{t("本批问题")}</dt><dd>{audit.issueItemCount ?? 0}</dd></div><div><dt>{t("XSeg 判定")}</dt><dd>{audit.xsegSharpnessCount ?? 0}</dd></div><div><dt>{t("平均质量")}</dt><dd>{audit.meanQualityScore.toFixed(3)}</dd></div></dl>
         <div className="audit-dock-actions">
           <button type="button" disabled={!selected} onClick={() => selected && onNavigateDataset(side, selected)}><IconPhoto size={15} />{t("在数据集中查看")}</button>
-          <button className="is-warning" type="button" disabled={!selected || actionBusy} onClick={() => void quarantineSelected()}><IconArchive size={15} />{t("移入隔离区")}</button>
+          <button className="is-warning" type="button" disabled={!selected || !workspaceKey || !audit.reviewId || actionBusy} onClick={proposeMove}><IconArchive size={15} />{marked.length ? t("隔离勾选的 {count} 张", { count: marked.length }) : t("隔离当前图片")}</button>
           <button className="is-primary" type="button" onClick={() => onOpenCommand(`${side}.sort_faces`)}><IconCode size={15} />{t("打开排序命令")}<IconArrowRight size={14} /></button>
         </div>
       </footer>
@@ -428,6 +500,8 @@ export function MergeReviewPanel({ refreshVersion, onError, onOpenCommand }) {
     return () => { cancelled = true; };
   }, [offset, onError, refreshVersion, retry]);
   const selected = review?.items[index] ?? null;
+  const verification = review?.sequenceVerification;
+  const invalid = verification?.provenance === "invalid";
   if (error) return <ErrorState error={error} onRetry={() => setRetry((value) => value + 1)} />;
   if (!review) return <LoadingState label={t("正在建立源帧、合成帧与遮罩索引…")} />;
   return (
@@ -440,6 +514,13 @@ export function MergeReviewPanel({ refreshVersion, onError, onOpenCommand }) {
         <div className="frame-stepper"><button type="button" aria-label={t("上一帧")} disabled={index <= 0} onClick={() => setIndex((value) => value - 1)}><IconChevronLeft size={17} /></button><span>{review.items.length ? `${index + 1} / ${review.items.length}` : "0 / 0"}</span><button type="button" aria-label={t("下一帧")} disabled={index >= review.items.length - 1} onClick={() => setIndex((value) => value + 1)}><IconChevronRight size={17} /></button></div>
         <div className="frame-stepper"><button type="button" aria-label={t("上一批")} disabled={offset <= 0} onClick={() => setOffset((value) => Math.max(0, value - REVIEW_PAGE_SIZE))}><IconChevronLeft size={17} /></button><span>{review.total ? `${review.offset + 1}–${review.offset + review.items.length} / ${review.total}` : "0 / 0"}</span><button type="button" aria-label={t("下一批")} disabled={review.offset + review.items.length >= review.total} onClick={() => setOffset((value) => value + REVIEW_PAGE_SIZE)}><IconChevronRight size={17} /></button></div>
       </CompactSummary>
+      {review.total > 0 && verification ? (
+        <p role="status" className={verification.provenance === "verified" ? "is-ok" : "is-warning"}>
+          {t(invalid ? "序列核对未通过，请检查帧、遮罩和合成回执。" : verification.provenance === "verified"
+            ? "已核对原帧、合成帧和遮罩的散列与顺序。" : "帧标识已配对。缺少合成回执，来源未验证。")}
+          {invalid && verification.error ? ` ${verification.error}` : null}
+        </p>
+      ) : null}
       {selected ? (
         <>
           <div className="merge-triptych">
@@ -447,7 +528,7 @@ export function MergeReviewPanel({ refreshVersion, onError, onOpenCommand }) {
               <figure key={item.label}><figcaption>{item.label}</figcaption>{item.url ? <img src={item.url} alt="" /> : <div><IconAlertTriangle size={22} />{t("文件缺失")}</div>}</figure>
             ))}
           </div>
-          <div className="merge-review-footer"><span>{selected.name}</span><strong className={selected.complete ? "is-ok" : "is-warning"}>{selected.complete ? t("可进入编码复核") : t("需要重新合成")}</strong><button className="button primary" type="button" onClick={() => onOpenCommand("merge.me")}><IconPlayerPlay size={15} />{t("打开引导式合成")}</button></div>
+          <div className="merge-review-footer"><span>{selected.name}</span><strong className={selected.complete && !invalid ? "is-ok" : "is-warning"}>{selected.complete && !invalid ? t("可进入编码复核") : t("需要重新合成")}</strong><button className="button primary" type="button" onClick={() => onOpenCommand("merge")}><IconPlayerPlay size={15} />{t("打开引导式合成")}</button></div>
         </>
       ) : <div className="tool-workbench-state"><IconPhoto size={26} /><strong>{t("还没有 DST 帧")}</strong><span>{t("先提取目标视频帧，再进行合成复核。")}</span></div>}
     </div>
@@ -561,12 +642,12 @@ export function ExportPreflightPanel({ refreshVersion, onError, onOpenCommand })
       <p className="export-alignment-note">{t("输入对齐范围须与训练脸型匹配。正常 DFM 保持浮点精度；极致量化需要 Blackwell + TensorRT。大模型使用外置权重，无 2GB 总量限制。")}</p>
       {preflight.models.length ? <div className="export-model-rows">{preflight.models.map((model) => (
         <article key={`${model.type}:${model.name}`}>
-          <div className="export-model-heading"><div><strong>{model.name}</strong><span>{model.type}</span></div><em className={model.ready ? "is-ok" : "is-warning"}>{model.ready ? t("就绪") : t("未就绪")}</em></div>
+          <div className="export-model-heading"><div><strong>{model.name}</strong><span>{model.type === "TAE" ? "TAEQI2.1" : model.type}</span></div><em className={model.ready ? "is-ok" : "is-warning"}>{model.ready ? t("就绪") : t("未就绪")}</em></div>
           <dl><div><dt>{t("组件")}</dt><dd>{model.fileCount}</dd></div><div><dt>{t("权重")}</dt><dd>{model.weightFileCount}</dd></div><div><dt>{t("大小")}</dt><dd>{formatBytes(model.bytes)}</dd></div><div><dt>{t("数据文件")}</dt><dd>{model.dataFileCount}</dd></div><div><dt>{t("训练脸型")}</dt><dd>{model.config?.face_type ?? "—"}</dd></div></dl>
-          {model.blockers.length > 0 && <div className="tool-issue-list">{model.blockers.map((blocker) => <span key={blocker}>{blocker === "model_data_missing" ? t("缺少模型 data.dat") : blocker === "model_weights_missing" ? t("缺少权重组件") : t("当前类型不支持 DFM")}</span>)}</div>}
-          <button className="button primary" type="button" disabled={!model.ready} onClick={() => onOpenCommand(model.commandId)}><IconPlayerPlay size={15} />{t("打开 DFM 导出")}</button>
+          {model.blockers.length > 0 && <div className="tool-issue-list">{model.blockers.map((blocker) => <span key={blocker}>{blocker === "model_data_missing" ? t("缺少模型 data.dat") : blocker === "model_weights_missing" ? t("缺少权重组件") : model.restorePending ? t("上次恢复未完成，请先在工作区重试恢复。") : t("当前类型不支持 DFM")}</span>)}</div>}
+          <button className="button primary" type="button" disabled={!model.ready} onClick={() => onOpenCommand(model.commandId, { forceModelName: model.name })}><IconPlayerPlay size={15} />{t("打开 DFM 导出")}</button>
         </article>
-      ))}</div> : <div className="tool-workbench-state"><IconCode size={26} /><strong>{t("workspace/model 中没有可识别模型")}</strong><span>{t("训练生成 ME 或 TAEQI2.1 检查点后，组件预检会在这里显示。")}</span><button className="button primary" type="button" onClick={() => onOpenCommand("train.me")}>{t("打开训练任务")}</button></div>}
+      ))}</div> : <div className="tool-workbench-state"><IconCode size={26} /><strong>{t("workspace/model 中没有可识别模型")}</strong><span>{t("训练生成 ME 或 TAEQI2.1 检查点后，组件预检会在这里显示。")}</span><button className="button primary" type="button" onClick={() => onOpenCommand("train")}>{t("打开训练任务")}</button></div>}
       {preflight.outputs.length > 0 && <section className="dfm-output-list"><h3>{t("已有导出")}</h3>{preflight.outputs.map((output) => <div key={output.name}><span>{output.name}</span><strong>{formatBytes(output.bytes)}</strong><small>{new Date(output.modifiedAt).toLocaleString()}</small></div>)}</section>}
     </div>
   );

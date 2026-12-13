@@ -5,6 +5,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $moduleRoot = Join-Path $repositoryRoot "launcher\vendor\PowerShellModules"
+& (Join-Path $repositoryRoot 'launcher\prepare-update-verifier.ps1') | Out-Null
 $manifest = Join-Path $moduleRoot "Pester\4.10.1\Pester.psd1"
 
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {

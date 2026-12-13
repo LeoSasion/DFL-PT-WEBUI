@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +22,7 @@ const tiff = Buffer.from("SUkqAAgAAAAKAAABBAABAAAAAgAAAAEBBAABAAAAAgAAAAIBAwADAA
 const bmp = Buffer.from("Qk1GAAAAAAAAADYAAAAoAAAAAgAAAAIAAAABABgAAAAAABAAAADEDgAAxA4AAAAAAAAAAAAAoFAMoFAMAACgUAygUAwAAA==", "base64");
 const images = { "00001.JPG": jpeg, "00002.jpeg": jpeg, "00003.png": png, "00004.tif": tiff, "00005.TIFF": tiff };
 
-async function fixture(t) {
+async function fixture(t, { sequence = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dfl-workspace-image-stats-"));
   assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
   assert.ok(path.basename(root).startsWith("dfl-workspace-image-stats-"));
@@ -29,10 +30,17 @@ async function fixture(t) {
   await cp(path.join(repository, "webui/server"), path.join(root, "webui/server"), { recursive: true });
   await cp(path.join(repository, "webui/shared"), path.join(root, "webui/shared"), { recursive: true });
   await cp(path.join(repository, "release"), path.join(root, "release"), { recursive: true });
+  if (sequence) {
+    for (const file of [".venv/Scripts/python.exe", ".venv/pyvenv.cfg", "_internal/DeepFaceLab/core/merge_sequence.py",
+      "_internal/DeepFaceLab/main.py"]) {
+      await cp(path.join(repository, file), path.join(root, file));
+    }
+  }
   const workspace = path.join(root, "workspace");
   await Promise.all(Object.values(slots).map(slot => mkdir(path.join(workspace, slot), { recursive: true })));
   const manager = await import(pathToFileURL(path.join(root, "webui/server/workspace-manager.mjs")));
-  return { workspace, inspect: manager.inspectWorkspace, listMergeReview: manager.listMergeReview };
+  return { root, workspace, inspect: manager.inspectWorkspace, listMergeReview: manager.listMergeReview,
+    resolveArtifact: manager.resolveWorkspaceArtifact };
 }
 
 test("workspace image statistics ignore merge audits and dataset sidecars across all six slots", async (t) => {
@@ -94,7 +102,7 @@ test("auxiliary-only datasets stay unready without changing ME model discovery",
 });
 
 test("merge review keeps natural frame order and matching masks across pages", async (t) => {
-  const { workspace, listMergeReview } = await fixture(t);
+  const { workspace, listMergeReview } = await fixture(t, { sequence: true });
   for (const name of ["frame10.jpg", "frame2.jpg", "frame1.jpg"]) {
     await writeFile(path.join(workspace, "data_dst", name), jpeg);
     await writeFile(path.join(workspace, "data_dst/merged", name), jpeg);
@@ -106,8 +114,77 @@ test("merge review keeps natural frame order and matching masks across pages", a
   assert.equal(first.completeCount, 1);
   assert.equal(first.items[0].complete, false);
   assert.equal(first.items[1].complete, true);
+  assert.equal(first.sequenceVerification.provenance, "invalid");
   const next = await listMergeReview({ offset: 2, limit: 2 });
   assert.deepEqual(next.items.map(item => item.name), ["frame10.jpg"]);
+});
+
+test("JPG frames, PNG results and PNG masks share a verified sequence across review and every encode command", async t => {
+  const { root, workspace, listMergeReview, inspect } = await fixture(t, { sequence: true });
+  const { getCommandDefinition } = await import(pathToFileURL(path.join(root, "webui/server/command-registry.mjs")));
+  const { workspaceAccess, conflictingAccess } = await import(pathToFileURL(path.join(root, "webui/server/job-workspace-access.mjs")));
+  const source = path.join(workspace, "data_dst");
+  const mask = path.join(source, "merged_mask/00001.png");
+  const audit = path.join(source, "merged/merge.audit.json");
+  const hash = buffer => createHash("sha256").update(buffer).digest("hex");
+  await writeFile(path.join(workspace, "data_dst.mp4"), "synthetic video");
+  await writeFile(path.join(source, "00001.JPG"), jpeg);
+  await writeFile(path.join(source, "merged/00001.png"), png);
+  await writeFile(mask, png);
+  const legacy = await listMergeReview();
+  assert.equal(legacy.sequenceVerification.provenance, "unverified");
+  assert.equal(legacy.completeCount, 1);
+  assert.match(legacy.items[0].sourceUrl, /dst-frame\/00001\.JPG$/);
+  assert.match(legacy.items[0].mergedUrl, /merged\/00001\.png$/);
+  assert.match(legacy.items[0].maskUrl, /mask\/00001\.png$/);
+  assert.equal((await inspect()).readiness.frameIdsMatch, true);
+  await assert.rejects(getCommandDefinition("merge.me").postflight(), { code: "MERGE_SEQUENCE_INVALID" });
+  await writeFile(audit, JSON.stringify({ schemaVersion: 1, kind: "merge-quality-audit", status: "complete",
+    timeline: { status: "missing-timeline", motionDisabled: true },
+    frames: [{ file: "00001.JPG", timing: null, sourceSha256: hash(jpeg), outputSha256: hash(png), outputMaskSha256: hash(png) }] }));
+  const verified = (await listMergeReview()).sequenceVerification;
+  assert.equal(verified.provenance, "verified");
+  for (const id of ["merge.me", "merge.tae"]) await getCommandDefinition(id).postflight();
+  const commands = ["mp4", "mp4_lossless", "avi", "mov_lossless", "master", "quality"].map(name => getCommandDefinition("encode." + name));
+  for (const command of commands) assert.deepEqual((await command.preflight()).sequenceVerification, verified);
+  assert.ok(conflictingAccess(await workspaceAccess(commands[0]), await workspaceAccess({ id: "dst.denoise_frames", side: "dst" })));
+  await writeFile(mask, "tampered");
+  assert.equal((await listMergeReview()).sequenceVerification.provenance, "invalid");
+  for (const command of commands) await assert.rejects(command.preflight(), { code: "MERGE_SEQUENCE_INVALID" });
+  await rm(mask);
+  await writeFile(path.join(source, "merged_mask/00002.png"), png);
+  const shifted = await inspect();
+  assert.equal(shifted.readiness.merged, false);
+  assert.equal(getWorkflowArtifactState(shifted).exportConfiguredReady, false);
+  assert.equal((await listMergeReview()).missingMaskCount, 1);
+});
+
+test("pending video deliveries hide mixed outputs and receipts but still permit the original export", async t => {
+  const { root, workspace, inspect, resolveArtifact } = await fixture(t, { sequence: true });
+  const { getCommandDefinition } = await import(pathToFileURL(path.join(root, "webui/server/command-registry.mjs")));
+  const source = path.join(workspace, "data_dst");
+  await writeFile(path.join(workspace, "data_dst.mp4"), "synthetic video");
+  for (const dir of ["", "merged", "merged_mask"]) await writeFile(path.join(source, dir, "00001.png"), png);
+  const pending = path.join(workspace, ".video-delivery-pending.json");
+  await writeFile(pending, JSON.stringify({ mode: "standard" }));
+  for (const name of ["result.mp4", "result_mask.mp4", "result.mp4.media.json", "result_mask.mp4.media.json"]) {
+    await writeFile(path.join(workspace, name), "pending");
+    assert.throws(() => resolveArtifact(name), { code: "VIDEO_DELIVERY_PENDING" });
+  }
+  const state = await inspect();
+  assert.equal(state.readiness.encoded, false);
+  assert.equal(state.videoDeliveryPending.commandId, "encode.mp4");
+  assert.deepEqual(state.outputs, []);
+  const command = getCommandDefinition("encode.mp4");
+  assert.equal((await command.preflight()).sequenceVerification.provenance, "unverified");
+  await assert.rejects(command.postflight(), { code: "VIDEO_DELIVERY_PENDING" });
+  await writeFile(pending, "{partial");
+  assert.throws(() => resolveArtifact("result.mp4"), { code: "VIDEO_DELIVERY_PENDING" });
+  await rm(pending);
+  assert.equal(resolveArtifact("result.mp4"), path.join(workspace, "result.mp4"));
+  await command.postflight();
+  await rm(path.join(workspace, "result_mask.mp4.media.json"));
+  await assert.rejects(command.postflight(), /result_mask\.mp4\.media\.json/);
 });
 
 test("aligned poster still selects the first English natural-order image", async (t) => {

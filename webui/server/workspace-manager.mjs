@@ -23,14 +23,17 @@ import { inspectStorage } from "./system-diagnostics.mjs";
 import { listExportHistory } from "./export-history.mjs";
 import { inspectRoleLabels } from "./role-assignment-manager.mjs";
 import { validateTaeConfig } from "../shared/tae-training-options.mjs";
-import { compareNaturalNames, directFileStats } from "./directory-files.mjs";
+import { inspectTaeWeights, TAE_VAE_SHA256 } from "./tae-weights.mjs";
+import { createTrainingModelKey } from "./training-evaluation-manager.mjs";
+import { directFileStats } from "./directory-files.mjs";
+import { frameParts, inspectMergeSequence, pendingVideoDelivery } from "./merge-sequence.mjs";
 
 const execFileAsync = promisify(execFile);
 const VIDEO_EXTENSIONS = new Set([".avi", ".mkv", ".mov", ".mp4", ".m4v", ".webm"]);
 // Match core.pathex.get_image_paths so audit/metadata sidecars are not frames.
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".tif", ".tiff"]);
 const isImageFile = name => IMAGE_EXTENSIONS.has(path.extname(name).toLowerCase());
-const REVIEW_IMAGE_NAME = /^[^<>:"/\\|?*\u0000-\u001f]{1,220}\.(?:jpe?g|png)$/i;
+const REVIEW_IMAGE_NAME = /^[^<>:"/\\|?*\u0000-\u001f]{1,250}\.(?:jpe?g|png|tiff?)$/i;
 const REVIEW_SLOTS = Object.freeze({
   "src-frame": path.join(PATHS.workspaceRoot, "data_src"),
   "dst-frame": path.join(PATHS.workspaceRoot, "data_dst"),
@@ -307,40 +310,57 @@ export async function restoreWorkspaceMaterial(side, token) {
   };
 }
 
+function taeInitialization(record) {
+  if (record?.kind !== "tae-pretraining" || record.vae_sha256 !== TAE_VAE_SHA256
+      || typeof record.model_name !== "string" || !/^[^<>:"/\\|?*\u0000-\u001f]{1,64}$/.test(record.model_name)
+      || !Number.isSafeInteger(record.iteration) || record.iteration < 0
+      || typeof record.checkpoint_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(record.checkpoint_sha256)) return null;
+  const { kind, model_name, iteration, checkpoint_sha256, vae_sha256 } = record;
+  return { kind, model_name, iteration, checkpoint_sha256, vae_sha256 };
+}
+
 export async function discoverModels(workspaceRoot = PATHS.workspaceRoot) {
   const modelDirectory = path.join(workspaceRoot, "model");
   const xsegDirectory = path.join(workspaceRoot, "xseg_model");
   const grouped = [];
-  const entries = await pathExists(modelDirectory) ? await readdir(modelDirectory, { withFileTypes: true }) : [];
+  const rootStats = await lstat(modelDirectory).catch(error => { if (error.code !== "ENOENT") throw error; });
+  const entries = rootStats?.isDirectory() && !rootStats.isSymbolicLink()
+    ? await readdir(modelDirectory, { withFileTypes: true }) : [];
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     const directory = assertWithin(modelDirectory, path.join(modelDirectory, entry.name), "ME 模型目录");
     try {
       const metadataFile = path.join(directory, "metadata.json");
-      const metadataStat = await stat(metadataFile);
-      if (metadataStat.size > 65536) continue;
+      const metadataStat = await lstat(metadataFile);
+      if (!metadataStat.isFile() || metadataStat.size > 65536) continue;
       const metadata = JSON.parse(await readFile(metadataFile, "utf8"));
       const family = metadata.model_class;
       const checkpointName = family === "TAE" ? "tae.pt" : "me.pt";
       const expectedFormat = family === "TAE" ? "tae-liae-pytorch" : "me-pytorch";
       if (!["ME", "TAE"].includes(family) || metadata.format !== expectedFormat || metadata.version !== 1
+          || (metadata.modelClass !== undefined && metadata.modelClass !== family)
           || metadata.name !== entry.name || metadata.checkpoint !== checkpointName
           || !Number.isInteger(metadata.iteration) || metadata.iteration < 0
           || !metadata.config || typeof metadata.config !== "object" || Array.isArray(metadata.config)) continue;
       if (family === "TAE") {
-        if (metadata.vae_sha256 !== "6578b31cc5e336233a2c842eba61b56425bbcac97c7088705f7c7db93291887e") continue;
+        if (metadata.vae_sha256 !== TAE_VAE_SHA256) continue;
         if (!["identity", "pretraining"].includes(metadata.training_mode ?? "identity")) continue;
         try { metadata.config = validateTaeConfig(metadata.config); } catch { continue; }
       }
-      const checkpoint = await stat(path.join(directory, checkpointName));
+      const checkpoint = await lstat(path.join(directory, checkpointName));
       if (!checkpoint.isFile() || checkpoint.size <= 0) continue;
-      const files = (await readdir(directory, { withFileTypes: true })).filter(file => file.isFile())
-        .map(file => file.name).sort();
-      grouped.push({ name: entry.name, type: family, format: expectedFormat, ready: true,
+      const contents = await readdir(directory, { withFileTypes: true });
+      const names = new Set(contents.map(file => file.name.toLowerCase()));
+      const other = family === "TAE" ? "me" : "tae";
+      if (names.has(other + ".pt") || names.has("." + other + "-restore.json")) continue;
+      const restorePending = names.has("." + family.toLowerCase() + "-restore.json");
+      const files = contents.filter(file => file.isFile()).map(file => file.name).sort();
+      grouped.push({ name: entry.name, type: family, format: expectedFormat, ready: !restorePending, restorePending,
         fileCount: files.length, bytes: checkpoint.size + metadataStat.size,
         modifiedAt: checkpoint.mtime.toISOString(), files,
-        iteration: metadata.iteration, config: metadata.config,
+        iteration: metadata.iteration, config: metadata.config, evaluationModelKey: createTrainingModelKey(entry.name, family),
         ...(family === "TAE" ? { modelClass: family, vae_weights: metadata.vae_weights, vae_sha256: metadata.vae_sha256,
+          initialization: taeInitialization(metadata.initialization),
           training_mode: metadata.training_mode ?? "identity", pretraining_data: metadata.pretraining_data ?? "" } : {}) });
     } catch (error) {
       // Incomplete/invalid model instances must never be offered as resumable checkpoints.
@@ -387,8 +407,8 @@ export async function discoverModels(workspaceRoot = PATHS.workspaceRoot) {
 export async function inspectExportReadiness() {
   const modelInfo = await discoverModels();
   const models = modelInfo.models.filter(model => ["ME", "TAE"].includes(model.type)).map(model => ({
-    ...model, dataFileCount: 1, weightFileCount: 1, supported: true, ready: true,
-    commandId: `export.dfm_${model.type.toLowerCase()}`, blockers: [],
+    ...model, dataFileCount: 1, weightFileCount: 1, supported: true,
+    commandId: `export.dfm_${model.type.toLowerCase()}`, blockers: model.restorePending ? ["请先在备份中重试恢复"] : [],
   }));
   const outputs = [];
   for (const model of models) {
@@ -419,44 +439,21 @@ export async function inspectExportReadiness() {
         modifiedAt: fileStat.mtime.toISOString() });
     }
   }
-  return { modelCount: models.length, readyCount: models.length, outputCount: outputs.length, models, outputs };
+  return { modelCount: models.length, readyCount: models.filter(model => model.ready).length, outputCount: outputs.length, models, outputs };
 }
 
 export async function listMergeReview({ offset = 0, limit = 120 } = {}) {
-  const safeOffset = Math.max(Number(offset) || 0, 0);
-  const safeLimit = Math.min(Math.max(Number(limit) || 120, 1), 240);
-  const directories = Object.fromEntries(await Promise.all(
-    ["dst-frame", "merged", "mask"].map(async (slot) => {
-      const directory = REVIEW_SLOTS[slot];
-      const entries = (await pathExists(directory))
-        ? await readdir(directory, { withFileTypes: true })
-        : [];
-      return [slot, entries
-        .filter((entry) => entry.isFile() && REVIEW_IMAGE_NAME.test(entry.name))
-        .map((entry) => entry.name)
-        .sort(compareNaturalNames)];
-    }),
-  ));
-  const mergedSet = new Set(directories.merged);
-  const maskSet = new Set(directories.mask);
-  const names = directories["dst-frame"];
+  const review = {
+    offset: Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(Number(offset) || 0))),
+    limit: Math.max(1, Math.min(240, Math.trunc(Number(limit) || 120))),
+  };
+  const report = await inspectMergeSequence({ review });
+  const url = (slot, name) => name && REVIEW_IMAGE_NAME.test(name)
+    ? `/api/workspace/review/${slot}/${encodeURIComponent(name)}` : null;
   return {
-    total: names.length,
-    offset: safeOffset,
-    limit: safeLimit,
-    completeCount: names.filter((name) => mergedSet.has(name) && maskSet.has(name)).length,
-    missingMergedCount: names.filter((name) => !mergedSet.has(name)).length,
-    missingMaskCount: names.filter((name) => !maskSet.has(name)).length,
-    items: names.slice(safeOffset, safeOffset + safeLimit).map((name) => ({
-      name,
-      sourceUrl: `/api/workspace/review/dst-frame/${encodeURIComponent(name)}`,
-      mergedUrl: mergedSet.has(name)
-        ? `/api/workspace/review/merged/${encodeURIComponent(name)}`
-        : null,
-      maskUrl: maskSet.has(name)
-        ? `/api/workspace/review/mask/${encodeURIComponent(name)}`
-        : null,
-      complete: mergedSet.has(name) && maskSet.has(name),
+    ...report,
+    items: report.items.map(({ name, merged, mask, complete }) => ({
+      name, complete, sourceUrl: url("dst-frame", name), mergedUrl: url("merged", merged), maskUrl: url("mask", mask),
     })),
   };
 }
@@ -490,6 +487,13 @@ export async function resolveWorkspaceMaterial(side) {
 }
 
 export async function inspectWorkspace() {
+  const inventories = [new Map(), new Map(), new Map()];
+  const countFrames = index => name => {
+    if (!isImageFile(name)) return false;
+    inventories[index].set(frameParts(name).join("\0"), path.parse(name).name.toLowerCase());
+    return true;
+  };
+  const pending = pendingVideoDelivery();
   const [
     srcMaterial,
     dstMaterial,
@@ -500,19 +504,21 @@ export async function inspectWorkspace() {
     merged,
     mergedMask,
     modelInfo,
-    outputFiles,
+    taeWeights,
+    discoveredOutputs,
     storage,
   ] = await Promise.all([
     findMaterial("src"),
     findMaterial("dst"),
     directFileStats(path.join(PATHS.workspaceRoot, "data_src"), isImageFile),
-    directFileStats(path.join(PATHS.workspaceRoot, "data_dst"), isImageFile),
+    directFileStats(path.join(PATHS.workspaceRoot, "data_dst"), countFrames(0)),
     directFileStats(path.join(PATHS.workspaceRoot, "data_src", "aligned"), isImageFile),
     directFileStats(path.join(PATHS.workspaceRoot, "data_dst", "aligned"), isImageFile),
-    directFileStats(path.join(PATHS.workspaceRoot, "data_dst", "merged"), isImageFile),
-    directFileStats(path.join(PATHS.workspaceRoot, "data_dst", "merged_mask"), isImageFile),
+    directFileStats(path.join(PATHS.workspaceRoot, "data_dst", "merged"), countFrames(1)),
+    directFileStats(path.join(PATHS.workspaceRoot, "data_dst", "merged_mask"), countFrames(2)),
     discoverModels(),
-    Promise.all(Object.values(ARTIFACTS).map(async target => {
+    inspectTaeWeights(),
+    pending ? [] : Promise.all(Object.values(ARTIFACTS).map(async target => {
       const video = await describeVideo(target);
       if (video && await pathExists(`${target}.media.json`)) video.mediaRecordUrl = `/api/workspace/artifacts/${encodeURIComponent(`${video.name}.media.json`)}`;
       return video;
@@ -523,8 +529,15 @@ export async function inspectWorkspace() {
       sampledAt: new Date().toISOString(),
     })),
   ]);
+  const videoDeliveryPending = pending ?? pendingVideoDelivery();
+  const outputFiles = videoDeliveryPending ? [] : discoveredOutputs;
+  const frameIdsMatch = dstFrames.count > 0 && dstFrames.count === merged.count && dstFrames.count === mergedMask.count
+    && inventories.every(index => index.size === dstFrames.count)
+    && [...inventories[0].keys()].every(key => inventories[0].get(key) === inventories[1].get(key)
+      && inventories[0].get(key) === inventories[2].get(key));
   return {
     root: PATHS.workspaceRoot,
+    videoDeliveryPending,
     exportHistory: await listExportHistory(),
     roles: await inspectRoleLabels(),
     materials: { src: srcMaterial, dst: dstMaterial },
@@ -537,6 +550,7 @@ export async function inspectWorkspace() {
       mergedMask,
     },
     models: modelInfo.models,
+    taeWeights,
     outputs: outputFiles.filter(Boolean).map((file) => ({
       ...file,
       url: `/api/workspace/artifacts/${encodeURIComponent(file.name)}`,
@@ -547,10 +561,11 @@ export async function inspectWorkspace() {
       frames: srcFrames.count > 0 && dstFrames.count > 0,
       faces: srcFaces.count > 0 && dstFaces.count > 0,
       xseg: modelInfo.xsegStats.count > 0,
-      model: modelInfo.modelStats.count > 0,
-      me: modelInfo.meStats.count > 0,
-      tae: modelInfo.taeStats.count > 0,
-      merged: merged.count > 0 && mergedMask.count > 0,
+      model: modelInfo.models.some(model => model.ready && ["ME", "TAE"].includes(model.type)),
+      me: modelInfo.models.some(model => model.ready && model.type === "ME"),
+      tae: modelInfo.models.some(model => model.ready && model.type === "TAE"),
+      merged: frameIdsMatch,
+      frameIdsMatch,
       encoded: ["mp4", "avi", "mov", "nut"].some(extension =>
         [`result.${extension}`, `result_mask.${extension}`].every(name => outputFiles.some(file => file?.name === name))),
     },
@@ -654,6 +669,9 @@ export function resolveWorkspaceArtifact(name) {
   const target = ARTIFACTS[name] ?? MEDIA_RECORDS[name];
   if (!target) {
     throw new WorkspaceError("输出文件不在允许列表中", "ARTIFACT_NOT_ALLOWED", 404);
+  }
+  if (pendingVideoDelivery()) {
+    throw new WorkspaceError("视频发布未完成，请重新执行同一导出以恢复", "VIDEO_DELIVERY_PENDING", 409);
   }
   return target;
 }

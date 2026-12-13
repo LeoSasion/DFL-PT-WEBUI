@@ -5,17 +5,21 @@ sample plans, so their scheduling and already-prefetched results do not change
 the next batch after save/resume.
 """
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import ExitStack
 import copy
 from dataclasses import dataclass
 import hashlib
 import multiprocessing
+import os
 from pathlib import Path
+import zipfile
 import cv2
 import numpy as np
 from DFLIMG import DFLIMG
 from facelib import FaceType, LandmarksProcessor
 from core.imagelib.warp import gen_warp_params, warp_by_params
+from .batch_timing import measure_pair, timed_decode
 from .data_augmentation import (
     CT_MODES, REFERENCE_CT_MODES, distort_input, rotate_lab_color, transfer_color,
 )
@@ -85,7 +89,7 @@ def read_aligned(path, config, *, decoded=None, include_masks=True):
     Image, landmarks, crop type and supplied XSeg data retain the same input
     validation. Return the usual triple, with None masks when not requested.
     """
-    decoded = decode_aligned(path) if decoded is None else decoded
+    decoded = timed_decode(decode_aligned, path) if decoded is None else decoded
     name, image, source_type = decoded.name, decoded.image, decoded.face_type
     dfl, packed = decoded.dfl, decoded.packed
     if packed is None:
@@ -98,7 +102,8 @@ def read_aligned(path, config, *, decoded=None, include_masks=True):
         eyebrows = packed.eyebrows_expand_mod
     if image is None or image.ndim != 3 or image.shape[2] != 3:
         raise ValueError(f'{name}: invalid BGR image')
-    image = image.astype(np.float32)/255.
+    byte_image = image.dtype == np.uint8
+    image = np.divide(image, np.float32(255), dtype=np.float32)
     landmarks = np.asarray(landmarks, dtype=np.float32)
     if landmarks.shape != (68,2) or not np.isfinite(landmarks).all():
         raise ValueError(f'{name}: expected finite 68-point landmarks')
@@ -114,25 +119,34 @@ def read_aligned(path, config, *, decoded=None, include_masks=True):
     if include_masks:
         if full is None:
             full = LandmarksProcessor.get_image_hull_mask(image.shape,landmarks,eyebrows)
-        else:
+        elif full.shape[:2] != image.shape[:2]:
             full = cv2.resize(full, image.shape[1::-1], interpolation=cv2.INTER_CUBIC)[...,None]
-        full = np.clip(full,0,1)
-        eyes = np.clip(LandmarksProcessor.get_image_eye_mask(image.shape,landmarks),0,1)
-        mouth = np.clip(LandmarksProcessor.get_image_mouth_mask(image.shape,landmarks),0,1)
-        eyes = np.where(eyes>.1,eyes+1,eyes)*(full!=0)
-        mouth = np.where(mouth>.1,mouth+2,mouth)*(full!=0)
-        encoded = np.where(eyes>1,eyes,full)
-        encoded = np.where(mouth>2,mouth,encoded)
+        full = np.clip(full,0,1).reshape(*image.shape[:2], 1)
+        # Only nonzero face pixels above the priority threshold overwrite
+        # the base mask. Mouth takes precedence where it overlaps the eyes.
+        encoded = full.astype(np.result_type(full.dtype, np.float32))
+        inside = full != 0
+        for offset, draw in ((1, LandmarksProcessor.get_image_eye_mask),
+                             (2, LandmarksProcessor.get_image_mouth_mask)):
+            priority = draw(image.shape, landmarks)
+            np.clip(priority, 0, 1, out=priority)
+            np.add(priority, offset, out=encoded, where=inside & (priority > .1))
     target_type = FACE_TYPES[config.face_type]
     size = config.resolution
     if source_type == target_type:
+        if image.shape[:2] == (size, size):
+            # All outputs already own separate storage at the requested size.
+            if not byte_image:
+                np.clip(image, 0, 1, out=image)
+            return (image, full, encoded) if include_masks else (image, None, None)
         def align(x, interpolation, border):
             return cv2.resize(x,(size,size),interpolation=interpolation)
     else:
         matrix = LandmarksProcessor.get_transform_mat(landmarks,size,target_type)
         def align(x, interpolation, border):
             return cv2.warpAffine(x,matrix,(size,size),flags=interpolation,borderMode=border)
-    image = np.clip(align(image,cv2.INTER_CUBIC,cv2.BORDER_REPLICATE),0,1)
+    image = align(image,cv2.INTER_CUBIC,cv2.BORDER_REPLICATE)
+    np.clip(image, 0, 1, out=image)
     if not include_masks:
         return image, None, None
     full = align(full,cv2.INTER_LINEAR,cv2.BORDER_CONSTANT).reshape(size,size,1)
@@ -174,6 +188,46 @@ def _load_inventory(directory, *, allow_large=False):
     return root, references, fingerprint
 
 
+def _face_digests(dataset):
+    """Hash raw JPG bytes once, keeping a single handle per packed inventory."""
+    from samplelib.PackedFaceset import _member
+    with ExitStack() as handles:
+        archive = None
+        for reference in dataset._references:
+            sample = reference.packed_sample
+            if sample is None:
+                with open(reference.path, 'rb') as stream:
+                    digest = hashlib.file_digest(stream, 'sha256')
+            else:
+                name, offset, size = sample._filename_offset_size
+                if offset == size == -1:
+                    if archive is None:
+                        archive = handles.enter_context(zipfile.ZipFile(name))
+                    with archive.open(_member(sample)) as stream:
+                        digest = hashlib.file_digest(stream, 'sha256')
+                else:
+                    if archive is None:
+                        archive = handles.enter_context(open(name, 'rb'))
+                    archive.seek(offset)
+                    digest = hashlib.sha256()
+                    remaining = size
+                    while remaining > 0:
+                        block = archive.read(min(remaining, 1024 * 1024))
+                        if not block:
+                            raise ValueError('Truncated packed faceset')
+                        digest.update(block)
+                        remaining -= len(block)
+            yield digest.digest()
+
+
+def require_distinct_facesets(source, destination):
+    """Reject byte-identical aligned samples across normal training roles."""
+    small, large = sorted((source, destination), key=lambda data: len(data._references))
+    known = set(_face_digests(small))
+    if any(digest in known for digest in _face_digests(large)):
+        raise ValueError('SRC and DST share aligned image content; use independent facesets for identity training')
+
+
 def _yaw(reference):
     sample = reference.packed_sample
     if sample is not None:
@@ -210,7 +264,8 @@ def _process_sample(reference, config, source, seed, warp_seed, color_reference)
     mode = getattr(config, 'ct_mode', 'none')
     if not source and mode not in ('fs-aug', 'cc-aug'):
         mode = 'none'
-    reference_image = read_aligned(color_reference, config)[0] if color_reference is not None else None
+    reference_image = (read_aligned(color_reference, config, include_masks=False)[0]
+                       if color_reference is not None else None)
     colored = transfer_color(image, mode, reference_image, seed)
     distorted = distort_input(colored, config, seed ^ 0x31415926)
     target_image, input_image = colored, distorted
@@ -247,8 +302,22 @@ def _process_sample(reference, config, source, seed, warp_seed, color_reference)
 
 
 def _stack_batch(samples):
-    return tuple(np.ascontiguousarray(np.stack(items).transpose(0, 3, 1, 2), dtype=np.float32)
-                 for items in zip(*samples))
+    # Write HWC views directly into owned contiguous NCHW storage. Stacking HWC
+    # first would allocate and copy a second full batch just to change layout.
+    result = []
+    for items in zip(*samples):
+        height, width, channels = items[0].shape
+        batch = np.empty((len(items), channels, height, width), dtype=np.float32)
+        np.stack([item.transpose(2, 0, 1) for item in items], out=batch, casting='unsafe')
+        result.append(batch)
+    return tuple(result)
+
+
+@dataclass(frozen=True)
+class _PreparedBatch:
+    samples: tuple
+    rng: object
+    indexes: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -357,16 +426,30 @@ class AlignedDataset:
             futures = [self._executor.submit(_process_sample, *arguments) for arguments in plan]
             self._pending.append((futures, copy.deepcopy(self._scheduled_rng.bit_generator.state)))
 
+    def _prepare_batch(self):
+        """Read and transform on a private RNG. Only the consumer commits it."""
+        next_rng = np.random.default_rng(0)
+        next_rng.bit_generator.state = copy.deepcopy(self.rng.bit_generator.state)
+        plan = self._plan_batch(next_rng)
+        result = _stack_batch([_process_sample(*arguments) for arguments in plan])
+        return _PreparedBatch(result, next_rng)
+
+    def _commit_batch(self, rng, indexes):
+        self.rng.bit_generator.state = copy.deepcopy(rng.bit_generator.state)
+
+    def _materialize(self, prepared):
+        # A device-backed dataset only prepares CPU sampling decisions on
+        # workers. Run its tensor operations on the trainer's current stream.
+        return prepared.samples
+
     def batch(self):
         if self.closed:
             raise RuntimeError('AlignedDataset is closed')
         if not self._workers:
-            next_rng = np.random.default_rng(0)
-            next_rng.bit_generator.state = copy.deepcopy(self.rng.bit_generator.state)
-            plan = self._plan_batch(next_rng)
-            result = _stack_batch([_process_sample(*arguments) for arguments in plan])
-            self.rng.bit_generator.state = copy.deepcopy(next_rng.bit_generator.state)
-            return result
+            prepared = self._prepare_batch()
+            samples = self._materialize(prepared)
+            self._commit_batch(prepared.rng, prepared.indexes)
+            return samples
         try:
             self._schedule()
             futures, next_state = self._pending.popleft()
@@ -406,6 +489,27 @@ class AlignedDataset:
         self.close()
 
 
+def _prefetch_budget(config):
+    # 2 sides, each with two RGB and two mask arrays in float32. Leave room
+    # for the current pair, temporary HWC images and per-sample transforms.
+    pair_bytes = 2 * (3 + 3 + 1 + 1) * 4 * config.resolution ** 2 * config.batch_size
+    return _host_budget(pair_bytes)
+
+
+def _host_budget(pair_bytes):
+    if pair_bytes > 256 * 2**20:
+        return False
+    try:
+        import psutil
+    except ImportError:
+        return False
+    try:
+        return (len(psutil.Process().cpu_affinity()) >= 4
+                and psutil.virtual_memory().available >= 2 * 2**30 + 6 * pair_bytes)
+    except (AttributeError, OSError, ValueError, NotImplementedError, psutil.Error):
+        return False
+
+
 class PairDataLoader:
     """Coordinate SRC color references while preserving each side's RNG state."""
     def __init__(self, source_data, destination_data):
@@ -416,12 +520,57 @@ class PairDataLoader:
             raise ValueError('SRC and DST batch sizes and resolutions must match')
         self.source_data, self.destination_data = source_data, destination_data
         source_data.set_color_reference(destination_data)
+        self._pool = None
+        self._next_pair = None
+        self._pool_failed = False
+
+    def _can_prefetch(self):
+        return _prefetch_budget(self.source_data.config)
+
+    def prefetch_next(self, device):
+        """Overlap one CPU pair with this GPU step, without advancing either sampler."""
+        if (self._next_pair is not None or self._pool_failed
+                or str(getattr(device, 'type', device)).partition(':')[0] != 'cuda'
+                or os.getenv('DFL_TRAIN_PREFETCH', 'auto').strip().lower() not in ('auto', '1', 'true', 'on')
+                or any(side.closed or side._workers for side in (self.source_data, self.destination_data))
+                or not self._can_prefetch()):
+            return False
+        try:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='dfl-prefetch')
+            self._next_pair = (self._pool.submit(self.source_data._prepare_batch),
+                               self._pool.submit(self.destination_data._prepare_batch))
+        except (RuntimeError, OSError):
+            # Thread creation is optional. A read/decode error, in contrast,
+            # must surface at batch() and must not be silently retried.
+            self._pool_failed = True
+            self._stop_prefetch()
+            return False
+        return True
+
+    def _stop_prefetch(self):
+        self._next_pair = None
+        pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def batch(self):
         source_rng = copy.deepcopy(self.source_data.rng.bit_generator.state)
         destination_rng = copy.deepcopy(self.destination_data.rng.bit_generator.state)
         try:
-            return self.source_data.batch(), self.destination_data.batch()
+            if self._next_pair is not None:
+                self.last_batch_timing = {}
+                source, destination = (future.result() for future in self._next_pair)
+                self._next_pair = None
+                samples = self.source_data._materialize(source), self.destination_data._materialize(destination)
+                self.source_data._commit_batch(source.rng, source.indexes)
+                self.destination_data._commit_batch(destination.rng, destination.indexes)
+                # The parent measures only the remaining wait. Clear the
+                # synchronous first batch's breakdown from the heartbeat.
+                self.last_batch_timing = dict(lastReadSeconds=None, lastPreprocessSeconds=None)
+                return samples
+            with measure_pair(self):
+                return self.source_data.batch(), self.destination_data.batch()
         except BaseException:
             # The trainer did not receive a pair. Save/resume must therefore
             # still point at its first unconsumed batch on both sides.
@@ -445,10 +594,12 @@ class PairDataLoader:
                                self.destination_data.checkpoint_snapshot())
 
     def load_state_dict(self, state):
+        self._stop_prefetch()
         self.source_data.load_state_dict(state['src'])
         self.destination_data.load_state_dict(state['dst'])
 
     def close(self):
+        self._stop_prefetch()
         try:
             self.source_data.close()
         finally:

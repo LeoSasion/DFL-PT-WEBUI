@@ -389,12 +389,19 @@ test("an archived task refreshes the authoritative list without reconnecting or 
 
 test("unmount aborts pending telemetry and backlog without later state writes or reconnects", async () => {
   const pending = deferred();
+  const telemetryStarted = deferred();
+  const backlogStarted = deferred();
   const signals = [];
-  const read = ({ signal }) => { signals.push(signal); return pending.promise; };
-  const harness = mountRuntime({ telemetry: read, events: (id, after, options) => read(options) });
-  await flush();
-  harness.unmount();
+  const harness = mountRuntime({
+    telemetry: ({ signal }) => { signals.push(signal); telemetryStarted.resolve(); return pending.promise; },
+    events: (id, after, { signal }) => { signals.push(signal); backlogStarted.resolve(); return pending.promise; },
+  });
+  // Unmount while both reads are pending. Yielding to setImmediate here can
+  // let the backlog deadline expire and legitimately start a live socket.
+  await Promise.all([telemetryStarted.promise, backlogStarted.promise]);
   assert.equal(signals.length, 2);
+  assert.equal(signals.every(signal => !signal.aborted), true);
+  harness.unmount();
   assert.equal(signals.every(signal => signal.aborted), true);
   pending.resolve([]);
   await flush();

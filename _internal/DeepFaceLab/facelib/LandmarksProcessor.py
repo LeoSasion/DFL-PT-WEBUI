@@ -539,6 +539,24 @@ def _dilate_sparse_mask(mask, kernel):
     return result
 
 
+def _blur_sparse_mask(mask, blur):
+    """Keep full-width OpenCV rows and zero padding beyond the blur support."""
+    if blur <= 9:
+        return cv2.GaussianBlur(mask, (blur, blur), 0)
+    rows = np.flatnonzero(mask.any(axis=1))
+    if not rows.size:
+        return np.zeros_like(mask)
+    # A full kernel margin keeps reflected pixels out of the support at
+    # artificial borders. At the image edges retain OpenCV's native border.
+    top = max(0, int(rows[0]) - blur)
+    bottom = min(mask.shape[0], int(rows[-1]) + blur + 1)
+    if top == 0 and bottom == mask.shape[0]:
+        return cv2.GaussianBlur(mask, (blur, blur), 0)
+    result = np.zeros_like(mask)
+    cv2.GaussianBlur(mask[top:bottom], (blur, blur), 0, dst=result[top:bottom])
+    return result
+
+
 def get_image_eye_mask (image_shape, image_landmarks):
     if len(image_landmarks) != 68:
         raise Exception('get_image_eye_mask works only with 68 landmarks')
@@ -557,7 +575,7 @@ def get_image_eye_mask (image_shape, image_landmarks):
 
     blur = h // 16
     blur = blur + (1-blur % 2)
-    hull_mask = cv2.GaussianBlur(hull_mask, (blur, blur) , 0)
+    hull_mask = _blur_sparse_mask(hull_mask, blur)
     hull_mask = hull_mask[...,None]
 
     return hull_mask
@@ -579,7 +597,7 @@ def get_image_mouth_mask (image_shape, image_landmarks):
 
     blur = h // 16
     blur = blur + (1-blur % 2)
-    hull_mask = cv2.GaussianBlur(hull_mask, (blur, blur) , 0)
+    hull_mask = _blur_sparse_mask(hull_mask, blur)
     hull_mask = hull_mask[...,None]
 
     return hull_mask

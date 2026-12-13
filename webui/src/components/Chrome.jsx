@@ -12,6 +12,7 @@ import {
   IconMinus,
   IconPencil,
   IconPlus,
+  IconSearch,
   IconSettings,
   IconSquare,
   IconStack2,
@@ -129,7 +130,7 @@ export function Sidebar({ activeNav, onNavigate }) {
   );
 }
 
-export function ProjectHeader({ projectName, workspacePath, serviceState, telemetry, onNewTask, onMenu, onProjectMenu }) {
+export function ProjectHeader({ projectName, workspacePath, serviceState, telemetry, onNewTask, onSearch, onMenu, onProjectMenu }) {
   const { language, setLanguage, t } = useI18n();
   const serviceOnline = serviceState === "online";
   const gpu = telemetry?.gpus?.[0];
@@ -146,6 +147,10 @@ export function ProjectHeader({ projectName, workspacePath, serviceState, teleme
         </div>
       </div>
       <div className="project-actions">
+        <button type="button" className="finder-trigger" aria-label={t("搜索工具和任务")} aria-haspopup="dialog"
+          title={t("搜索工具和任务") + " (Ctrl + K)"} aria-keyshortcuts="Control+k Meta+k" onClick={onSearch}>
+          <IconSearch size={16}/><span>{t("搜索")}</span><kbd>Ctrl K</kbd>
+        </button>
         <div className="language-switch" role="group" aria-label={t("界面语言")}>
           <button
             className={language === "zh" ? "is-active" : ""}
@@ -164,17 +169,16 @@ export function ProjectHeader({ projectName, workspacePath, serviceState, teleme
             EN
           </button>
         </div>
-        <div className={`environment-badge ${serviceOnline ? "" : "is-offline"}`}>
-          <IconCheck size={15} stroke={2.5} />
-          <span>{serviceOnline ? t("本地服务在线") : serviceState === "loading" ? t("正在检测服务") : t("本地服务离线")}</span>
+        <div role="status" className={`environment-badge ${serviceState === "offline" ? "is-offline" : ""}`}>
+          {serviceOnline && <IconCheck size={15} stroke={2.5} />}
+          <span>{serviceOnline ? t("本地服务在线") : serviceState === "loading" ? t("正在检测服务") : t("服务离线，当前显示上次同步的任务状态。")}</span>
         </div>
         <div className="gpu-summary">
           <span>{gpu ? `GPU ${gpu.index}` : t("运行时")}</span>
-          <strong title={gpu?.name}>
-            {gpu
-              ? `${gpu.name} · ${(gpu.memoryUsedMiB / 1024).toFixed(1)} / ${(gpu.memoryTotalMiB / 1024).toFixed(1)} GB`
-              : "DFL current / legacy"}
-          </strong>
+          {gpu ? <div className="gpu-reading">
+            <strong title={gpu.name}>{gpu.name}</strong>
+            <span>{(gpu.memoryUsedMiB / 1024).toFixed(1)} / {(gpu.memoryTotalMiB / 1024).toFixed(1)} GB</span>
+          </div> : <strong>{t("GPU 未检测")}</strong>}
         </div>
         <button className="button primary new-task-button" type="button" onClick={onNewTask} disabled={!serviceOnline}>
           <IconPlus size={18} stroke={2} />

@@ -150,7 +150,8 @@ test("Web restart recovers only a verified tokenless legacy supervisor failure",
       assert.equal(job.stopReason, "safe-stop-timeout");
       assert.match(job.error, /监督状态写入失败/);
     }
-    assert.equal(manager.locks.has(`lock:${entry.id}`), false);
+    assert.equal(job.exitUnconfirmed, entry.name === "live-trainer");
+    assert.equal(manager.locks.has(`lock:${entry.id}`), entry.name === "live-trainer");
   }
   await manager.flushAll();
 });
@@ -272,9 +273,27 @@ test("ME health reports a live heartbeat and stalled iterations without ending t
   const firstProgressAt = new Date(current).toISOString();
   await writeFile(path.join(directory, "trainer-heartbeat.json"), JSON.stringify({
     at: firstProgressAt, progressAt: firstProgressAt, phase: "training", iteration: 10,
+    savedAt: firstProgressAt, savedIteration: 8, backupIteration: 5, backupError: "disk full",
+    wallIterationsPerHour: 300, lastLoadSeconds: 0.1, lastStepSeconds: 0,
+    lastReadSeconds: 0.01, lastPreprocessSeconds: 0.08, cudaPeakAllocatedMiB: 953.25, cudaPeakReservedMiB: -2,
+    lastSaveSeconds: -2, lastPreviewSeconds: "0.1", lastBackupSeconds: null,
   }));
   manager.startMeHealthWatcher(job);
   await until(() => job.health?.state === "healthy");
+  assert.equal(job.health.savedAt, firstProgressAt);
+  assert.equal(job.health.savedIteration, 8);
+  assert.equal(job.health.backupIteration, 5);
+  assert.equal(job.health.backupError, "disk full");
+  assert.equal(job.health.wallIterationsPerHour, 300);
+  assert.equal(job.health.lastLoadSeconds, 0.1);
+  assert.equal(job.health.lastReadSeconds, 0.01);
+  assert.equal(job.health.lastPreprocessSeconds, 0.08);
+  assert.equal(job.health.cudaPeakAllocatedMiB, 953.25);
+  assert.equal(job.health.cudaPeakReservedMiB, null);
+  assert.equal(job.health.lastStepSeconds, 0);
+  assert.equal(job.health.lastSaveSeconds, null);
+  assert.equal(job.health.lastPreviewSeconds, null);
+  assert.equal(job.health.lastBackupSeconds, null);
   current += 310_000;
   job.runner.state.updatedAt = new Date(current).toISOString();
   await writeFile(path.join(directory, "trainer-heartbeat.json"), JSON.stringify({
@@ -330,12 +349,17 @@ test("ME health reports Trainer stalls even when the supervisor state is stale",
   job.runner.state = {
     updatedAt: new Date(current).toISOString(), trainerPidSource: "heartbeat", trainerPid: 123,
   };
-  await writeFile(heartbeatFile, JSON.stringify({ pid: 999, phase: "training", iteration: 10,
-    at: new Date(current).toISOString(), progressAt: new Date(current).toISOString(),
-    phaseAt: new Date(current).toISOString() }));
-  manager.startMeHealthWatcher(job);
-  await until(() => job.health?.state === "unknown" && /PID 不一致/.test(job.health.reason));
-  assert.equal(job.pid, 123, "a mismatched heartbeat must not replace the supervisor's Trainer PID");
+  for (const age of [0, 40_000]) {
+    job.runner.state.updatedAt = new Date(current - age).toISOString();
+    job.health = null;
+    await check({ pid: 999, phase: "finished", iteration: 128, savedIteration: 128,
+      at: new Date(current).toISOString() }, "unknown", /PID 不一致/);
+    assert.equal(job.pid, 123, "a mismatched heartbeat must not replace the supervisor's Trainer PID");
+    assert.equal(job.health.phase, null);
+    assert.equal(job.health.iteration, null);
+    assert.equal(job.health.heartbeatAt, null);
+    assert.ok(job.health.savedIteration == null);
+  }
   assert.equal(job.state, "running", "health warnings must not end training");
   await job.writeChain;
 });
@@ -632,7 +656,7 @@ test("Windows state-file rename denial survives Web restart and recovers before 
       closing = true;
       fs.writeFileSync(${JSON.stringify(ackFile)}, JSON.stringify({
         operation: 'close', status: 'completed', requestedAt: request.requestedAt,
-        checkpoint: 'fixture-checkpoint.bin',
+        checkpoint: 'me.pt',
       }));
       setTimeout(() => process.exit(0), 100);
     }, 100);

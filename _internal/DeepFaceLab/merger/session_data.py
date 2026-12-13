@@ -10,6 +10,7 @@ from pathlib import Path, PureWindowsPath
 import numpy as np
 
 from core.safe_pickle import DataRecord
+from me_backend.model_lock import protect_pretrained_parent
 
 
 def _state(value, name):
@@ -131,6 +132,7 @@ def encode_session(frames, pending, completed, model_iter, conversion_source=Non
 
 def save_session(path, payload, preserve_legacy=False):
     path = Path(path)
+    protect_pretrained_parent(path.parent)
     if preserve_legacy and path.is_file():
         old = path.read_bytes()
         backup = path.with_name(path.name + '.legacy-' + hashlib.sha256(old).hexdigest()[:12] + '.bak')

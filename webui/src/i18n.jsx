@@ -152,6 +152,9 @@ const EN = {
   "已中断": "Interrupted",
   "已保存副本": "Copy saved",
   "关键点方案": "Landmark model",
+  "写入调试图片": "Save debug images",
+  "将人脸框和关键点图片写入 aligned_debug。关闭时保留已有调试图片。": "Save images with face boxes and landmarks in aligned_debug. Existing debug images are kept when this is off.",
+  "请先移走已有的 aligned_debug 目录，或关闭写入调试图片。": "Move the existing aligned_debug directory first or turn off Save debug images.",
   "TUFA（推荐）": "TUFA (recommended)",
   "FAN（旧流程兼容）": "FAN (legacy compatibility)",
   "YOLO26s-face（推荐）": "YOLO26s-face (recommended)",
@@ -426,7 +429,7 @@ const EN = {
   "正在处理长步骤": "Processing a long step",
   "疑似停滞": "Possibly stalled",
   "检测中": "Checking",
-  "训练心跳": "Trainer heartbeat",
+  "训练心跳": "Heartbeat",
   "当前评测使用打包、预训练或自定义人脸集；默认数据集姿态图不对应这些样本。": "This evaluation uses a packed, pretraining, or custom faceset. The default dataset pose atlas does not match these samples.",
   "当前评测集不属于默认 aligned 目录，证据请以此页固定样本为准。": "This evaluation set is outside the default aligned folder. Use the fixed samples on this page as evidence.",
   "遮罩内训练": "Masked training",
@@ -723,7 +726,7 @@ const EN = {
   "请输入 5–3600 之间的整数秒数": "Enter a whole number from 5 to 3600 seconds",
   "仅调整此浏览器显示预览的频率，不改变训练速度。": "Only changes how often this browser displays the preview; training speed is unchanged.",
   "历史结果，可继续训练": "Previous result; training can be resumed",
-  "进度估算": "Estimated progress",
+  "进度估算": "ETA",
   "进度估算目标": "Progress estimate target",
   "仅估算进度和剩余时间；达到后仍会继续训练，需要手动安全停止。": "Estimates progress and remaining time only. Training continues beyond this value until you stop it safely.",
   "训练历史读取失败，请刷新重试": "Training history could not be loaded. Refresh to retry.",
@@ -1744,6 +1747,13 @@ const EN = {
 };
 
 const COMMAND_EN = {
+  "train.tae": ["Train TAEQI2.1", "TAEQI2.1", "Configure TAEQI2.1 training, pretraining or a child model."],
+  "evaluate.tae": ["Evaluate TAEQI2.1", "Evaluation", "Evaluate a stopped checkpoint on fixed samples."],
+  "tune.tae": ["Benchmark TAEQI2.1", "Batch benchmark", "Benchmark batch sizes in memory using a stopped identity model. No training updates are saved."],
+  "merge.tae": ["Merge TAEQI2.1 faces", "TAEQI2.1 merge", "Generate merged and merged_mask sequences with the selected TAEQI2.1 model."],
+  "merge.preview_tae": ["Generate TAEQI2.1 merge preview", "TAEQI2.1 preview", "Generate an independent merge sample for review."],
+  "export.dfm_tae": ["Export TAEQI2.1 DFM", "TAEQI2.1 DFM", "Export a standard or quantized DFM with external weights for large models."],
+  "runtime.prepare_vision": ["Prepare vision dependencies", "Vision dependencies", "Download and verify the pinned dependencies for frame extraction, face extraction and grouping."],
   "src.extract_frames": ["Extract SRC video frames", "SRC frames", "Extract source video frames from workspace/data_src.*."],
   "dst.extract_frames": ["Extract DST video frames", "DST frames", "Extract destination video frames from workspace/data_dst.*."],
   "src.extract_faces": ["Extract SRC faces", "SRC faces", "Use the selected detector to extract aligned faces from SRC frames."],
@@ -1854,9 +1864,10 @@ function generatedCommandEnglish(command) {
       recover_names: ["Recover original filenames", "Recover names"],
       metadata_save: ["Save faceset metadata", "Save metadata"],
       metadata_restore: ["Restore faceset metadata", "Restore metadata"],
+      recover_batch: ["Recover a sort or metadata batch", "Recover batch"],
     }[dataset[2]];
     if (action) {
-      return [`${action[0]} · ${side}`, `${side} ${action[1]}`, `Fixed allowlisted utility for ${side} aligned faces.`];
+      return [`${action[0]} · ${side}`, `${side} ${action[1]}`, translateText(command.description, "en")];
     }
   }
   const xseg = command.id.match(/^xseg\.(src|dst)_(apply_builtin|remove_labels|remove_mask|fetch_labels)$/);
@@ -1868,7 +1879,7 @@ function generatedCommandEnglish(command) {
       remove_mask: ["Remove applied mask", "Remove mask"],
       fetch_labels: ["Fetch labeled faces", "Fetch labels"],
     }[xseg[2]];
-    return [`${action[0]} · ${side}`, `${side} ${action[1]}`, `${action[0]} for ${side} aligned faces.`];
+    return [`${action[0]} · ${side}`, `${side} ${action[1]}`, translateText(command.description, "en")];
   }
   return null;
 }

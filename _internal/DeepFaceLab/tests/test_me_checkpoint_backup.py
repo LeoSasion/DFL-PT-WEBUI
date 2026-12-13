@@ -4,10 +4,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
+import torch
 
-from me_backend.checkpoint_backup import list_backups, restore_backup
+from me_backend.checkpoint_backup import create_backup, list_backups, restore_backup
 from me_backend.config import MEConfig
 from me_backend.engine import MEEngine
 from me_backend.web_bridge import TrainingHeartbeat
@@ -15,6 +17,83 @@ from tests.me_fixtures import make_aligned
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_before_bf16_backup_and_primary_roundtrip_without_rewriting_config(tmp_path):
+    model = tmp_path / 'old-me'
+    config = MEConfig(resolution=64, ae_dims=32, e_dims=16, d_dims=16, d_mask_dims=16, batch_size=1)
+    MEEngine(config, 'cpu').save(model / 'me.pt')
+    payload = torch.load(model / 'me.pt', map_location='cpu', weights_only=True)
+    del payload['config']['use_bf16']
+    torch.save(payload, model / 'me.pt')
+    metadata = dict(modelClass='ME', iteration=0, config=payload['config'])
+    path = model / 'metadata.json'
+    path.write_text(json.dumps(metadata))
+    selected = create_backup(model, 0)
+    path.write_text(json.dumps({**metadata, 'name': 'old-me'}))
+    current = path.read_bytes()
+
+    result = restore_backup(model, selected['id'])
+    assert result['rollbackId'].startswith('manual/')
+    assert (model / 'backups' / result['rollbackId'] / 'metadata.json').read_bytes() == current
+    for name in ('me.pt', 'metadata.json'):
+        assert (model / name).read_bytes() == (Path(selected['path']) / name).read_bytes()
+    assert not MEEngine.load(model / 'me.pt', 'cpu').config.use_bf16
+
+    for mismatch in ({'use_bf16': True}, {'batch_size': 2}):
+        path.write_text(json.dumps({**metadata, 'config': {**payload['config'], **mismatch}}))
+        invalid = create_backup(model, 0, kind='manual')
+        with pytest.raises(ValueError, match='metadata does not match'):
+            restore_backup(model, invalid['id'])
+
+
+@pytest.mark.parametrize('stop_after', ['me.pt', 'loss-history.jsonl', 'metadata.json'])
+@pytest.mark.parametrize('externally_changed', [True, False])
+def test_interrupted_branch_restore_blocks_writes_until_consistent(tmp_path, monkeypatch, stop_after,
+                                                                  externally_changed):
+    from me_backend import checkpoint_backup as backups
+
+    def write_branch(tag, iteration):
+        (tmp_path / 'me.pt').write_bytes(f'{iteration} {tag}'.encode())
+        (tmp_path / 'metadata.json').write_text(json.dumps({
+            'modelClass': 'ME', 'config': {}, 'iteration': iteration, 'historyFirstIteration': 1}))
+        (tmp_path / backups.HISTORY_FILE).write_text(''.join(
+            json.dumps({'iteration': n, 'branch': tag}) + '\n' for n in range(1, iteration + 1)))
+        return {name: (tmp_path / name).read_bytes() for name in backups.ME_FILES}
+
+    def synthetic_load(path, device):
+        return SimpleNamespace(iteration=int(path.read_bytes().split()[0]), config=SimpleNamespace(to_dict=dict))
+
+    monkeypatch.setattr(MEEngine, 'load', synthetic_load)
+    expected = write_branch('selected', 5)
+    selected = backups.create_backup(tmp_path, 5)['id']
+    old = write_branch('active', 8)
+    marker = tmp_path / backups.ME_RESTORE_PENDING
+    replace = os.replace
+
+    def interrupt(source, target):
+        replace(source, target)
+        if target == tmp_path / stop_after:
+            raise KeyboardInterrupt()
+
+    with monkeypatch.context() as interrupted, pytest.raises(KeyboardInterrupt):
+        interrupted.setattr(os, 'replace', interrupt)
+        restore_backup(tmp_path, selected)
+    assert marker.is_file()
+    with pytest.raises(RuntimeError, match='restore is pending'), backups.model_write_lock(tmp_path):
+        pytest.fail('A second writer must not consume a partially restored branch')
+    if externally_changed:
+        (tmp_path / 'me.pt').write_bytes(b'unknown external change')
+        with pytest.raises(ValueError, match='externally'):
+            restore_backup(tmp_path, selected)
+        assert marker.is_file() and (tmp_path / 'me.pt').read_bytes() == b'unknown external change'
+        return
+    result = restore_backup(tmp_path, selected)
+    rollback = tmp_path / 'backups' / result['rollbackId']
+    assert not marker.exists()
+    for name in backups.ME_FILES:
+        assert (tmp_path / name).read_bytes() == expected[name]
+        assert (rollback / name).read_bytes() == old[name]
 
 
 def _cli(*arguments, env=None):
@@ -74,7 +153,6 @@ def test_corrupt_backup_is_rejected_without_touching_current_checkpoint(tmp_path
                                d_mask_dims=16, batch_size=1), 'cpu')
     engine.save(model / 'me.pt')
     (model / 'metadata.json').write_text(json.dumps({'modelClass': 'ME', 'iteration': 0}), encoding='utf-8')
-    from me_backend.checkpoint_backup import create_backup
     backup = create_backup(model, 0)
     current = (model / 'me.pt').read_bytes()
     with (Path(backup['path']) / 'me.pt').open('ab') as stream:
@@ -92,7 +170,6 @@ def test_verified_generation_recovers_corrupt_primary_and_preserves_raw_bytes(tm
     engine.save(model / 'me.pt')
     (model / 'metadata.json').write_text(json.dumps({'modelClass':'ME', 'iteration':0,
         'config':engine.config.to_dict()}), encoding='utf-8')
-    from me_backend.checkpoint_backup import create_backup
     backup = create_backup(model, 0)
     (model / 'me.pt').write_bytes(b'broken-checkpoint')
     (model / 'metadata.json').write_text('{broken', encoding='utf-8')

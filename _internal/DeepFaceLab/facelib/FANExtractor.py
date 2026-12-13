@@ -1,10 +1,12 @@
-from pathlib import Path
+import hashlib
+from io import BytesIO
 
 import cv2
 import numpy as np
 import torch
 
 from facelib import FaceType, LandmarksProcessor
+from facelib.LandmarkCandidates import fan_asset_path, verified_fan_identity
 from core.leras import nn
 
 
@@ -26,8 +28,13 @@ class _TFBatchNorm2D(torch.nn.Module):
         var = self.running_var.view(1, -1, 1, 1)
         w = self.weight.view(1, -1, 1, 1)
         b = self.bias.view(1, -1, 1, 1)
-        x = (x - mean) / torch.sqrt(var + self.eps)
-        return x * w + b
+        # Only reuse the temporary, never the residual input. Keep the same
+        # FP32 operation order as the original model (including division).
+        centered = x - mean
+        scale = torch.sqrt(var + self.eps)
+        if not torch.is_grad_enabled():
+            return centered.div_(scale).mul_(w).add_(b)
+        return centered / scale * w + b
 
 
 class _ConvBlock(torch.nn.Module):
@@ -164,8 +171,13 @@ def _set_by_path(root, path_parts):
     return obj
 
 
-def _load_fan_npy(model: _FAN, npy_path: Path):
-    d = np.load(str(npy_path), allow_pickle=True)
+def _load_fan_npy(model: _FAN, head: bool):
+    # Verify the exact bytes being loaded. The result belongs to this network,
+    # even if a different file is installed while the worker processes frames.
+    weights = fan_asset_path(head).read_bytes()
+    identity = verified_fan_identity(head, hashlib.sha256(weights).hexdigest())
+    d = np.load(BytesIO(weights), allow_pickle=True)
+    del weights
     if not isinstance(d, dict):
         raise ValueError(f"Unexpected weights format: {type(d)}")
 
@@ -207,6 +219,7 @@ def _load_fan_npy(model: _FAN, npy_path: Path):
                 layer.running_mean.data.copy_(v)
             elif tensor_name == 'running_var':
                 layer.running_var.data.copy_(v)
+    return identity
 
 
 class FANExtractor(object):
@@ -216,18 +229,9 @@ class FANExtractor(object):
         nn.initialize_main_env()
         nn.initialize(data_format='NCHW')
 
-        model_path = Path(__file__).resolve().parents[1] / 'DeepFaceLab-master' / 'facelib' / (
-            '3DFAN.npy' if landmarks_3D else '2DFAN.npy'
-        )
-        if not model_path.exists():
-            # fallback for users copying weights locally
-            model_path = Path(__file__).parent / ('3DFAN.npy' if landmarks_3D else '2DFAN.npy')
-        if not model_path.exists():
-            raise Exception('Unable to load FANExtractor model .npy')
-
         self._device = torch.device('cpu') if place_model_on_cpu else nn.device
         self.model = _FAN().to(self._device)
-        _load_fan_npy(self.model, model_path)
+        self.identity = _load_fan_npy(self.model, landmarks_3D)
         self.model.eval()
 
     def extract(self, input_image, rects, second_pass_extractor=None, is_bgr=True, multi_sample=False):
@@ -261,7 +265,7 @@ class FANExtractor(object):
 
                 images = np.stack(images).astype(np.float32) / 255.0
 
-                with torch.no_grad():
+                with torch.inference_mode():
                     x = torch.from_numpy(images).permute(0, 3, 1, 2).to(self._device, dtype=torch.float32)
                     pred = self.model(x).detach().to('cpu').numpy()
 
@@ -289,16 +293,19 @@ class FANExtractor(object):
 
         return landmarks
 
-    def transform(self, point, center, scale, resolution):
-        pt = np.array([point[0], point[1], 1.0], dtype=np.float32)
+    @staticmethod
+    def _inverse_transform(center, scale, resolution):
         h = 200.0 * scale
         m = np.eye(3, dtype=np.float32)
         m[0, 0] = resolution / h
         m[1, 1] = resolution / h
         m[0, 2] = resolution * (-center[0] / h + 0.5)
         m[1, 2] = resolution * (-center[1] / h + 0.5)
-        m = np.linalg.inv(m)
-        return np.matmul(m, pt)[0:2]
+        return np.linalg.inv(m)
+
+    def transform(self, point, center, scale, resolution):
+        pt = np.array([point[0], point[1], 1.0], dtype=np.float32)
+        return np.matmul(self._inverse_transform(center, scale, resolution), pt)[0:2]
 
     def crop(self, image, center, scale, resolution=256.0):
         ul = self.transform([1, 1], center, scale, resolution).astype(np.int32)
@@ -339,4 +346,8 @@ class FANExtractor(object):
 
         c += 0.5
 
-        return np.array([self.transform(c[i], center, scale, a_w) for i in range(a_ch)])
+        # All 68 landmarks use the same crop. Batched matrix-vector products
+        # preserve the scalar float32 mapping without 68 identical inversions.
+        points = np.ones((a_ch, 3, 1), dtype=np.float32)
+        points[:, :2, 0] = c
+        return (self._inverse_transform(center, scale, a_w) @ points)[:, :2, 0]

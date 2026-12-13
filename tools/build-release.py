@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build reviewable Git-snapshot/source and local Windows portable releases.
 
-Only Python's standard library is used. This tool never installs dependencies,
-runs tests, launches the application, or accesses user workspaces.
+Portable plans use the project's installed distributions. A portable build
+also validates the selected Torch runtime. No dependency installation occurs.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import fnmatch
 import hashlib
 import io
 import importlib.metadata
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -53,12 +54,20 @@ def relative(value: str) -> str:
     return p.as_posix()
 
 
+def payload_source(p: Path, label: str) -> Path:
+    try:
+        resolved = p.resolve(strict=True)
+        target = resolved.relative_to(REPO).as_posix()
+    except (ValueError, OSError) as exc:
+        raise ReleaseError(f"Missing file or path outside repository: {label}") from exc
+    if target == "." or private(target):
+        raise ReleaseError(f"Private directory cannot supply a release file: {label}")
+    return resolved
+
+
 def local(value: str) -> Path:
     p = REPO.joinpath(*PurePosixPath(relative(value)).parts)
-    try:
-        p.resolve(strict=True).relative_to(REPO)
-    except (ValueError, OSError) as exc:
-        raise ReleaseError(f"Missing file or path outside repository: {value}") from exc
+    payload_source(p, value)
     return p
 
 
@@ -83,6 +92,16 @@ def digest_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def verify_portable_host(version):
+    spec = importlib.util.spec_from_file_location('launcher_packager', local('tools/package-launcher.py'))
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    try:
+        launcher.verify_host(REPO, version)
+    except launcher.PackageError as exc:
+        raise ReleaseError(f'Portable launcher validation failed: {exc}') from exc
+
+
 def verify_launcher_build(plan):
     """Prevent shipping a stale native host beside changed environment/UI source."""
     record = json.loads(local('launcher/bin/launcher-build.json').read_text(encoding='utf-8'))
@@ -92,6 +111,10 @@ def verify_launcher_build(plan):
     binary = local('launcher/bin/' + executable['file'])
     if binary.stat().st_size != executable.get('bytes') or digest_file(binary) != executable.get('sha256'):
         raise ReleaseError('Native launcher executable differs from its build record')
+    if 'DFL-PT-WEBUI.exe' in plan.config.get('runtimeFiles', []):
+        entrypoint = local('DFL-PT-WEBUI.exe')
+        if entrypoint.stat().st_size != executable['bytes'] or digest_file(entrypoint) != executable['sha256']:
+            raise ReleaseError('Portable entry point differs from the verified launcher')
     checked = set()
     for item in record['sources']:
         name = relative(item['path'])
@@ -128,6 +151,10 @@ def verify_launcher_build(plan):
         checked.add(name)
     if 'launcher/host/DflEnvironment.cs' not in checked:
         raise ReleaseError('Native launcher environment contract is absent from its build record')
+    verification_inputs = {'launcher/host/LauncherUpdateSignature.cs', 'launcher/update-signing-policy.json',
+                           'launcher/prepare-update-verifier.ps1'}
+    if verification_inputs.intersection(plan.entries) - checked:
+        raise ReleaseError('Launcher verification inputs are missing from the build record')
 
 
 @dataclass(frozen=True)
@@ -147,16 +174,14 @@ class Entry:
             return io.BytesIO(git("cat-file", "blob", self.blob))
         if self.source is None:
             raise ReleaseError(f"Entry has no content: {self.path}")
-        try:
-            self.source.resolve(strict=True).relative_to(REPO)
-        except (OSError, ValueError) as exc:
-            raise ReleaseError(f"File moved outside repository: {self.path}") from exc
-        return self.source.open("rb")
+        return payload_source(self.source, self.path).open("rb")
 
 
 class Plan:
-    def __init__(self, kind: str, config: dict, commit: str, weights: str):
+    def __init__(self, kind: str, config: dict, commit: str, weights: str, *, cuda_runtime='cu128'):
         self.kind, self.config, self.commit, self.weights = kind, config, commit, weights
+        self.torch_runtime = cuda_runtime if kind == "portable" else None
+        self.artifact_kind = f"portable-{cuda_runtime}" if kind == "portable" else kind
         self.entries: dict[str, Entry] = {}
         self.case_names: set[str] = set()
         self.excluded = 0
@@ -187,11 +212,7 @@ class Plan:
         base_target = target or source_name
 
         def walk(directory: Path, output: str, ancestors: set[Path]):
-            real = directory.resolve(strict=True)
-            try:
-                real.relative_to(REPO)
-            except ValueError as exc:
-                raise ReleaseError(f"Directory escapes repository: {output}") from exc
+            real = payload_source(directory, output)
             if real in ancestors:
                 raise ReleaseError(f"Directory link cycle: {output}")
             ancestors = ancestors | {real}
@@ -205,10 +226,7 @@ class Plan:
                 if p.is_dir():
                     walk(p, dest, ancestors)
                 elif p.is_file():
-                    try:
-                        p.resolve(strict=True).relative_to(REPO)
-                    except ValueError as exc:
-                        raise ReleaseError(f"File link escapes repository: {dest}") from exc
+                    payload_source(p, dest)
                     self.add(Entry(dest, p.stat().st_size, category, source=p))
                 else:
                     raise ReleaseError(f"Unsupported filesystem entry: {dest}")
@@ -292,7 +310,7 @@ class Plan:
             group = groups.setdefault(e.category, {"files": 0, "bytes": 0})
             group["files"] += 1
             group["bytes"] += e.size
-        return {"kind": self.kind, "gitCommit": self.commit, "weights": self.weights if self.kind == "portable" else None,
+        return {"kind": self.kind, "torchRuntime": self.torch_runtime, "gitCommit": self.commit, "weights": self.weights if self.kind == "portable" else None,
                 "fileCount": len(self.entries), "totalBytes": sum(e.size for e in self.entries.values()),
                 "excludedEntries": self.excluded, "groups": groups, "warnings": self.warnings,
                 "npmPackages": self.packages}
@@ -366,7 +384,7 @@ def release_python_sbom(config: dict, commit: str, cuda_runtime='cu128'):
 
 
 def plan_release(kind: str, config: dict, commit: str, weights: str, *, cuda_runtime='cu128') -> Plan:
-    plan = Plan(kind, config, commit, weights)
+    plan = Plan(kind, config, commit, weights, cuda_runtime=cuda_runtime)
     for record in git("ls-tree", "-rlz", "--full-tree", commit).split(b"\0"):
         if not record:
             continue
@@ -479,7 +497,7 @@ def write_new(path: Path, content: bytes):
 def build(plan: Plan, output: Path, version: dict, config_sha: str, max_part_bytes: int, compression: int, source_commit: str, source_tree: str) -> dict:
     if plan.kind == "portable" and plan.weights == "bundled" and plan.warnings:
         raise ReleaseError("\n".join(plan.warnings) + "\nResolve release/package-config.json licenseStatus with evidence, or use --weights download.")
-    name = f"{version['product']}-{version['version']}-{plan.kind}"
+    name = f"{version['product']}-{version['version']}-{plan.artifact_kind}"
     if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
         raise ReleaseError("Unsafe product/version release filename")
     root = version["product"]
@@ -522,6 +540,7 @@ def build(plan: Plan, output: Path, version: dict, config_sha: str, max_part_byt
             manifest = {"schemaVersion": 1, "product": version["product"], "version": version["version"], "launcherVersion": version.get("launcherVersion", "unknown"), "kind": plan.kind,
                         "sourceCommit": source_commit, "sourceTree": source_tree, "archiveRoot": root, "createdUtc": datetime.now(timezone.utc).isoformat(),
                         "configSha256": config_sha, "weights": plan.weights if plan.kind == "portable" else None,
+                        "torchRuntime": plan.torch_runtime,
                         "fileCount": len(records), "totalBytes": sum(r["size"] for r in records),
                         "npmPackages": plan.packages, "warnings": plan.warnings, "files": records}
             manifest_bytes = encoded(manifest)
@@ -551,6 +570,7 @@ def build(plan: Plan, output: Path, version: dict, config_sha: str, max_part_byt
             parts.append({"file": archive.name, "size": archive_size, "sha256": archive_sha})
         write_new(manifest_path, manifest_bytes)
         index = {"schemaVersion": 1, "archiveFile": archive.name, "archiveSize": archive_size, "archiveSha256": archive_sha,
+                 "torchRuntime": plan.torch_runtime, "sidecars": ["restore-release.ps1", "XSeg_256.pth"],
                  "manifestFile": manifest_path.name, "manifestSha256": hashlib.sha256(manifest_bytes).hexdigest(),
                  "parts": parts}
         write_new(index_path, encoded(index))
@@ -617,6 +637,22 @@ def artifact_path(directory: Path, name: str) -> Path:
     return p
 
 
+def verify_sums(sums_path: Path, required: set[str]):
+    names = set()
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        sha, separator, name = line.partition("  ")
+        if not separator or not SHA.fullmatch(sha) or not name:
+            raise ReleaseError("Invalid SHA256SUMS row")
+        if name in names:
+            raise ReleaseError(f"Duplicate SHA256SUMS entry: {name}")
+        names.add(name)
+        if digest_file(artifact_path(sums_path.resolve().parent, name)) != sha:
+            raise ReleaseError(f"Published artifact SHA-256 mismatch: {name}")
+    missing = required - names
+    if missing:
+        raise ReleaseError("SHA256SUMS missing: " + ", ".join(sorted(missing)))
+
+
 def verify(index_path: Path, sums_path: Path | None):
     directory = index_path.resolve().parent
     index = json.loads(index_path.read_text(encoding="utf-8"))
@@ -645,6 +681,8 @@ def verify(index_path: Path, sums_path: Path | None):
     manifest = json.loads(manifest_bytes)
     if manifest.get("schemaVersion") != 1:
         raise ReleaseError("Unsupported file manifest")
+    if manifest.get("torchRuntime") != index.get("torchRuntime"):
+        raise ReleaseError("Archive index and manifest disagree on Torch runtime")
     root = relative(manifest["archiveRoot"])
     if "/" in root:
         raise ReleaseError("Archive root must be a single directory")
@@ -677,10 +715,12 @@ def verify(index_path: Path, sums_path: Path | None):
     if manifest["fileCount"] != len(records) or manifest["totalBytes"] != sum(r["size"] for r in records):
         raise ReleaseError("Manifest totals are inconsistent")
     if sums_path:
-        for line in sums_path.read_text(encoding="utf-8").splitlines():
-            sha, name = line.split("  ", 1)
-            if not SHA.fullmatch(sha) or digest_file(artifact_path(sums_path.resolve().parent, name)) != sha:
-                raise ReleaseError(f"Published artifact SHA-256 mismatch: {name}")
+        if sums_path.resolve().parent != directory:
+            raise ReleaseError("SHA256SUMS must be next to the selected archive index")
+        sidecars = index.get("sidecars", [])
+        if not isinstance(sidecars, list) or not all(isinstance(name, str) for name in sidecars):
+            raise ReleaseError("Invalid archive sidecar list")
+        verify_sums(sums_path, {index_path.name, manifest_path.name, *sidecars, *(p.name for p in paths)})
     print(f"Verified read-only: {manifest['kind']}, {len(records):,} files, {manifest['totalBytes']:,} payload bytes; all parts, paths, sizes and SHA-256 values match.")
 
 
@@ -711,6 +751,10 @@ def main():
     if args.command == "verify":
         verify(args.archive_index, args.sha256sums)
         return
+    if args.kind in {"portable", "both"} and (
+            Path(sys.prefix).resolve() != (REPO / ".venv").resolve()
+            or Path(sys.base_prefix).resolve() != (REPO / "_internal/python_base").resolve()):
+        raise ReleaseError("Portable preview and build require .venv/Scripts/python.exe from this project")
     config_bytes = args.config.read_bytes()
     config = json.loads(config_bytes)
     if config.get("schemaVersion") != 1:
@@ -735,10 +779,15 @@ def main():
             raise ReleaseError("Release build requires a clean Git worktree, including untracked files")
         if commit != git("rev-parse", "HEAD").decode("ascii").strip():
             raise ReleaseError("Portable artifacts must match the checked-out commit; check out --ref before building")
+        node = local("_internal/node/bin/node.exe")
+        result = subprocess.run([str(node), str(local("tools/release-snapshot.mjs"))], cwd=REPO,
+                                capture_output=True, text=True, encoding="utf-8")
+        if result.returncode:
+            raise ReleaseError("Source snapshot verification failed: " + result.stderr.strip())
         if "portable" in kinds:
+            verify_portable_host(version["launcherVersion"])
             validate_runtime(REPO, cuda_runtime=args.cuda_runtime)
             verify_runtime_records(REPO)
-            node = local("_internal/node/bin/node.exe")
             result = subprocess.run([str(node), str(local("tools/dist-provenance.mjs")), "check"], cwd=REPO, capture_output=True, text=True)
             if result.returncode:
                 raise ReleaseError("Read-only WebUI build freshness check failed: " + result.stderr.strip())
@@ -754,12 +803,11 @@ def main():
             raise ReleaseError("--force-plan requires --write-plan")
         if args.write_plan:
             output.mkdir(parents=True, exist_ok=True)
-            targets = [output / (plan.kind + ".plan.json") for plan in plans]
+            targets = [output / (plan.artifact_kind + ".plan.json") for plan in plans]
             if not args.force_plan and any(target.exists() for target in targets):
                 raise ReleaseError("Preview plan exists; use a new output directory or explicitly pass --force-plan")
-            for plan in plans:
+            for plan, target in zip(plans, targets):
                 payload = {**plan.summary(), "files": [{"path": e.path, "size": e.size, "category": e.category} for e in sorted(plan.entries.values(), key=lambda x: x.path)]}
-                target = output / (plan.kind + ".plan.json")
                 if args.force_plan:
                     if target.is_symlink() or (target.exists() and not target.is_file()):
                         raise ReleaseError(f"Preview plan target is not an ordinary file: {target}")

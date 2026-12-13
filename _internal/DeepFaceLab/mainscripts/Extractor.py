@@ -1,3 +1,5 @@
+from collections import deque
+import hashlib
 import math
 import multiprocessing
 import os
@@ -22,6 +24,32 @@ from DFLIMG import *
 DEBUG = False
 
 
+def _available_cpus():
+    # cpu_count() includes CPUs unavailable to a restricted Windows job.
+    count = multiprocessing.cpu_count()
+    try:
+        import psutil
+        count = min(count, len(psutil.Process().cpu_affinity()))
+    except (ImportError, AttributeError, OSError):
+        pass
+    except psutil.Error:
+        pass
+    return max(1, count)
+
+
+def _extract_batch_size(vram_gb):
+    # Keep the scalar path on small cards. 1 also forces the original path
+    # for exact comparisons on devices with batch-dependent CUDA kernels.
+    default = 4 if vram_gb >= 12 else 2 if vram_gb >= 8 else 1
+    configured = os.getenv('DFL_EXTRACT_BATCH_SIZE', '').strip().lower()
+    if configured in ('', 'auto'):
+        return default
+    if configured not in ('1', '2', '3', '4'):
+        io.log_info('DFL_EXTRACT_BATCH_SIZE 仅支持 auto 或 1–4，已使用单帧推理。')
+        return 1
+    return min(default, int(configured))
+
+
 class ExtractSubprocessor(Subprocessor):
     class Data(object):
         def __init__(self, filepath=None, rects=None, landmarks=None, landmarks_accurate=True, manual=False, force_output_path=None, final_output_files=None):
@@ -40,6 +68,15 @@ class ExtractSubprocessor(Subprocessor):
 
     class Cli(Subprocessor.Cli):
 
+        def _limit_cpu_threads(self):
+            if not self.cpu_threads:
+                return
+            import torch
+            if torch.get_num_threads() > self.cpu_threads:
+                torch.set_num_threads(self.cpu_threads)
+            if cv2.getNumThreads() > self.cpu_threads:
+                cv2.setNumThreads(self.cpu_threads)
+
         # override
         def on_initialize(self, client_dict):
             self.type = client_dict['type']
@@ -49,6 +86,7 @@ class ExtractSubprocessor(Subprocessor):
             self.max_faces_from_image = client_dict['max_faces_from_image']
             self.device_idx = client_dict['device_idx']
             self.cpu_only = client_dict['device_type'] == 'CPU'
+            self.cpu_threads = client_dict.get('cpu_threads') if self.cpu_only else None
             self.final_output_path = client_dict['final_output_path']
             self.output_debug_path = client_dict['output_debug_path']
             self.detector = client_dict.get('detector', 's3fd')
@@ -68,6 +106,8 @@ class ExtractSubprocessor(Subprocessor):
 
             if self.type == 'all' or 'rects' in self.type or 'landmarks' in self.type:
                 nn.initialize(device_config)
+            # Each spawned process otherwise starts a full Torch pool.
+            self._limit_cpu_threads()
 
             self.log_info(f"正在运行于 {client_dict['device_name']}")
 
@@ -82,9 +122,11 @@ class ExtractSubprocessor(Subprocessor):
                     raise ValueError(f"Unsupported face detector: {self.detector}")
 
             self.tufa_extractor = None
+            self.fan_identity = None
             if self.landmark_model == 'tufa' and (self.type == 'all' or self.type == 'final'):
                 from facelib.LandmarkCandidates import TufaExtractor
                 self.tufa_extractor = TufaExtractor(device='cpu' if place_model_on_cpu else str(nn.device))
+                self._limit_cpu_threads()
             if self.type == 'all' or 'landmarks' in self.type:
                 if self.tufa_extractor is not None and self.face_type < FaceType.HEAD:
                     self.landmarks_extractor = self.tufa_extractor
@@ -92,21 +134,30 @@ class ExtractSubprocessor(Subprocessor):
                     # Interactive edits and HEAD retain the existing FAN geometry.
                     self.landmarks_extractor = facelib.FANExtractor(landmarks_3D=self.face_type >= FaceType.HEAD,
                                                                     place_model_on_cpu=place_model_on_cpu)
+                    self.fan_identity = self.landmarks_extractor.identity
 
             self.cached_image = (None, None)
+            self.batch_enabled = (self.tufa_extractor is not None and not place_model_on_cpu
+                                  and self.tufa_extractor.predictor.device.type == 'cuda')
 
-        # override
-        def process_data(self, data):
-            if 'landmarks' in self.type and len(data.rects) == 0:
-                return data
-
-            filepath = data.filepath
+        def _read_frame(self, filepath):
             cached_filepath, image = self.cached_image
             if cached_filepath != filepath:
-                image = cv2_imread(filepath)
+                digest = None
+                if self.type in ('all', 'final'):
+                    # The source digest must refer to the bytes we decoded,
+                    # including when the same frame is requested again.
+                    def read_frame(path):
+                        nonlocal digest
+                        encoded = path.read_bytes()
+                        digest = hashlib.sha256(encoded).hexdigest()
+                        return encoded
+                    image = cv2_imread(filepath, loader_func=read_frame)
+                else:
+                    image = cv2_imread(filepath)
                 if image is None:
                     self.log_err(f'无法打开 {filepath}，原因：cv2_imread() 读取失败。')
-                    return data
+                    return None, None
                 image = imagelib.normalize_channels(image, 3)
                 # Validated restored inputs retain the original frame canvas.
                 # Cropping an odd edge would invalidate their immutable source
@@ -114,18 +165,82 @@ class ExtractSubprocessor(Subprocessor):
                 if filepath.name not in self.source_map:
                     image = imagelib.cut_odd_image(image)
                 self.cached_image = (filepath, image)
+                self.frame_digest = digest
+            return image, self.frame_digest
+
+        def _infer_upright(self, images):
+            rects = self.rects_extractor.extract_batch(images)
+            if len(rects) != len(images):
+                raise ValueError('Missing detector results')
+            if self.max_faces_from_image and self.max_faces_from_image > 0:
+                rects = [row[:self.max_faces_from_image] for row in rects]
+            results = [(row, [], []) for row in rects]
+            # Bound the face count independently of the number of frames.
+            faces = [(i, box) for i, row in enumerate(rects) for box in row]
+            for at in range(0, len(faces), len(images)):
+                chunk = faces[at:at + len(images)]
+                pairs = self.tufa_extractor.extract_and_audit_batch([(images[i], box) for i, box in chunk])
+                if len(pairs) != len(chunk):
+                    raise ValueError('Missing TUFA results')
+                for (i, _), (points, audit) in zip(chunk, pairs):
+                    results[i][1].append(points)
+                    results[i][2].append(audit)
+            return results
+
+        def _process_batch(self, items):
+            if not self.batch_enabled:
+                return [self.process_data(item) for item in items]
+            frames = [self._read_frame(item.filepath) for item in items]
+            images = [frame[0] for frame in frames]
+            predictions = [None] * len(items)
+            # Mixed sizes change YOLO padding. Finish any scalar fallbacks from
+            # the same decoded bytes, including unreadable frames and rotation.
+            if all(img is not None and img.shape == images[0].shape and min(img.shape[:2]) >= 128
+                   for img in images):
+                import torch
+                try:
+                    predictions = self._infer_upright(images)
+                except torch.cuda.OutOfMemoryError:
+                    self.batch_enabled = False
+                    self.log_info('显存不足，后续切脸使用单帧推理。')
+                if not self.batch_enabled:
+                    torch.cuda.empty_cache()
+            # No outputs have been written before the retry boundary.
+            return [self._process_frame(item, *frame, prediction)
+                    for item, frame, prediction in zip(items, frames, predictions)]
+
+        # override
+        def process_data(self, data):
+            if isinstance(data, list):
+                return self._process_batch(data)
+            if 'landmarks' in self.type and len(data.rects) == 0:
+                return data
+            return self._process_frame(data, *self._read_frame(data.filepath))
+
+        def _process_frame(self, data, image, digest, prediction=None):
+            if image is None:
+                return data
+            filepath = data.filepath
 
             h, w, c = image.shape
 
-            if 'rects' in self.type or self.type == 'all':
+            upright = prediction is not None and bool(prediction[0])
+            if upright:
+                data.rects_rotation = 0
+                data.rects, data.landmarks, data.native_landmarks98 = prediction
+            elif 'rects' in self.type or self.type == 'all':
                 data = ExtractSubprocessor.Cli.rects_stage(
                     data=data,
                     image=image,
                     max_faces_from_image=self.max_faces_from_image,
                     rects_extractor=self.rects_extractor,
+                    skip_upright=prediction is not None,
                 )
+                # Some detectors change the Torch pool on their first predict.
+                if getattr(self, 'cpu_threads', None):
+                    self._limit_cpu_threads()
 
-            if 'landmarks' in self.type or self.type == 'all':
+            if not upright and ('landmarks' in self.type or self.type == 'all'):
                 data = ExtractSubprocessor.Cli.landmarks_stage(
                     data=data,
                     image=image,
@@ -134,18 +249,21 @@ class ExtractSubprocessor(Subprocessor):
                 )
 
             if self.type == 'final' or self.type == 'all':
-                from facelib.LandmarkCandidates import fan_identity, sha256
                 alignment_model = 'fan3d' if self.face_type >= FaceType.HEAD else 'fan68' if data.manual or self.landmark_model == 'fan' else 'tufa68'
+                if alignment_model != 'tufa68' and self.fan_identity is None:
+                    # The separate manual final stage has no network of its own.
+                    from facelib.LandmarkCandidates import fan_identity
+                    self.fan_identity = fan_identity(self.face_type >= FaceType.HEAD)
                 data.landmark_provenance = {
                     'schemaVersion': 1, 'alignmentModel': alignment_model,
-                    'asset': self.tufa_extractor.identity if alignment_model == 'tufa68' else fan_identity(self.face_type >= FaceType.HEAD),
+                    'asset': self.tufa_extractor.identity if alignment_model == 'tufa68' else self.fan_identity,
                     'policy': 'dfl-native-68-v1', 'legacy68': {'definition': 'IBUG68', 'count': 68, 'dimensions': 2},
                     'manual': data.manual, 'depthAvailable': False,
                     'headPolicy': 'existing FAN3D heatmap model; 68 XY output; unchanged DFL HEAD alignment' if self.face_type >= FaceType.HEAD else None,
-                    'processedSourceSha256': sha256(filepath), 'processedCanvasWH': [w, h],
+                    'processedSourceSha256': digest, 'processedCanvasWH': [w, h],
                 }
                 data.restoration_provenance = self.source_map.get(filepath.name)
-                if self.tufa_extractor is not None:
+                if self.tufa_extractor is not None and not upright:
                     data.native_landmarks98 = self.tufa_extractor.audit(image, data.rects)
                 data = ExtractSubprocessor.Cli.final_stage(
                     data=data,
@@ -159,12 +277,12 @@ class ExtractSubprocessor(Subprocessor):
             return data
 
         @staticmethod
-        def rects_stage(data, image, max_faces_from_image, rects_extractor):
+        def rects_stage(data, image, max_faces_from_image, rects_extractor, *, skip_upright=False):
             h, w, c = image.shape
             if min(h, w) < 128:
                 data.rects = []
             else:
-                for rot in ([0, 90, 270, 180]):
+                for rot in ((90, 270, 180) if skip_upright else (0, 90, 270, 180)):
                     if rot == 0:
                         rotated_image = image
                     elif rot == 90:
@@ -312,6 +430,8 @@ class ExtractSubprocessor(Subprocessor):
 
         # overridable
         def get_data_name(self, data):
+            if isinstance(data, list):
+                return str(data[0].filepath)
             return data.filepath
 
     @staticmethod
@@ -331,7 +451,7 @@ class ExtractSubprocessor(Subprocessor):
             else:
                 if type == 'landmarks-manual':
                     return [(0, 'CPU', 'CPU', 0)]
-                return [(i, 'CPU', f'CPU{i}', 0) for i in range(min(8, multiprocessing.cpu_count() // 2))]
+                return [(i, 'CPU', f'CPU{i}', 0) for i in range(max(1, min(8, multiprocessing.cpu_count() // 2)))]
 
         if type == 'final':
             cpu_count = min(8, multiprocessing.cpu_count())
@@ -360,7 +480,7 @@ class ExtractSubprocessor(Subprocessor):
             for x in input_data:
                 x.manual = True
 
-        self.input_data = list(input_data)
+        self.input_data = deque(input_data)
         self.result = []
         self.type = type
         self.image_size = image_size
@@ -379,6 +499,11 @@ class ExtractSubprocessor(Subprocessor):
             self.device_config = nn.DeviceConfig.BestGPU()
 
         self.devices = ExtractSubprocessor.get_devices_for_config(self.type, self.device_config)
+        self.cpu_threads = None
+        if self.devices and self.devices[0][1] == 'CPU':
+            budget = _available_cpus()
+            self.devices = self.devices[:max(1, min(len(self.input_data), budget))]
+            self.cpu_threads = max(1, budget // len(self.devices))
 
         super().__init__('Extractor', ExtractSubprocessor.Cli, 999999 if type == 'landmarks-manual' or DEBUG else 120)
 
@@ -430,6 +555,7 @@ class ExtractSubprocessor(Subprocessor):
             'detector': self.detector,
             'landmark_model': self.landmark_model,
             'source_map': self.source_map,
+            'cpu_threads': self.cpu_threads,
         }
 
         for (device_idx, device_type, device_name, device_total_vram_gb) in self.devices:
@@ -437,7 +563,11 @@ class ExtractSubprocessor(Subprocessor):
             client_dict['device_idx'] = device_idx
             client_dict['device_name'] = device_name
             client_dict['device_type'] = device_type
-            yield client_dict['device_name'], {}, client_dict
+            host = {}
+            if (self.type == 'all' and device_type == 'GPU' and (self.detector or '').startswith('yolo')
+                    and self.landmark_model == 'tufa' and self.face_type < FaceType.HEAD):
+                host['batch_size'] = _extract_batch_size(device_total_vram_gb)
+            yield client_dict['device_name'], host, client_dict
 
     # override
     def get_data(self, host_dict):
@@ -553,7 +683,7 @@ class ExtractSubprocessor(Subprocessor):
                                 data_rects.append(self.rect)
                                 data_landmarks.append(self.landmarks)
 
-                            self.input_data.insert(0, self.result.pop())
+                            self.input_data.appendleft(self.result.pop())
                             io.progress_bar_inc(-1)
                             need_remark_face = True
                             break
@@ -573,7 +703,7 @@ class ExtractSubprocessor(Subprocessor):
                                 data_landmarks.append(self.landmarks)
 
                             while len(self.input_data) > 0:
-                                self.result.append(self.input_data.pop(0))
+                                self.result.append(self.input_data.popleft())
                                 io.progress_bar_inc(1)
 
                             break
@@ -627,22 +757,25 @@ class ExtractSubprocessor(Subprocessor):
 
                 if is_frame_done:
                     self.result.append(data)
-                    self.input_data.pop(0)
+                    self.input_data.popleft()
                     io.progress_bar_inc(1)
                     self.extract_needed = True
                     self.rect_locked = False
         else:
             if len(self.input_data) > 0:
-                return self.input_data.pop(0)
+                count = min(len(self.input_data), host_dict.get('batch_size', 1))
+                if count > 1:
+                    return [self.input_data.popleft() for _ in range(count)]
+                return self.input_data.popleft()
 
         return None
 
     # override
     def on_data_return(self, host_dict, data):
-        if self.type == 'landmarks-manual':
-            self.input_data.insert(0, data)
+        if isinstance(data, list):
+            self.input_data.extendleft(reversed(data))
         else:
-            self.input_data.insert(0, data)
+            self.input_data.appendleft(data)
 
     # override
     def on_result(self, host_dict, data, result):
@@ -651,6 +784,9 @@ class ExtractSubprocessor(Subprocessor):
             if len(landmarks) != 0 and landmarks[0] is not None:
                 self.landmarks = landmarks[0]
             self.redraw()
+        elif isinstance(result, list):
+            self.result.extend(result)
+            io.progress_bar_inc(len(result))
         else:
             io.progress_bar_inc(1)
             if result is not None:
@@ -861,7 +997,7 @@ def main(
             input_image_paths = sorted(input_image_paths)
             io.log_info('找到 %d 张图片。' % (len(input_image_paths)))
     else:
-        if not continue_extraction and output_debug_path.exists():
+        if output_debug and not continue_extraction and output_debug_path.exists():
             for filename in pathex.get_image_paths(output_debug_path):
                 Path(filename).unlink()
 

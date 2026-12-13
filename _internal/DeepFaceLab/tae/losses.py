@@ -65,4 +65,3 @@ def reconstruction_loss(image, predicted_mask, batch, config):
     }
     total = sum(getattr(config, name+"_weight")*value for name, value in terms.items())
     return total, terms
-

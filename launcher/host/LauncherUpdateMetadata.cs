@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
@@ -27,6 +28,8 @@ namespace DflPtWebUi.Launcher
 
         public Version Version { get; private set; }
         public string VersionText { get; private set; }
+        public string RawJson { get; private set; }
+        public bool SignatureVerified { get; private set; }
         public string Sha256 { get; private set; }
         public long Size { get; private set; }
         public IList<LauncherUpdateSource> Sources { get; private set; }
@@ -37,29 +40,25 @@ namespace DflPtWebUi.Launcher
 
         public static LauncherUpdateManifest Parse(string json)
         {
-            if (String.IsNullOrWhiteSpace(json) || json.Length > MaximumManifestBytes)
+            if (String.IsNullOrWhiteSpace(json) || json.Length > MaximumManifestBytes ||
+                new UTF8Encoding(false, true).GetByteCount(json) > MaximumManifestBytes)
             {
                 throw new InvalidOperationException("启动器更新清单为空或过大。");
             }
 
             JavaScriptSerializer serializer = new JavaScriptSerializer();
             serializer.MaxJsonLength = MaximumManifestBytes;
-            Dictionary<string, object> root = serializer.DeserializeObject(json) as Dictionary<string, object>;
-            if (root == null || ReadInt32(root, "schemaVersion") != 1 || ReadString(root, "product") != "DFL-PT-WEBUI Launcher")
+            serializer.RecursionLimit = 32;
+            Dictionary<string, object> root = serializer.DeserializeObject(json.TrimStart('\uFEFF')) as Dictionary<string, object>;
+            if (root == null || ReadInt64(root, "schemaVersion") != 1 || ReadString(root, "product") != "DFL-PT-WEBUI Launcher")
             {
                 throw new InvalidOperationException("启动器更新清单版本不受支持。");
             }
 
-            string versionText = ReadString(root, "version");
-            Version version;
-            if (!Version.TryParse(versionText, out version))
-            {
-                throw new InvalidOperationException("启动器更新版本号无效。");
-            }
-            version = LauncherUpdatePolicy.NormalizeVersion(version);
+            Version version = ParseVersion(ReadString(root, "version"));
 
-            string sha256 = ReadString(root, "sha256").Trim().ToLowerInvariant();
-            if (!Regex.IsMatch(sha256, "^[0-9a-f]{64}$", RegexOptions.CultureInvariant))
+            string sha256 = ReadString(root, "sha256").ToLowerInvariant();
+            if (!Regex.IsMatch(sha256, @"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant))
             {
                 throw new InvalidOperationException("启动器更新 SHA-256 无效。");
             }
@@ -89,20 +88,24 @@ namespace DflPtWebUi.Launcher
                 {
                     throw new InvalidOperationException("启动器更新下载源格式无效。");
                 }
-                string provider = ReadString(source, "provider").Trim().ToLowerInvariant();
+                string provider = ReadString(source, "provider");
                 if (!String.Equals(provider, "github", StringComparison.Ordinal) &&
                     !String.Equals(provider, "gitee", StringComparison.Ordinal))
                 {
                     throw new InvalidOperationException("启动器更新下载源名称无效。");
                 }
                 Uri uri;
-                if (!Uri.TryCreate(ReadString(source, "url"), UriKind.Absolute, out uri) ||
+                string url = ReadString(source, "url");
+                if (!Regex.IsMatch(url, @"\Ahttps://(github|gitee)\.com/LeoSasion/DFL-PT-WEBUI/releases/download/[^/?#\\\s]+/[^/?#\\\s]+\z")
+                    || Regex.IsMatch(url, "%(2f|5c|00)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                    || !Uri.TryCreate(url, UriKind.Absolute, out uri) ||
                     !LauncherUpdatePolicy.IsTrustedDownloadUri(uri))
                 {
                     throw new InvalidOperationException("启动器更新下载地址不可信。");
                 }
                 string expectedHost = provider == "github" ? "github.com" : "gitee.com";
-                if (uri.Host != expectedHost || !uri.AbsolutePath.StartsWith("/LeoSasion/DFL-PT-WEBUI/releases/download/", StringComparison.Ordinal))
+                if (uri.Host != expectedHost || !Regex.IsMatch(uri.AbsolutePath,
+                    @"\A/LeoSasion/DFL-PT-WEBUI/releases/download/[^/]+/[^/]+\z"))
                     throw new InvalidOperationException("启动器更新来源必须属于独立 PT 仓库。");
                 sources.Add(new LauncherUpdateSource(provider, uri));
             }
@@ -112,6 +115,8 @@ namespace DflPtWebUi.Launcher
             }
 
             LauncherUpdateManifest manifest = new LauncherUpdateManifest();
+            manifest.SignatureVerified = LauncherUpdateSignature.Check(root, version);
+            manifest.RawJson = json;
             manifest.Version = version;
             manifest.VersionText = version.ToString(3);
             manifest.Sha256 = sha256;
@@ -127,7 +132,7 @@ namespace DflPtWebUi.Launcher
             {
                 throw new InvalidOperationException("启动器更新清单缺少 " + name + "。");
             }
-            string text = Convert.ToString(raw, CultureInfo.InvariantCulture);
+            string text = raw as string;
             if (String.IsNullOrWhiteSpace(text))
             {
                 throw new InvalidOperationException("启动器更新清单中的 " + name + " 为空。");
@@ -135,20 +140,19 @@ namespace DflPtWebUi.Launcher
             return text;
         }
 
-        private static int ReadInt32(Dictionary<string, object> value, string name)
+        internal static Version ParseVersion(string text)
         {
-            object raw;
-            if (!value.TryGetValue(name, out raw) || raw == null)
-            {
-                throw new InvalidOperationException("启动器更新清单缺少 " + name + "。");
-            }
-            return Convert.ToInt32(raw, CultureInfo.InvariantCulture);
+            Version version;
+            if (text == null || !Regex.IsMatch(text, @"\A[0-9]+\.[0-9]+\.[0-9]+\z") ||
+                !Version.TryParse(text, out version))
+                throw new InvalidOperationException("启动器更新版本号无效。");
+            return LauncherUpdatePolicy.NormalizeVersion(version);
         }
 
         private static long ReadInt64(Dictionary<string, object> value, string name)
         {
             object raw;
-            if (!value.TryGetValue(name, out raw) || raw == null)
+            if (!value.TryGetValue(name, out raw) || !(raw is int || raw is long))
             {
                 throw new InvalidOperationException("启动器更新清单缺少 " + name + "。");
             }

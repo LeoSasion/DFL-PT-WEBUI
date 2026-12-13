@@ -3,6 +3,8 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -13,6 +15,58 @@ spec = importlib.util.spec_from_file_location('release_dependency_contract', ROO
 RELEASE = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = RELEASE
 spec.loader.exec_module(RELEASE)
+
+
+def test_runtime_cannot_alias_private_inputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(RELEASE, 'REPO', tmp_path.resolve())
+    private = tmp_path / 'WorkSpaces' / 'fixture'
+    private.mkdir(parents=True)
+    (private / 'synthetic.txt').write_bytes(b'private fixture')
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir()
+    link = runtime / 'alias'
+    if sys.platform == 'win32':
+        import _winapi
+        _winapi.CreateJunction(str(private), str(link))
+    else:
+        link.symlink_to(private, target_is_directory=True)
+    plan = RELEASE.Plan('portable', {'runtimeExclude': [], 'portableExclude': []}, 'local', 'bundled')
+    try:
+        with pytest.raises(RELEASE.ReleaseError, match='[Pp]rivate'):
+            plan.tree('runtime')
+        with pytest.raises(RELEASE.ReleaseError, match='[Pp]rivate'):
+            plan.file('runtime/alias/synthetic.txt')
+        entry = RELEASE.Entry('runtime/file', 15, 'runtime', source=link / 'synthetic.txt')
+        with pytest.raises(RELEASE.ReleaseError, match='[Pp]rivate'):
+            with entry.content():
+                pass
+        assert not plan.entries
+    finally:
+        if sys.platform == 'win32':
+            link.rmdir()
+        else:
+            link.unlink()
+    assert (private / 'synthetic.txt').read_bytes() == b'private fixture'
+
+
+def test_checksums_cover_selected_archive_and_sidecars(tmp_path):
+    names = ['test.archive.json', 'test.manifest.json', 'test.zip.part001',
+             'test.zip.part002', 'restore-release.ps1', 'XSeg_256.pth']
+    lines = []
+    for name in names:
+        data = name.encode()
+        (tmp_path / name).write_bytes(data)
+        lines.append(hashlib.sha256(data).hexdigest() + '  ' + name + '\n')
+    sums = tmp_path / 'SHA256SUMS'
+    sums.write_text(''.join(lines), encoding='utf8')
+    RELEASE.verify_sums(sums, set(names))
+    for omitted in lines:
+        sums.write_text(''.join(line for line in lines if line != omitted), encoding='utf8')
+        with pytest.raises(RELEASE.ReleaseError, match='missing'):
+            RELEASE.verify_sums(sums, set(names))
+    sums.write_text(''.join(lines + lines[:1]), encoding='utf8')
+    with pytest.raises(RELEASE.ReleaseError, match='[Dd]uplicate'):
+        RELEASE.verify_sums(sums, set(names))
 
 
 def fixture(tmp_path, monkeypatch):
@@ -28,7 +82,21 @@ def fixture(tmp_path, monkeypatch):
                      'bytes': len(source)}]}
     (directory / 'launcher-build.json').write_text(json.dumps(record), encoding='utf-8')
     entry = SimpleNamespace(blob='snapshot-blob', content=lambda: io.BytesIO(source))
-    return SimpleNamespace(entries={'launcher/host/DflEnvironment.cs': entry}), directory
+    return SimpleNamespace(entries={'launcher/host/DflEnvironment.cs': entry}, config={}), directory
+
+
+def test_portable_launcher_must_match_the_verified_host_and_include_verifier_sources(tmp_path, monkeypatch):
+    plan, directory = fixture(tmp_path, monkeypatch)
+    plan.config['runtimeFiles'] = ['DFL-PT-WEBUI.exe']
+    entrypoint = tmp_path / 'DFL-PT-WEBUI.exe'
+    entrypoint.write_bytes(b'old host')
+    with pytest.raises(RELEASE.ReleaseError, match='entry point differs'):
+        RELEASE.verify_launcher_build(plan)
+    shutil.copyfile(directory / 'DFL-PT-WEBUI.Launcher.exe', entrypoint)
+    RELEASE.verify_launcher_build(plan)
+    plan.entries['launcher/update-signing-policy.json'] = plan.entries['launcher/host/DflEnvironment.cs']
+    with pytest.raises(RELEASE.ReleaseError, match='verification inputs'):
+        RELEASE.verify_launcher_build(plan)
 
 
 def test_stale_native_environment_code_cannot_ship_with_new_source(tmp_path, monkeypatch):
@@ -153,3 +221,62 @@ def test_legacy_portable_uses_the_selected_git_snapshot_and_rejects_modern_insta
     distribution.version = '2.9.1+cu128'
     with pytest.raises(RELEASE.ReleaseError, match='version'):
         RELEASE.add_python_runtime_distribution(plan, selected['packages']['torch'])
+
+
+@pytest.mark.parametrize('kind', ['portable', 'both'])
+@pytest.mark.parametrize('command', ['preview', 'build'])
+def test_portable_rejects_base_python_before_planning_or_building(tmp_path, monkeypatch, command, kind):
+    monkeypatch.setattr(RELEASE, 'REPO', tmp_path)
+    monkeypatch.setattr(sys, 'prefix', str(tmp_path / '_internal/python_base'))
+    monkeypatch.setattr(sys, 'argv', ['build-release.py', command, '--kind', kind])
+    with pytest.raises(RELEASE.ReleaseError, match='venv/Scripts/python.exe'):
+        RELEASE.main()
+    assert not (tmp_path / 'release-output').exists()
+
+
+@pytest.mark.parametrize('variant', ['cu126', 'cu128'])
+def test_archive_and_manifest_distinguish_portable_variants(tmp_path, variant):
+    # No installed packages, actual executables or model assets in this fixture.
+    plan = RELEASE.Plan('portable', {}, 'commit', 'download', cuda_runtime=variant)
+    version = {'product': 'Fixture', 'version': '0.1.0-preview'}
+    assert plan.summary()['torchRuntime'] == variant
+    assert RELEASE.Plan('source', {}, 'commit', 'download', cuda_runtime=variant).artifact_kind == 'source'
+    index = RELEASE.build(plan, tmp_path, version, '0' * 64, 1024 ** 2,
+                          RELEASE.zipfile.ZIP_STORED, '1' * 40, '2' * 40)
+    assert index['archiveFile'] == f'Fixture-0.1.0-preview-portable-{variant}.zip'
+    assert json.loads((tmp_path / index['manifestFile']).read_bytes())['torchRuntime'] == variant
+    index_file = tmp_path / index['archiveFile'].replace('.zip', '.archive.json')
+    RELEASE.verify(index_file, None)
+    index_file.write_text(json.dumps({**index, 'torchRuntime': 'other'}), encoding='utf-8')
+    with pytest.raises(RELEASE.ReleaseError, match='disagree on Torch runtime'):
+        RELEASE.verify(index_file, None)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows PowerShell entry point')
+@pytest.mark.parametrize('command,variant', [('preview', 'cu126'), ('build', 'cu128')])
+def test_powershell_uses_project_venv_and_passes_cuda_choice(tmp_path, command, variant):
+    # The copied venv redirector only prints arguments. Neither packaging nor
+    # any installation command can run inside this synthetic repository.
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    wrapper = tools / 'package_release.ps1'
+    shutil.copyfile(ROOT / 'tools/package_release.ps1', wrapper)
+    (tools / 'build-release.py').write_text(
+        'import json, sys\nprint(json.dumps([sys.prefix, *sys.argv[1:]]))\n', encoding='utf-8')
+    base = tmp_path / '_internal/python_base/python.exe'
+    base.parent.mkdir(parents=True)
+    base.write_bytes(b'never use base Python')
+    args = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', str(wrapper), '-Command', command, '-Kind', 'both', '-CudaRuntime', variant]
+    missing = subprocess.run(args, capture_output=True, timeout=15)
+    assert missing.returncode != 0 and b'.venv/Scripts/python.exe' in missing.stderr
+    venv = tmp_path / '.venv'
+    (venv / 'Scripts').mkdir(parents=True)
+    shutil.copyfile(sys.executable, venv / 'Scripts/python.exe')
+    (venv / 'pyvenv.cfg').write_text(f'home = {sys.base_prefix}\n', encoding='utf-8')
+    actual = subprocess.run(args, capture_output=True, check=True, timeout=15)
+    prefix, action, *values = json.loads(actual.stdout)
+    assert Path(prefix) == venv
+    assert action == command
+    assert values[values.index('--kind') + 1] == 'both'
+    assert values[values.index('--cuda-runtime') + 1] == variant

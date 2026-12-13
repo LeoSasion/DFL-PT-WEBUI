@@ -3,8 +3,16 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { PATHS, assertWithin, writeJsonAtomic } from "./paths.mjs";
 import { AssetError, restoreAlignedImage, retainAlignedRoles, roleDatasetSnapshot } from "./asset-manager.mjs";
+import { pendingVideoDelivery } from "./merge-sequence.mjs";
 
 const root = path.join(PATHS.runtimeRoot, "role-assignments");
+const destinationOutputs = new Set(["mp4", "avi", "mov", "nut"].flatMap(extension =>
+  [`result.${extension}`, `result_mask.${extension}`].flatMap(name => [name, `${name}.media.json`])));
+function checkVideoDelivery(side) {
+  if (side === "dst" && pendingVideoDelivery()) {
+    throw new AssetError("上次视频发布尚未恢复，暂时不能替换目标素材和成片", "VIDEO_DELIVERY_PENDING", 409);
+  }
+}
 const labelsFile = path.join(PATHS.runtimeRoot, "roles.json");
 const imageName = /^[^<>:"/\\|?*\u0000-\u001f]{1,220}\.(?:jpe?g|png)$/i;
 const tokenPattern = /^\d{14}-[a-f0-9]{10}$/;
@@ -86,13 +94,13 @@ async function recoveryRecords() {
   return records;
 }
 async function transact(targetSide, replacements, label, extra = {}) {
+  checkVideoDelivery(targetSide);
   await prepareRoot();
   const token = `${new Date().toISOString().replace(/\D/g, "").slice(0,14)}-${randomBytes(5).toString("hex")}`;
   const directory = assertWithin(root, path.join(root, token));
   await mkdir(path.join(directory, "previous"), { recursive:true });
   const names = [...new Set([`data_${targetSide}`, ...await videoNames(targetSide), ...replacements.map(item => item.name),
-    ...(targetSide === "dst" ? ["mp4", "avi", "mov", "nut"].flatMap(extension =>
-      [`result.${extension}`, `result_mask.${extension}`].flatMap(name => [name, `${name}.media.json`])) : [])])];
+    ...(targetSide === "dst" ? destinationOutputs : [])])];
   const previousLabel = (await readRoleLabels())[targetSide] ?? null;
   const manifest = { token, targetSide, label, previousLabel, state:"preparing", createdAt:new Date().toISOString(), previous:[], installed:[], ...extra };
   const journal = path.join(directory,"manifest.json");
@@ -178,6 +186,7 @@ async function assignRoleUnlocked(sourceSide, { targetSide = sourceSide, names, 
     }
     return { ...result, targetSide, name:label.name };
   }
+  checkVideoDelivery(targetSide);
   const staging = path.join(root,`stage-${randomBytes(8).toString("hex")}`);
   const stagedData = path.join(staging,`data_${targetSide}`);
   let result;
@@ -252,7 +261,7 @@ async function restoreRoleAssignmentUnlocked(token) {
   if (manifest.state !== "complete") throw new AssetError("该分配尚未完成或恢复记录不完整", "ROLE_RESTORE_INVALID",409);
   if (!Array.isArray(manifest.previous) || new Set(manifest.previous).size !== manifest.previous.length) throw new AssetError("恢复记录无效", "ROLE_RESTORE_INVALID");
   const previous = path.join(directory,"previous"); await plain(previous,true);
-  const allowed = name => name === `data_${side}` || new RegExp(`^data_${side}\\.(mp4|webm|mov|avi|mkv|m4v)$`,"i").test(name) || (side === "dst" && /^result(?:_mask)?\.(mp4|avi|mov)$/.test(name));
+  const allowed = name => name === `data_${side}` || new RegExp(`^data_${side}\\.(mp4|webm|mov|avi|mkv|m4v)$`,"i").test(name) || (side === "dst" && destinationOutputs.has(name));
   const replacements = [];
   for (const name of manifest.previous) {
     if (!allowed(name)) throw new AssetError("恢复路径无效", "ROLE_PATH_UNSAFE");

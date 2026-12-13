@@ -23,6 +23,27 @@ def command(*arguments):
     assert result.returncode == 0, result.stderr.decode('utf-8', 'replace')
 
 
+@pytest.mark.parametrize('suffix,lossless,count', [('.mp4', False, 12), ('.mp4', True, 12), ('.mov', True, 1)])
+def test_playback_keeps_last_frame_interval(tmp_path, suffix, lossless, count):
+    # A correct frame count and even a two-second audio track can hide a
+    # one-microsecond final video packet. Inspect the video stream itself.
+    images = []
+    for number in range(count):
+        image = tmp_path / f'{number:05d}.png'
+        assert cv2.imwrite(str(image), np.full((32, 48, 3), number * 17, np.uint8))
+        images.append(image)
+    target = tmp_path / ('sample' + suffix)
+    report = encode_sequence(images, target, FFMPEG, FFPROBE, fps=6, lossless=lossless)
+    timeline = probe_timeline(target, FFPROBE)
+    video, last = timeline['video'], timeline['frames'][-1]
+    tick = Fraction(video['time_base'])
+    expected = Fraction(count, 6)
+    assert len(timeline['frames']) == count
+    assert abs(int(video['duration_ts']) * tick - expected) <= tick
+    assert abs((last['pts'] + last['durationPts']) * tick - expected) <= tick
+    assert report['verification']['terminalPtsErrorSeconds'] <= float(tick)
+
+
 @pytest.fixture()
 def vfr_source(tmp_path):
     inputs = tmp_path / 'inputs'
@@ -86,6 +107,41 @@ def test_standard_h264_does_not_claim_rgb_losslessness(vfr_source, tmp_path):
     assert report['verification']['rgbReadbackExact'] is False
     assert report['outputAudio'][0]['codec_name'] == 'aac'
     assert report['timingSource'] == 'frame-manifest'
+    assert report['verification']['terminalPtsErrorSeconds'] <= 1e-6
+
+
+@pytest.mark.parametrize('suffix,count', [('.mp4', 48), ('.mov', 4), ('.mp4', 1)])
+def test_h264_keeps_the_final_frame_duration_without_audio(tmp_path, suffix, count):
+    target = tmp_path / ('playback' + suffix)
+    images = []
+    for index in range(count):
+        images.append(tmp_path / f'{index:05d}.png')
+        assert cv2.imwrite(str(images[-1]), np.full((32, 64, 3), 4 * index, dtype=np.uint8))
+    report = encode_sequence(images, target, FFMPEG, FFPROBE, fps=24)
+    timeline = probe_timeline(target, FFPROBE)
+    assert len(timeline['frames']) == count
+    tick = Fraction(timeline['video']['time_base'])
+    assert abs(timeline['frames'][-1]['durationPts'] * tick - Fraction(1, 24)) <= tick
+    assert abs(timeline['video']['duration_ts'] * tick - Fraction(count, 24)) <= tick
+    assert report['verification']['terminalPtsErrorSeconds'] <= 1e-6
+
+
+def test_final_frame_truncation_rejected_before_publish(tmp_path, monkeypatch):
+    from core import media_timeline
+    image = tmp_path / 'single.png'
+    assert cv2.imwrite(str(image), np.full((32, 64, 3), 114, dtype=np.uint8))
+    old = tmp_path / 'existing.mp4'
+    old.write_bytes(b'previous')
+
+    def truncate_last_duration(path, ffprobe):
+        result = probe_timeline(path, ffprobe)
+        result['frames'][-1]['durationPts'] = 1
+        return result
+
+    monkeypatch.setattr(media_timeline, 'probe_timeline', truncate_last_duration)
+    with pytest.raises(RuntimeError, match='final frame duration'):
+        encode_sequence([image], old, FFMPEG, FFPROBE, fps=24)
+    assert old.read_bytes() == b'previous'
 
 
 def test_drop_only_sampling_and_segment_selection_preserve_source_indices(vfr_source, tmp_path):
@@ -94,6 +150,90 @@ def test_drop_only_sampling_and_segment_selection_preserve_source_indices(vfr_so
     assert [row['sourceFrameIndex'] for row in result['frames']] == [1, 2]
     assert [row['file'] for row in result['frames']] == ['s001_00001.png', 's001_00002.png']
     assert result['sampling']['policy'] == 'drop-only-source-pts'
+
+
+@pytest.mark.parametrize('extension,fps', [('png', 0), ('jpg', 1)])
+def test_batched_scene_cuts_restart_sampling_and_keep_exact_pixels(vfr_source, tmp_path, monkeypatch, extension, fps):
+    cuts = [{'start': 0, 'end': 0.16}, {'start': 0.16, 'end': 0.27}]
+    expected = []
+    for index, cut in enumerate(cuts):
+        single = extract_frames(vfr_source, tmp_path / str(index), FFMPEG, FFPROBE,
+                                extension=extension, fps=fps, segments=[cut])
+        for row in single['frames']:
+            expected.append({**row, 'file': row['file'].replace('s001_', f's{index+1:03d}_'), 'segmentIndex': index})
+    runs = []
+    run = subprocess.run
+
+    def observe(args, **kwargs):
+        if str(args[0]) == str(FFMPEG):
+            runs.append(args)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', observe)
+    out = tmp_path / 'batch'
+    result = extract_frames(vfr_source, out, FFMPEG, FFPROBE, extension=extension, fps=fps, segments=cuts)
+    assert result['frames'] == expected
+    assert len(runs) == 1
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    with pytest.raises(FileExistsError):
+        extract_frames(vfr_source, out, FFMPEG, FFPROBE, extension=extension, fps=fps, segments=cuts)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+
+def test_overlapping_cuts_preserve_requested_order_and_duplicate_frames(vfr_source, tmp_path):
+    cuts = [{'start': .04, 'end': .2}, {'start': 0, 'end': .17}]
+    result = extract_frames(vfr_source, tmp_path / 'overlap', FFMPEG, FFPROBE, segments=cuts)
+    assert [(r['segmentIndex'], r['sourceFrameIndex']) for r in result['frames']] == [
+        (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]
+
+
+def test_probe_preserves_delayed_audio_beyond_initial_packet_window(tmp_path):
+    source = tmp_path / 'delayed.nut'
+    command('-f', 'lavfi', '-i', 'color=size=16x16:rate=25:duration=6',
+            '-itsoffset', '5.5', '-f', 'lavfi', '-i', 'sine=sample_rate=48000:duration=0.3',
+            '-c:v', 'ffv1', '-c:a', 'pcm_s16le', source)
+    timeline = probe_timeline(source, FFPROBE)
+    assert len(timeline['frames']) == 150
+    track = timeline['audio'][0]
+    assert track['firstPacketPts'] * Fraction(track['time_base']) == Fraction(11, 2)
+
+
+def test_jpg_to_png_pair_keeps_vfr_segments_audio_and_shared_receipt(vfr_source, tmp_path):
+    from core.media_timeline import file_sha256
+    from core.merge_sequence import bind_timeline, frame_inventory, validate_merge_sequence
+    from mainscripts.VideoEd import video_from_sequence
+
+    folder = tmp_path / 'data_dst'
+    extract_frames(vfr_source, folder, FFMPEG, FFPROBE, extension='jpg',
+                   segments=[{'start': 0, 'end': 0.05}, {'start': 0.15, 'end': 0.26}])
+    for name in ('merged', 'merged_mask'):
+        (folder / name).mkdir()
+    paths = frame_inventory(folder)
+    timings, binding = bind_timeline(paths)
+    rows = []
+    for source, timing in zip(paths, timings):
+        merged = folder / 'merged' / (source.stem + '.png')
+        mask = folder / 'merged_mask' / merged.name
+        image = cv2.imread(str(source))
+        assert cv2.imwrite(str(merged), image) and cv2.imwrite(str(mask), image[:, :, 0])
+        rows.append({'file': source.name, 'timing': timing, 'sourceSha256': file_sha256(source),
+                     'outputSha256': file_sha256(merged), 'outputMaskSha256': file_sha256(mask)})
+    (folder / 'merged' / 'merge.audit.json').write_text(json.dumps({
+        'schemaVersion': 1, 'kind': 'merge-quality-audit', 'status': 'complete', 'timeline': binding, 'frames': rows}))
+    pair = validate_merge_sequence(folder, reference=vfr_source)
+    report = video_from_sequence(folder / 'merged', tmp_path / 'result.nut', reference_file=vfr_source,
+                                 ext='png', lossless=True, include_audio=True)
+    mask = encode_sequence(pair.masks, tmp_path / 'result_mask.nut', FFMPEG, FFPROBE,
+                           reference=vfr_source, lossless=True, merge_sequence=pair)
+    assert report['sequenceVerification'] == mask['sequenceVerification'] == pair.verification
+    assert report['sequenceVerification']['provenance'] == 'verified'
+    assert report['audioPolicy'] == 'original-stream-copy' and report['verification']['audioPacketReadbackExact']
+    assert mask['audioPolicy'] == 'none'
+    for result in (report, mask):
+        assert result['verification']['rgbReadbackExact']
+        assert result['verification']['maxPtsErrorSeconds'] <= 0.000001
+        assert [frame['segmentIndex'] for frame in result['frames']] == [0, 0, 1, 1]
+        assert [frame['sourceFrameIndex'] for frame in result['frames']] == [0, 1, 2, 3]
 
 
 def test_missing_frame_mapping_refuses_guessed_reference_fps(vfr_source, tmp_path):
@@ -275,6 +415,26 @@ def test_single_frame_constant_fps_declares_correct_tail(tmp_path):
     report = encode_sequence([image], tmp_path / 'single.nut', FFMPEG, FFPROBE, fps=30, lossless=True)
     assert Fraction(*report['declaredLastFrameDuration']) == Fraction(1, 30)
     assert report['finalDurationPolicy'] == 'explicit-constant-fps'
+
+
+def test_retargeted_input_cannot_label_an_export_with_another_hash(tmp_path, monkeypatch):
+    # Simulate link retargeting even on Windows hosts without symlink privileges.
+    initial = tmp_path / 'original.png'
+    image = tmp_path / 'input.png'
+    assert cv2.imwrite(str(initial), np.zeros((16, 16, 3), dtype=np.uint8))
+    assert cv2.imwrite(str(image), np.full((16, 16, 3), 128, dtype=np.uint8))
+    target = tmp_path / 'stable.mp4'
+    target.write_bytes(b'previous-result')
+    resolve = Path.resolve
+    def resolve_at_start(path, *args, **kwargs):
+        if path == image:
+            monkeypatch.setattr(Path, 'resolve', resolve)
+            return initial
+        return resolve(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'resolve', resolve_at_start)
+    with pytest.raises(RuntimeError, match='Input images changed'):
+        encode_sequence([image], target, FFMPEG, FFPROBE, fps=30)
+    assert target.read_bytes() == b'previous-result'
 
 
 def test_source_changed_during_export_is_not_published(vfr_source, tmp_path, monkeypatch):

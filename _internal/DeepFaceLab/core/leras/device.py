@@ -154,7 +154,14 @@ class Devices(object):
 
 
     @staticmethod
-    def initialize_main_env():
+    def initialize_main_env(*, cpu_only=False, in_process=False):
+        # Dedicated --cpu-only CLI processes and their spawned workers never
+        # need a CUDA discovery process. Keep the caller's visibility policy.
+        if cpu_only:
+            os.environ['NN_DEVICES_COUNT'] = '0'
+            os.environ['NN_DEVICES_INITIALIZED'] = '1'
+            Devices.all_devices = None
+            return
         if int(os.environ.get("NN_DEVICES_INITIALIZED", 0)) != 0:
             return
 
@@ -173,7 +180,7 @@ class Devices(object):
         except Exception:
             use_subprocess = False
 
-        if use_subprocess:
+        if use_subprocess and not in_process:
             q = multiprocessing.Queue()
             p = multiprocessing.Process(target=Devices._get_torch_devices_proc, args=(q,), daemon=True)
             p.start()

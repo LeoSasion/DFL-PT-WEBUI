@@ -1,0 +1,36 @@
+.diagnostics-evidence .diagnostics-evidence-grid:has(canvas),
+.diagnostics-evidence .diagnostics-evidence-grid:has(figure:nth-child(4)) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.diagnostics-evidence canvas { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.tae-evaluation-summary {
+  min-width: 0; grid-column: 1 / -1; overflow-wrap: anywhere;
+  color: var(--text-soft); font-size: 12px; line-height: 1.55;
+}
+.tae-evaluation-summary summary { cursor: pointer; color: var(--green); }
+.tae-evaluation-summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.tae-evaluation-summary dt { color: var(--text); font-weight: 600; }
+.tae-evaluation-summary dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.tae-evaluation-summary p { margin: 4px 0; }
+.diagnostics-toolbar:has(> .tae-evaluation-summary) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.diagnostics-toolbar .diagnostics-title { flex: 1 1 270px; }
+.diagnostics-toolbar .diagnostics-selectors { max-width: 100%; overflow-x: auto; }
+.diagnostics-toolbar .tae-evaluation-summary { flex: 1 0 100%; }
+.quality-diagnostics-view:has(.diagnostics-toolbar > .tae-evaluation-summary) {
+  grid-template-rows: max-content 56px minmax(360px, 1fr) 180px;
+}
+.quality-diagnostics-view:has(.diagnostics-toolbar > .tae-evaluation-summary):has(> .diagnostics-invalid-warning) {
+  grid-template-rows: max-content max-content 56px minmax(360px, 1fr) 180px;
+}
+.quality-diagnostics-empty-shell .tae-evaluation-intro { padding: 16px; color: var(--text-soft); overflow: auto; }
+.tae-evaluation-intro > p { font-size: 13px; line-height: 1.65; }
+@media (max-width: 780px) {
+  .quality-diagnostics-view:has(.diagnostics-toolbar > .tae-evaluation-summary),
+  .quality-diagnostics-view:has(.diagnostics-toolbar > .tae-evaluation-summary):has(> .diagnostics-invalid-warning) {
+    grid-template-rows: auto;
+  }
+}

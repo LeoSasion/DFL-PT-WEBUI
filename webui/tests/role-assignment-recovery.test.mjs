@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import fs from "node:fs";
 import * as promises from "node:fs/promises";
@@ -22,7 +23,7 @@ async function fixture(run) {
   try {
     await originalFs.mkdir(server, { recursive:true });
     await originalFs.cp(path.resolve(serverRoot, "../shared"), path.resolve(server, "../shared"), { recursive: true });
-    for (const name of ["paths.mjs", "atomic-json.mjs", "progress-reader.mjs", "environment.mjs", "helper-process.mjs", "process-tree.mjs", "directory-files.mjs", "asset-manager.mjs", "role-assignment-manager.mjs"]) {
+    for (const name of ["paths.mjs", "atomic-json.mjs", "progress-reader.mjs", "environment.mjs", "helper-process.mjs", "process-tree.mjs", "directory-files.mjs", "hash-file.mjs", "asset-manager.mjs", "role-assignment-manager.mjs", "merge-sequence.mjs"]) {
       await originalFs.copyFile(path.join(serverRoot, name), path.join(server, name));
     }
     await originalFs.mkdir(runtime, { recursive:true });
@@ -65,6 +66,69 @@ async function tree(directory) {
   }
   return result;
 }
+
+test("role inventory batches preserve the exact legacy fingerprint and reviewed identities", () =>
+  fixture(async ({ workspace, assets, fault }) => {
+    const directory = path.join(workspace, "data_src", "aligned");
+    for (let index = 0; index < 32; index++) {
+      await originalFs.writeFile(path.join(directory, `访谈-${index}.JPG`), String(index));
+    }
+    const names = (await originalFs.readdir(directory)).sort((a, b) => a.localeCompare(b, "en"));
+    const rows = await Promise.all(names.map(async name => {
+      const info = await originalFs.lstat(path.join(directory, name), { bigint:true });
+      return [name, String(info.size), String(info.mtimeNs), String(info.ctimeNs)];
+    }));
+    let active = 0, maximum = 0, directoryChecks = 0;
+    fault("lstat", async (read, target, ...args) => {
+      if (target === directory) directoryChecks++;
+      if (path.dirname(target) !== directory) return read(target, ...args);
+      maximum = Math.max(maximum, ++active);
+      try { return await read(target, ...args); } finally { active--; }
+    });
+    const snapshot = await assets.roleDatasetSnapshot("src", { includeIdentities:true });
+    assert.deepEqual(snapshot.names, names);
+    assert.deepEqual([...snapshot.identities.keys()], names);
+    assert.equal(snapshot.fingerprint, createHash("sha256").update(JSON.stringify(rows)).digest("hex"));
+    assert.ok(maximum > 1 && maximum <= 16);
+    assert.equal(directoryChecks, 2, "check the parent before and after the scan");
+    await originalFs.writeFile(path.join(directory, "one.jpg"), "changed");
+    assert.notEqual((await assets.roleDatasetSnapshot("src")).fingerprint, snapshot.fingerprint);
+  }));
+
+test("role inventory rejects an image added after enumeration and includes it on retry", () =>
+  fixture(async ({ workspace, assets, source, fault }) => {
+    const directory = path.join(workspace, "data_src", "aligned");
+    // Keep the initial timestamp distinct even on filesystems with coarse clocks.
+    await originalFs.utimes(directory, 1600000000, 1600000000);
+    const restore = fault("readdir", async (read, target, ...args) => {
+      const names = await read(target, ...args);
+      if (target === directory) {
+        await originalFs.writeFile(path.join(directory, "late.jpg"), "new-face", { flag:"wx" });
+      }
+      return names;
+    });
+    await assert.rejects(assets.roleDatasetSnapshot("src"), { code:"ROLE_DATASET_CHANGED" });
+    restore();
+    const refreshed = await assets.roleDatasetSnapshot("src");
+    assert.deepEqual(refreshed.names, ["late.jpg", "one.jpg", "two.jpg"]);
+    assert.notEqual(refreshed.fingerprint, source.fingerprint);
+  }));
+
+test("role inventory rejects a redirected file or a replaced aligned directory", () =>
+  fixture(async ({ workspace, assets, fault }) => {
+    const directory = path.join(workspace, "data_src", "aligned");
+    const restore = fault("realpath", (read, target) =>
+      target === path.join(directory, "one.jpg") ? path.join(workspace, "outside.jpg") : read(target));
+    await assert.rejects(assets.roleDatasetSnapshot("src"), { code:"ALIGNED_PATH_UNSAFE" });
+    restore();
+    let checks = 0;
+    fault("lstat", async (read, target, ...args) => {
+      const info = await read(target, ...args);
+      if (target === directory && ++checks === 2) info.ino += 1n;
+      return info;
+    });
+    await assert.rejects(assets.roleDatasetSnapshot("src"), { code:"ROLE_DATASET_CHANGED" });
+  }));
 async function stages(runtime) {
   return (await originalFs.readdir(path.join(runtime, "role-assignments"))).filter(name => name.startsWith("stage-"));
 }
@@ -176,6 +240,32 @@ test("cleanup failure does not misreport a committed assignment as failed", asyn
   assert.equal(assigned.cleanupPending, true);
   assert.equal(assigned.keptCount, 1);
   reset();
+  assert.ok((await manager.restoreRoleAssignment(assigned.assignmentToken)).undoToken);
+}));
+
+test("destination role restore returns every video and matching media receipt", async () => fixture(async ({ workspace, manager, options }) => {
+  const outputs = ["mp4", "avi", "mov", "nut"].flatMap(ext => ["result", "result_mask"]
+    .flatMap(stem => [`${stem}.${ext}`, `${stem}.${ext}.media.json`]));
+  for (const name of outputs) await originalFs.writeFile(path.join(workspace, name), "original-" + name);
+  const assigned = await manager.assignRole("src", options);
+  for (const name of outputs) await assert.rejects(originalFs.stat(path.join(workspace, name)), { code: "ENOENT" });
+  await manager.restoreRoleAssignment(assigned.assignmentToken);
+  for (const name of outputs) assert.equal(await originalFs.readFile(path.join(workspace, name), "utf8"), "original-" + name);
+}));
+
+test("an interrupted export blocks both replacement and restore of the destination", async () => fixture(async ({ workspace, manager, options }) => {
+  const marker = path.join(workspace, ".video-delivery-pending.json");
+  await originalFs.writeFile(marker, JSON.stringify({mode: "quality"}));
+  await assert.rejects(manager.assignRole("src", options), {code: "VIDEO_DELIVERY_PENDING"});
+  assert.equal(await originalFs.readFile(path.join(workspace, "result.mp4"), "utf8"), "original-result");
+  await originalFs.unlink(marker);
+  const assigned = await manager.assignRole("src", options);
+  await originalFs.writeFile(marker, "{incomplete");
+  await originalFs.writeFile(path.join(workspace, "result.nut"), "partial");
+  const before = await tree(workspace);
+  await assert.rejects(manager.restoreRoleAssignment(assigned.assignmentToken), {code: "VIDEO_DELIVERY_PENDING"});
+  assert.deepEqual(await tree(workspace), before);
+  await originalFs.unlink(marker);
   assert.ok((await manager.restoreRoleAssignment(assigned.assignmentToken)).undoToken);
 }));
 

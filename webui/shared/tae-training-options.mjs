@@ -22,7 +22,7 @@ export const TAE_CONFIG_PARAMETERS = [
     options: TAE_RESOLUTIONS.map(value => ({ value, label: `${value} × ${value}` })),
     help: "目标人脸须有足够的原生像素。分辨率决定 Inter 空间网格，创建后不可更改。" },
   { id: "face_type", configKey: "face_type", label: "人脸类型", group: "architecture", structural: true,
-    type: "select", default: "wf", options: [
+    type: "select", default: TAE_DEFAULT_CONFIG.face_type, options: [
       { value: "h", label: "半脸" }, { value: "mf", label: "中全脸" }, { value: "f", label: "全脸" },
       { value: "wf", label: "whole face" }, { value: "head", label: "头部" }] },
   number("inter_dims", "Inter 瓶颈维度", "architecture", 4, 1024, true),
@@ -30,11 +30,11 @@ export const TAE_CONFIG_PARAMETERS = [
   { ...number("batch_size", "Batch size", "optimization", 1, 64, true, "batchSize"), resumeMutable: true,
     help: "续训改变 Batch size 会保留权重、总迭代和采样状态，重置 Adam 与预热并记录新阶段。" },
   { id: "precision", configKey: "precision", label: "训练精度", group: "optimization",
-    type: "select", default: "bf16", resumeMutable: true, options: [
+    type: "select", default: TAE_DEFAULT_CONFIG.precision, resumeMutable: true, options: [
       { value: "fp32", label: "全精度 FP32" }, { value: "bf16", label: "BF16 混合精度" }],
     help: "主权重与 Adam 保持 FP32；CPU 使用 FP32。续训切换精度会重置 Adam 与预热，记录新阶段。导出精度单独选择。" },
   { id: "decoder_mode", configKey: "decoder_mode", label: "Decoder 训练范围", group: "optimization",
-    type: "select", default: "frozen", resumeMutable: true, options: [
+    type: "select", default: TAE_DEFAULT_CONFIG.decoder_mode, resumeMutable: true, options: [
       { value: "frozen", label: "冻结（默认）" }, { value: "tail", label: "仅训练末段" }, { value: "full", label: "训练全部" }],
     help: "Encoder 始终冻结。改变训练范围会保留权重与总迭代，重置 Adam 和预热，开始新阶段。" },
   { ...number("decoder_lr_multiplier", "Decoder 学习率倍率", "optimization", 1e-12, 1), resumeMutable: true,
@@ -48,12 +48,12 @@ export const TAE_CONFIG_PARAMETERS = [
     help: "续训可切换；保留权重、总迭代和采样进度，重置优化器与预热并记录新阶段。" },
   boolean("random_flip", "随机翻转"),
   { id: "ct_mode", configKey: "ct_mode", label: "色彩迁移", group: "augmentation", type: "select",
-    default: "none", resumeMutable: true, options: [{ value: "none", label: "关闭" }, { value: "rct", label: "RCT" }, { value: "lct", label: "LCT" }],
+    default: TAE_DEFAULT_CONFIG.ct_mode, resumeMutable: true, options: [{ value: "none", label: "关闭" }, { value: "rct", label: "RCT" }, { value: "lct", label: "LCT" }],
     help: "RCT 或 LCT 将 SRC 输入和重建目标的颜色匹配至随机 DST 样本；通用预训练的两路使用同一素材池。续训切换会记录新阶段。" },
   number("half_resolution_probability", "半尺寸输入概率", "augmentation", 0, 1),
   boolean("source_balanced", "按来源均衡采样"),
   { id: "training_mask_mode", configKey: "training_mask_mode", label: "遮罩训练范围", group: "loss", type: "select",
-    default: "face", resumeMutable: true, options: [
+    default: TAE_DEFAULT_CONFIG.training_mask_mode, resumeMutable: true, options: [
       { value: "face", label: "开启：原始人脸遮罩" },
       { value: "expanded_feather", label: "外扩羽化：增加脸周区域" },
       { value: "full", label: "关闭：全图重建" },
@@ -64,6 +64,10 @@ export const TAE_CONFIG_PARAMETERS = [
   { ...number("eyes_mouth_weight", "眼嘴区域权重", "loss", 0, null), resumeMutable: true },
   number("mask_weight", "遮罩头监督权重", "loss", 1e-12, null),
 ];
+
+export const TAE_STRUCTURAL_PARAMETERS = Object.freeze(TAE_CONFIG_PARAMETERS.filter(item => item.structural));
+export const TAE_RESUME_MUTABLE_KEYS = Object.freeze(TAE_CONFIG_PARAMETERS
+  .filter(item => item.resumeMutable).map(item => item.configKey));
 
 export function configFromTaeParameters(parameters = {}, base = TAE_DEFAULT_CONFIG) {
   const config = { ...TAE_DEFAULT_CONFIG, ...base };

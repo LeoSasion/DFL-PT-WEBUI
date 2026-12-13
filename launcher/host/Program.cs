@@ -42,6 +42,8 @@ namespace DflPtWebUi.Launcher
                 {
                     application.Shutdown();
                 }
+                // Let the waiting helper restore the previous executable before displaying errors.
+                if (LauncherSelfUpdater.IsReplacementStartup(args)) return 1;
                 MessageBox.Show(
                     detail.Message,
                     LauncherConstants.ProductName,

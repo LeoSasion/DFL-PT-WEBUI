@@ -10,7 +10,15 @@ Describe "launcher self-update metadata" {
         $source = $source.Replace("internal sealed class LauncherUpdateSource", "public sealed class LauncherUpdateSource")
         $source = $source.Replace("internal sealed class LauncherUpdateManifest", "public sealed class LauncherUpdateManifest")
         $source = $source.Replace("internal static class LauncherUpdatePolicy", "public static class LauncherUpdatePolicy")
-        Add-Type -TypeDefinition $source -ReferencedAssemblies @("System.Web.Extensions.dll")
+        $source += [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\host\LauncherUpdateSignature.cs') -Raw -Encoding UTF8)
+        $compiler = New-Object System.CodeDom.Compiler.CompilerParameters
+        $compiler.GenerateInMemory = $true
+        $compiler.ReferencedAssemblies.Add("System.Web.Extensions.dll") | Out-Null
+        $compiler.ReferencedAssemblies.Add("System.dll") | Out-Null
+        $compiler.ReferencedAssemblies.Add("System.Core.dll") | Out-Null
+        $policy = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\update-signing-policy.json'))
+        $compiler.CompilerOptions = '/resource:"' + $policy + '",DflPtWebUi.Launcher.UpdatePolicy'
+        Add-Type -TypeDefinition $source -CompilerParameters $compiler
     }
 
     It "accepts a pinned dual-source HTTPS manifest" {

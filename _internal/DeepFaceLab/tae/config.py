@@ -4,6 +4,7 @@ import math
 
 TAE_RESOLUTIONS = (256, 448, 512, 640, 832)
 TRAINING_MASK_MODES = ("face", "expanded_feather", "full")
+IDENTITY_FIELDS = ("resolution", "inter_dims", "hidden_dims", "face_type")
 
 
 @dataclass
@@ -92,4 +93,3 @@ class TrainConfig:
     @property
     def archi(self):
         return "tae-liae"
-

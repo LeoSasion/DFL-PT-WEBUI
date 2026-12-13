@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$Offline)
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
@@ -15,7 +15,30 @@ if ($pesterCommand.Module.Version -ne [Version]"4.10.1") {
     throw "Launcher tests require Pester 4.10.1."
 }
 $testsRoot = Join-Path $repositoryRoot "launcher\tests"
-$result = Invoke-Pester -Script $testsRoot -PassThru -Show Failed,Summary
+$scripts = $testsRoot
+if ($Offline) {
+    # Leave SDK extraction, the real venv probe and the persistent .runtime
+    # preparation audit to the full verification run in a candidate checkout.
+    $fullOnly = @('build-host.Tests.ps1', 'pt-runtime.Tests.ps1', 'webui-preparation.Tests.ps1')
+    $scripts = @(Get-ChildItem -LiteralPath $testsRoot -Filter '*.Tests.ps1' -File |
+        Where-Object { $_.Name -notin $fullOnly } | Sort-Object Name | ForEach-Object FullName)
+    if (-not $scripts.Count) { throw 'No isolated launcher tests found.' }
+}
+$oldProfile = $env:DFL_PT_LAUNCHER_DATA_DIR
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$profilePath = Join-Path $tempRoot ('pt-launcher-tests-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $profilePath | Out-Null
+try {
+    $env:DFL_PT_LAUNCHER_DATA_DIR = $profilePath
+    $result = Invoke-Pester -Script $scripts -PassThru -Show Failed,Summary
+} finally {
+    $env:DFL_PT_LAUNCHER_DATA_DIR = $oldProfile
+    $directory = Get-Item -LiteralPath $profilePath -Force
+    if ($directory.FullName -eq $profilePath -and $directory.Parent.FullName -eq $tempRoot.TrimEnd('\') -and
+        -not ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $directory.FullName -Recurse -Force
+    }
+}
 if ($null -eq $result -or $result.TotalCount -eq 0 -or $result.FailedCount -ne 0) {
     throw "Launcher Pester tests failed."
 }

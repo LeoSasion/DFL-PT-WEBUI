@@ -68,7 +68,11 @@ def apply_xseg(input_path, model_path):
             io.log_info(f'{filepath} 不是 DFLIMG')
             continue
 
-        img = cv2_imread(filepath).astype(np.float32) / 255.0
+        # DFLJPG already read these bytes for the aligned metadata.
+        img = cv2.imdecode(np.frombuffer(dflimg.data, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        if img is None:
+            raise ValueError(f'无法解码 XSeg 输入图片：{filepath.name}')
+        img = img.astype(np.float32) / 255.0
         h,w,c = img.shape
 
         img_face_type = FaceType.fromString( dflimg.get_face_type() )

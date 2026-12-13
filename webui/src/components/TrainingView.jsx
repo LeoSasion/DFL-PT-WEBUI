@@ -24,7 +24,7 @@ import { DeferredContent } from "./Overlays.jsx";
 import { pipelineTasks as defaultPipelineTasks } from "../data/dashboard.js";
 import { useI18n } from "../i18n.jsx";
 import { jobPresentation } from "../domain/job-presentation.js";
-import { getTrainingSaveStatus } from "../domain/workflow-readiness.js";
+import { currentTrainingIteration, getTrainingSaveStatus } from "../domain/workflow-readiness.js";
 import "./WorkflowGuidance.css";
 import {
   MAX_PREVIEW_REFRESH_SECONDS,
@@ -287,12 +287,14 @@ export function TrainingWorkspace({
   trainingJob,
   savedModel,
   savedModelState,
+  selectedFamily,
   onResume,
   onMerge,
 }) {
   const { language, t } = useI18n();
   const isRunning = activeTrainingStates.has(trainingState);
-  const modelFamily = trainingJob?.commandId === "train.tae" || (!trainingJob && ["TAE"].includes(savedModel?.type)) ? "TAEQI2.1" : "ME";
+  const modelFamily = selectedFamily === "TAE" || trainingJob?.commandId === "train.tae" || (!trainingJob && savedModel?.type === "TAE")
+    ? "TAEQI2.1" : !selectedFamily && !trainingJob && !savedModel ? "ME / TAEQI2.1" : "ME";
   const isTAE = modelFamily === "TAEQI2.1";
   const canControl = ["starting", "running", "waiting_input"].includes(trainingState);
   const presentation = jobPresentation(trainingJob ?? { state: trainingState });
@@ -336,6 +338,7 @@ export function TrainingWorkspace({
   const savedModelLabel = savedModel ? t("已保存模型：{name}", { name: savedModel.name })
     : savedModelState === "loading" ? t("正在读取模型…")
     : savedModelState === "missing" ? t("原模型未找到，请重新选择模型")
+    : savedModelState === "recovery" ? t("上次恢复未完成，请先在工作区重试恢复。")
     : savedModelState === "ambiguous" ? t("有多个已保存模型，请选择要继续的模型")
     : t("尚未检测到已保存模型");
   return (
@@ -402,13 +405,13 @@ export function TrainingWorkspace({
       {!isRunning && trainingState !== "stopping" ? <div className="training-resume-bar">
         <span>{savedModelLabel}
           {savedModel?.modifiedAt ? <small>{t("保存时间")} · {new Date(savedModel.modifiedAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")}</small> : null}</span>
-        <button className="button primary" type="button" disabled={savedModelState === "loading"} onClick={onResume}>{savedModel ? t("继续训练") : ["missing", "ambiguous"].includes(savedModelState) ? t("选择训练模型") : t("新建训练")}</button>
+        <button className="button primary" type="button" disabled={savedModelState === "loading" || trainingJob?.exitUnconfirmed} onClick={onResume}>{savedModel ? t("继续训练") : ["missing", "ambiguous", "recovery"].includes(savedModelState) ? t("选择训练模型") : t("新建训练")}</button>
         {savedModel ? <button className="button secondary" type="button" onClick={onMerge}>{t("进入合成")}</button> : null}
       </div> : <div className="training-actions">
         <button className="button primary" type="button" onClick={onSave} disabled={!canControl || Boolean(pendingAction)}>
           <IconDeviceFloppy size={17} stroke={1.9} />{t("保存")}
         </button>
-        {!isTAE ? <button className="button secondary" type="button" onClick={onBackup} disabled={!canControl || Boolean(pendingAction)}>
+        {trainingJob?.controls?.includes("backup") ? <button className="button secondary" type="button" onClick={onBackup} disabled={!canControl || Boolean(pendingAction)}>
           <IconArchive size={17} stroke={1.9} />{t("备份")}
         </button> : null}
         <button className="button secondary" type="button" onClick={onRefresh} disabled={!canControl || Boolean(pendingAction)}>
@@ -456,6 +459,21 @@ export function StatusPanel({
     : null;
   const trainingState = trainingJob?.state ?? "idle";
   const trainerHealth = trainingJob?.health;
+  const saved = trainerHealth?.savedIteration;
+  const current = currentTrainingIteration(trainingJob);
+  const unsaved = Number.isSafeInteger(saved) && Number.isSafeInteger(current) && current >= saved ? current - saved : null;
+  const locale = language === "zh" ? "zh-CN" : "en-US";
+  const savedTime = trainerHealth?.savedAt ? new Date(trainerHealth.savedAt) : null;
+  const timings = [
+    [t("加载批次"), trainerHealth?.lastLoadSeconds],
+    [t("其中读图与解码"), trainerHealth?.lastReadSeconds],
+    [t("其中预处理"), trainerHealth?.lastPreprocessSeconds],
+    [t("计算"), trainerHealth?.lastStepSeconds],
+    [t("保存"), trainerHealth?.lastSaveSeconds], [t("预览"), trainerHealth?.lastPreviewSeconds],
+    [t("备份"), trainerHealth?.lastBackupSeconds],
+  ].filter(([, seconds]) => Number.isFinite(seconds));
+  const peaks = [[t("已分配峰值"), trainerHealth?.cudaPeakAllocatedMiB],
+    [t("预留峰值"), trainerHealth?.cudaPeakReservedMiB]].filter(([, value]) => Number.isFinite(value));
   const trainerHealthLabel = trainerHealth?.state === "healthy" ? t("正常")
     : trainerHealth?.state === "busy" ? t("正在处理长步骤")
       : trainerHealth?.state === "hung" ? t("疑似停滞") : t("检测中");
@@ -487,14 +505,35 @@ export function StatusPanel({
           {previewEligibleStates.has(trainingState) && ["train.me", "train.tae"].includes(trainingJob?.commandId) ?
             <MetricRow label={t("训练心跳")} value={trainerHealthLabel} suffix=""
               valueTone={trainerHealth?.state === "hung" ? "amber" : trainerHealth?.state === "healthy" ? "green" : null} /> : null}
-          <MetricRow label={t("当前迭代")} value={metric?.iteration?.toLocaleString(language === "zh" ? "zh-CN" : "en-US") ?? "—"} suffix="" />
+          <MetricRow label={t("当前迭代")} value={current?.toLocaleString(locale) ?? "—"} suffix="" />
+          {Number.isSafeInteger(saved) ? <>
+            <MetricRow label={t("已保存步数")} value={saved.toLocaleString(locale)} suffix="" />
+            <MetricRow label={t("待保存步数")} value={unsaved?.toLocaleString(locale) ?? "—"} suffix="" />
+          </> : null}
           <MetricRow label={t("单次迭代")} value={metric?.iterationTime ?? "—"} suffix="" />
-          <MetricRow label={t("训练速度")} value={formatRate(metric?.iterationsPerHour)} suffix="" />
+          <MetricRow label={t("计算速度")} value={formatRate(metric?.iterationsPerHour)} suffix="" />
+          {Number.isFinite(trainerHealth?.wallIterationsPerHour) ?
+            <MetricRow label={t("实际速度")} value={formatRate(trainerHealth.wallIterationsPerHour)} suffix="" /> : null}
+          {Number.isFinite(trainerHealth?.pairedSamplesPerSecond) ?
+            <MetricRow label={t("双侧吞吐")} value={trainerHealth.pairedSamplesPerSecond.toFixed(1)} suffix={t("张/秒")} /> : null}
           <MetricRow label={t("进度估算")} value={formatEta(metric?.etaSeconds, t)} suffix="" />
           <MetricRow label={t("SRC 损失")} value={typeof metric?.srcLoss === "number" ? metric.srcLoss.toFixed(4) : "—"} suffix="" />
           <MetricRow label={t("DST 损失")} value={typeof metric?.dstLoss === "number" ? metric.dstLoss.toFixed(4) : "—"} suffix="" />
         </div>
-        {["train.me", "train.tae"].includes(trainingJob?.commandId) ? <p className="training-timing-note">{t("单步、速度和进度估算仅统计训练计算，不含读图、保存和预览。")}</p> : null}
+        {savedTime && Number.isFinite(savedTime.getTime()) ? <p className="training-timing-note">
+          {t("保存时间")} · <time dateTime={trainerHealth.savedAt}>{savedTime.toLocaleString(locale)}</time>
+          {Number.isSafeInteger(trainerHealth.backupIteration) ? <> · {t("恢复点 {count} 步", { count: trainerHealth.backupIteration.toLocaleString(locale) })}</> : null}
+        </p> : null}
+        {trainerHealth?.backupError ? <p className="training-history-recovery" role="alert">
+          <IconAlertTriangle size={15} />{t("备份失败，请检查磁盘和训练日志。")}
+        </p> : null}
+        {timings.length ? <details className="training-timing-note">
+          <summary>{t("最近耗时与统计口径")}</summary>
+          <p>{timings.map(([label, seconds]) => label + " " + Math.round(seconds * 1000) + " ms").join(" · ")}</p>
+          {peaks.length ? <p>PyTorch CUDA · {peaks.map(([label, value]) =>
+            label + " " + Math.round(value).toLocaleString(locale) + " MiB").join(" · ")}</p> : null}
+          <p>{t("实际速度计入批次加载、周期保存和预览。进度估算按纯计算速度计算。")}</p>
+        </details> : ["train.me", "train.tae"].includes(trainingJob?.commandId) ? <p className="training-timing-note">{t("单步、速度和进度估算仅统计训练计算，不含读图、保存和预览。")}</p> : null}
         {previewEligibleStates.has(trainingState) && trainerHealth?.state === "hung" ? <p className="training-history-recovery" role="status">
           <IconAlertTriangle size={15}/>{t(trainerHealth.reason || "Trainer 迭代长时间没有进展；请检查日志与显存。")}
         </p> : null}

@@ -63,18 +63,40 @@ class FaceDetector:
 
     def predict(self, image_rgb):
         image = np.asarray(image_rgb)
+        self._validate_image(image)
+        return self._predict_bgr([np.ascontiguousarray(image[:, :, ::-1])])[0]
+
+    @staticmethod
+    def _validate_image(image):
         if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3 or min(image.shape[:2]) < 1:
             raise ValueError("Face detection requires a nonempty RGB uint8 HWC image")
+
+    def extract_batch(self, images_bgr):
+        """Only equal canvases preserve the single-image rectangular letterbox."""
+        if not images_bgr:
+            return []
+        for image in images_bgr:
+            self._validate_image(image)
+            if image.shape != images_bgr[0].shape:
+                raise ValueError("Detector batch requires matching image shapes")
+        records = self._predict_bgr([np.ascontiguousarray(image) for image in images_bgr])
+        return [[tuple(item["box_xyxy"]) for item in record["detections"]] for record in records]
+
+    def _predict_bgr(self, images):
         import torch
-        height, width = image.shape[:2]
         with torch.inference_mode():
-            results = self.model.predict(source=np.ascontiguousarray(image[:, :, ::-1]),
+            results = self.model.predict(source=images[0] if len(images) == 1 else images,
                 imgsz=self.settings["imageSize"], conf=self.settings["confidence"],
                 iou=self.settings["nmsIou"], device=self.device, quantize=None, augment=False,
                 classes=[0], verbose=False, save=False, stream=False)
-        if len(results) != 1 or tuple(results[0].orig_shape) != (height, width):
+        if len(results) != len(images):
             raise ValueError("Detector changed source geometry or result count")
-        rows = results[0].boxes.data.detach().cpu().numpy()
+        return [self._record(result, *image.shape[:2]) for result, image in zip(results, images)]
+
+    def _record(self, result, height, width):
+        if tuple(result.orig_shape) != (height, width):
+            raise ValueError("Detector changed source geometry or result count")
+        rows = result.boxes.data.detach().cpu().numpy()
         if (rows.ndim != 2 or rows.shape[1] != 6 or not np.isfinite(rows).all()
                 or np.any(rows[:, 5] != 0) or np.any((rows[:, 4] < 0) | (rows[:, 4] > 1))):
             raise ValueError("Invalid face detector output")

@@ -426,11 +426,15 @@ def bounded_image_metrics(image, xseg_mask=None):
 
 
 def audit_sample(image_path):
-    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    # Bind the review to the bytes we actually decode, without a second file scan.
+    encoded = np.fromfile(image_path, dtype=np.uint8)
+    digest = hashlib.sha256(encoded).hexdigest()
+    image = cv2.imdecode(encoded, cv2.IMREAD_COLOR) if encoded.size else None
     if image is None:
         return {
             "name": image_path.name,
-            "bytes": image_path.stat().st_size,
+            "bytes": encoded.size,
+            "reviewSha256": digest,
             "hasDflMetadata": False,
             "sourceFilename": None,
             "issues": ["unreadable_image"],
@@ -439,7 +443,8 @@ def audit_sample(image_path):
     metrics = bounded_image_metrics(image)
     item = {
         "name": image_path.name,
-        "bytes": image_path.stat().st_size,
+        "bytes": encoded.size,
+        "reviewSha256": digest,
         "width": int(image.shape[1]),
         "height": int(image.shape[0]),
         "hasDflMetadata": False,
@@ -829,8 +834,12 @@ def build_pose_atlas(directory):
 def build_pose_probe_manifest(directory, side):
     if side not in ("src", "dst"):
         raise ValueError("probe side must be src or dst")
+    return pose_probe_from_inventory(probe_dataset_inventory(directory), side)
 
-    dataset_kind, dataset_fingerprint, files = probe_dataset_inventory(directory)
+
+def pose_probe_from_inventory(inventory, side):
+    """Rank the supplied faces only, including validation-only inventories."""
+    dataset_kind, dataset_fingerprint, files = inventory
     records = []
     invalid_count = 0
 
@@ -1116,6 +1125,8 @@ def group_similar_images(directory, threshold=0.86, limit=MAX_SIMILARITY_ITEMS,
     total_work = len(files) + pair_total
     completed = 0
     emit_progress("similarity-features", completed, total_work, "正在提取相似度特征")
+    # Bounded by the selected windows. Metadata and quality remain file-specific.
+    feature_cache = {}
     for image_path, batch in zip(files, batches):
         try:
             image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -1130,10 +1141,14 @@ def group_similar_images(directory, threshold=0.86, limit=MAX_SIMILARITY_ITEMS,
             quality = quality_review(image, bounded_image_metrics(
                 cv2.resize(image, (256, 256), interpolation=cv2.INTER_AREA)), dfl_image,
                 LandmarksProcessor.estimate_pitch_yaw_roll)
+            key = (image.shape, hashlib.sha256(np.ascontiguousarray(image)).digest())
+            if key not in feature_cache:
+                feature_cache[key] = similarity_descriptor(image), ssim_features(image)
+            descriptor, features = feature_cache[key]
             records.append({
                 "name": image_path.name,
-                "descriptor": similarity_descriptor(image),
-                "ssimFeatures": ssim_features(image),
+                "descriptor": descriptor,
+                "ssimFeatures": features,
                 "qualityEvidence": quality,
                 "batch": batch,
             })

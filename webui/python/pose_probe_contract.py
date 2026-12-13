@@ -46,8 +46,8 @@ def iter_probe_images(directory):
     return _loose_images(Path(directory))
 
 
-def probe_dataset_inventory(dataset):
-    """Return (kind, fingerprint, logical images) for any ME faceset input."""
+def probe_dataset_inventory(dataset, *, members=None):
+    """Read an entire faceset or just a recorded TAE validation selection."""
     from samplelib.PackedFaceset import PackedFaceset, _member
 
     selected = Path(dataset).resolve()
@@ -55,18 +55,19 @@ def probe_dataset_inventory(dataset):
     directory = selected.parent if explicit else selected
     if not directory.is_dir():
         raise ValueError(f"Aligned dataset does not exist: {dataset}")
-    packed = PackedFaceset.load(directory, archive_path=explicit)
+    packed = PackedFaceset.load(directory, archive_path=explicit, allow_large=members is not None)
     if packed is not None:
         if not packed:
             raise ValueError(f"Packed aligned faceset is empty: {dataset}")
         archive = Path(packed[0]._filename_offset_size[0]).resolve()
         kind = archive.suffix.lower().lstrip(".")
-        members = sorted(((_member(sample), sample) for sample in packed),
-                         key=lambda item: (item[0].casefold(), item[0]))
+        selected = sorted(((_member(sample), sample) for sample in packed
+                           if members is None or _member(sample) in members),
+                          key=lambda item: (item[0].casefold(), item[0]))
         images = [ProbeImage(member, Path(member).name,
                              hashlib.sha256(sample.read_raw_file()).hexdigest(),
                              packed_sample=sample)
-                  for member, sample in members]
+                  for member, sample in selected]
         # Packed metadata affects landmarks and masks even when JPEG bytes do not.
         fingerprint = hashlib.sha256(
             f"{kind}\0{sha256_file(archive)}".encode("ascii")
@@ -79,6 +80,8 @@ def probe_dataset_inventory(dataset):
     images = []
     for target in _loose_images(directory):
         member = target.relative_to(directory).as_posix()
+        if members is not None and member not in members:
+            continue
         file_digest = sha256_file(target)
         images.append(ProbeImage(member, target.name, file_digest, path=target))
         digest.update(member.encode("utf-8"))

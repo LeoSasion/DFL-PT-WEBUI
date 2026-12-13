@@ -121,7 +121,7 @@ def denoise_image_sequence(input_dir, ext=None, factor=None):
     import json
     from core.faceset_transaction import execute_plan, sha256
     from core.media_timeline import MANIFEST_NAME
-    from merger.temporal_geometry import bind_timeline
+    from core.merge_sequence import bind_timeline, frame_key
 
     input_path = Path(input_dir)
 
@@ -130,6 +130,7 @@ def denoise_image_sequence(input_dir, ext=None, factor=None):
 
     extensions = ['.' + ext.lstrip('.').lower()] if ext else None
     image_paths = [Path(filepath) for filepath in pathex.get_image_paths(input_path, **({'image_extensions': extensions} if extensions else {}))]
+    image_paths.sort(key=frame_key)
     if not image_paths:
         raise ValueError("输入目录没有可降噪的图片。")
 
@@ -228,6 +229,7 @@ def denoise_image_sequence(input_dir, ext=None, factor=None):
 
 def video_from_sequence(input_dir, output_file, reference_file=None, ext=None, fps=None, bitrate=None, include_audio=False, lossless=None):
     from core.media_timeline import encode_sequence
+    from core.merge_sequence import frame_key
     input_path, target = Path(input_dir), Path(output_file)
     if not input_path.is_dir():
         raise FileNotFoundError(f'未找到输入目录：{input_path}')
@@ -241,6 +243,7 @@ def video_from_sequence(input_dir, output_file, reference_file=None, ext=None, f
     if lossless is None:
         lossless = io.input_bool('是否使用编码器无损模式（MP4仍有YUV颜色转换；RGB母版请输出.nut）', False)
     images = [Path(item) for item in pathex.get_image_paths(input_path, image_extensions=['.' + ext.lstrip('.')])]
+    images.sort(key=frame_key)
     if not images:
         raise ValueError('输入目录没有可封装的图片。')
     if fps is None and reference is None and not any((parent / 'frames.timeline.json').is_file() for parent in (input_path, input_path.parent)):

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { buildAlignedPoseProbe } from "./asset-manager.mjs";
 import { PATHS, assertWithin, pathExists } from "./paths.mjs";
@@ -269,6 +269,10 @@ export class TrainingEvaluationManager {
 
   async readJsonLimited(target, missingCode = "EVALUATION_NOT_FOUND") {
     try {
+      const info = await lstat(target);
+      if (!info.isFile() || info.isSymbolicLink())
+        throw new TrainingEvaluationError("评测记录必须为普通文件", "EVALUATION_JSON_INVALID", 422);
+      if (info.size > MAX_JSON_BYTES) throw new TrainingEvaluationError("评测 JSON 超过 4 MiB", "EVALUATION_JSON_TOO_LARGE", 422);
       const content = await readFile(target);
       if (content.length > MAX_JSON_BYTES) {
         throw new TrainingEvaluationError("评测 JSON 超过 4 MiB", "EVALUATION_JSON_TOO_LARGE", 422);
@@ -405,7 +409,13 @@ export class TrainingEvaluationManager {
       manifest?.schemaVersion !== MANIFEST_SCHEMA_VERSION
       || manifest?.manifestId !== manifestId
       || manifest?.modelKey !== modelKey
-      || manifest?.modelClass !== "ME"
+      || !["ME", "TAE"].includes(manifest?.modelClass)
+      || (manifest.modelName !== undefined && createTrainingModelKey(manifest.modelName, manifest.modelClass) !== modelKey)
+      || (manifest.modelClass === "TAE" && (!manifest.modelName
+        || !["fixed", "pretraining-holdout"].includes(manifest.evaluationMode)
+        || manifest.identityIndependentHoldoutVerified !== false
+        || (manifest.evaluationMode === "pretraining-holdout"
+          ? !/^[a-f0-9]{64}$/.test(manifest.holdoutManifestSha256) : manifest.holdoutManifestSha256 !== undefined)))
       || (manifest.createdAt !== undefined && typeof manifest.createdAt !== "string")
       || digest(content) !== manifestId
     ) {
@@ -476,6 +486,9 @@ export class TrainingEvaluationManager {
     const manifest = await (loadManifest ? loadManifest(summary.manifestId)
       : this.getManifest(modelKey, summary.manifestId));
     const suffix = snapshotId.split("-").at(-1);
+    if ((summary.modelSignature.modelClass ?? "ME") !== manifest.modelClass
+        || (manifest.modelClass === "TAE" && suffix.length !== 24))
+      throw new TrainingEvaluationError("评测快照与模型族不匹配", "SNAPSHOT_INTEGRITY_INVALID", 422);
     if (suffix.length === 24) {
       if (!Array.isArray(manifest.samples)
           || manifest.samples.some((sample) => !sample || typeof sample.id !== "string")) {
@@ -515,8 +528,8 @@ export class TrainingEvaluationManager {
         }
         seen.add(sample.id);
       }
-      // This status covers summary consistency; requested images are checked on read.
-      // It does not verify the separate local checkpoint attestation record.
+      if (manifest.modelClass === "TAE") await this.verifyTaeAttestation(summary, manifest);
+      // Requested images are checked on read. Historical ME attestations remain optional.
       return { ...summary, integrityStatus: "summary-verified" };
     }
     if (suffix.length !== 8 || summary.integrityVersion !== undefined
@@ -524,6 +537,41 @@ export class TrainingEvaluationManager {
       throw new TrainingEvaluationError("评测快照完整性版本无效", "SNAPSHOT_INTEGRITY_INVALID", 422);
     }
     return { ...summary, integrityStatus: "legacy-unanchored" };
+  }
+
+  async verifyTaeAttestation(summary, manifest) {
+    const { modelKey, snapshotId, modelSignature, manifestId, metricSchemaVersion, evaluation } = summary;
+    const attestation = await this.readJsonLimited(
+      path.join(this.snapshotDirectory(modelKey, snapshotId), "attestation.json"), "SNAPSHOT_ATTESTATION_MISSING");
+    if (attestation?.schemaVersion !== 1 || attestation.modelClass !== "TAE" || attestation.modelKey !== modelKey
+        || attestation.manifestId !== manifestId || attestation.iteration !== summary.iteration
+        || !modelSignature.vaeSha256 || attestation.vaeSha256 !== modelSignature.vaeSha256
+        || attestation.evaluationMode !== manifest.evaluationMode || evaluation?.mode !== manifest.evaluationMode
+        || evaluation?.identityIndependentHoldoutVerified !== false || !Array.isArray(evaluation.nonComparableMetrics)
+        || !/^[a-f0-9]{64}$/.test(attestation.checkpointSha256) || evaluation.checkpointSha256 !== attestation.checkpointSha256
+        || evaluation.comparisonKey !== digest([modelKey, manifestId, modelSignature, metricSchemaVersion, evaluation.mode], 64)
+        || ["src", "dst"].some(side => !manifest.datasets?.[side]?.fingerprint ||
+          attestation.datasets?.[side]?.fingerprint !== manifest.datasets[side].fingerprint)) {
+      throw new TrainingEvaluationError("TAEQI2.1 评测回执与快照不一致", "SNAPSHOT_INTEGRITY_INVALID", 422);
+    }
+  }
+
+  async registerTaeSnapshot(receipt, expected) {
+    const { modelKey, mode, checkpointSha256, manifestId, iteration, vaeSha256 } = expected;
+    if (receipt?.modelKey !== modelKey || receipt.checkpointSha256 !== checkpointSha256
+        || receipt.iteration !== iteration || (manifestId && receipt.manifestId !== manifestId))
+      throw new TrainingEvaluationError("评测任务与检查点或指定清单不一致", "EVALUATION_RESULT_INVALID", 422);
+    const snapshot = await this.getSnapshot(modelKey, receipt.snapshotId);
+    if (snapshot.modelSignature.modelClass !== "TAE" || snapshot.modelSignature.vaeSha256 !== vaeSha256
+        || snapshot.iteration !== iteration || snapshot.manifestId !== receipt.manifestId
+        || snapshot.evaluation.mode !== mode || snapshot.evaluation.checkpointSha256 !== checkpointSha256)
+      throw new TrainingEvaluationError("评测任务与已发布快照不一致", "EVALUATION_RESULT_INVALID", 422);
+    const index = await this.readIndex(modelKey);
+    index.activeManifestId = snapshot.manifestId;
+    index.manifestIds = [...new Set([...index.manifestIds, snapshot.manifestId])];
+    index.snapshotIds = [...new Set([...index.snapshotIds, snapshot.snapshotId])].sort();
+    await this.writeIndex(modelKey, index);
+    return { snapshotId: snapshot.snapshotId, manifestId: snapshot.manifestId, iteration, modelKey, checkpointSha256 };
   }
 
   async listSnapshots(modelKey) {
@@ -558,6 +606,8 @@ export class TrainingEvaluationManager {
         const cached = this.snapshotRows.get(key);
         let row;
         if (cached?.stamp === stamp
+            && (cached.row.modelClass !== "TAE" || cached.attestationStamp === await this.jsonFingerprint(
+              path.join(key, "attestation.json"), "SNAPSHOT_ATTESTATION_MISSING"))
             && cached.manifestStamp === (await manifestState(cached.row.manifestId)).stamp) {
           row = { ...cached.row };
           this.snapshotRows.delete(key);
@@ -569,10 +619,14 @@ export class TrainingEvaluationManager {
             manifestId: snapshot.manifestId, metricSchemaVersion: snapshot.metricSchemaVersion,
             createdAt: snapshot.createdAt, sampleCount: snapshot.samples.length,
             integrityStatus: snapshot.integrityStatus,
+            ...(snapshot.modelSignature.modelClass === "TAE" ? { modelClass: "TAE",
+              evaluationMode: snapshot.evaluation.mode, comparisonKey: snapshot.evaluation.comparisonKey } : {}),
           };
           if (stamp === await this.jsonFingerprint(summaryPath, "SNAPSHOT_NOT_FOUND")) {
             this.snapshotRows.delete(key);
-            this.snapshotRows.set(key, { modelKey, stamp, manifestStamp: (await manifestState(row.manifestId)).stamp, row: { ...row } });
+            const attestationStamp = row.modelClass === "TAE"
+              ? await this.jsonFingerprint(path.join(key, "attestation.json"), "SNAPSHOT_ATTESTATION_MISSING") : undefined;
+            this.snapshotRows.set(key, { modelKey, stamp, attestationStamp, manifestStamp: (await manifestState(row.manifestId)).stamp, row: { ...row } });
             if (this.snapshotRows.size > MAX_CACHED_SNAPSHOT_ROWS) this.snapshotRows.delete(this.snapshotRows.keys().next().value);
           }
         }

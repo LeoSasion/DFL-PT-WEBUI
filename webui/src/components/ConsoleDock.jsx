@@ -7,6 +7,7 @@ import {
   IconCopy,
   IconDeviceFloppy,
   IconFolderOpen,
+  IconListDetails,
   IconPlayerPlay,
   IconPlayerStop,
   IconPlugConnected,
@@ -89,8 +90,6 @@ function ConnectionBadge({ serviceState, socketState, hasJob }) {
   );
 }
 
-const commonCommandIds = ["src.extract_frames", "dst.extract_frames", "train.me", "merge.me"];
-
 function EmptyTerminal({
   serviceState,
   commands,
@@ -111,11 +110,13 @@ function EmptyTerminal({
       </div>
     );
   }
-  const commonCommands = commonCommandIds
+  const suffix = recommendedAction?.modelFamily?.toLowerCase();
+  const commonCommands = ["src.extract_frames", "dst.extract_frames",
+    ...(suffix ? [`train.${suffix}`, `merge.${suffix}`] : ["train.me", "train.tae"])]
     .filter((commandId) => commandId !== recommendedAction?.commandId)
     .map((commandId) => commands.find((command) => command.id === commandId))
     .filter(Boolean)
-    .slice(0, 3);
+    .slice(0, suffix ? 3 : 4);
   return (
     <div className="terminal-empty">
       <IconTerminal2 size={25} stroke={1.55} />
@@ -148,6 +149,7 @@ function EmptyTerminal({
 
 function ConsoleDockComponent({
   collapsed,
+  inlineProgressJobId,
   onToggle,
   serviceState,
   socketState,
@@ -157,9 +159,12 @@ function ConsoleDockComponent({
   events: fallbackEvents,
   eventStore,
   onSelectJob,
+  onChooseSession,
   onStart,
   onOpenCommand,
   onOpenNewTask,
+  onOpenQueue,
+  revealJob,
   recommendedAction,
   onRetry,
   onInput,
@@ -180,6 +185,11 @@ function ConsoleDockComponent({
   const [now, setNow] = useState(Date.now());
   const [pendingConsoleAction, setPendingConsoleAction] = useState(null);
   const [hiddenJobIds, setHiddenJobIds] = useState(readHiddenTerminalJobIds);
+  const [lastReveal, setLastReveal] = useState(null);
+  if (revealJob && revealJob !== lastReveal) {
+    setLastReveal(revealJob);
+    setHiddenJobIds(ids => ids.filter(id => id !== revealJob.id));
+  }
   const [showAllSessions, setShowAllSessions] = useState(false);
 
   useEffect(() => {
@@ -253,9 +263,10 @@ function ConsoleDockComponent({
     onNotice(t("已恢复 {count} 个会话标签", { count: hiddenFinishedCount }));
   };
 
-  const canInteract = selectedJob && interactiveStates.has(selectedJob.state);
-  const canControlTrainer = selectedJob?.state === "running" && !selectedJob.latestPrompt;
-  const canStop = selectedJob && ["starting", "running", "waiting_input"].includes(selectedJob.state);
+  const online = serviceState === "online";
+  const canInteract = online && selectedJob && interactiveStates.has(selectedJob.state);
+  const canControlTrainer = online && selectedJob?.state === "running" && !selectedJob.latestPrompt;
+  const canStop = online && selectedJob && ["starting", "running", "waiting_input"].includes(selectedJob.state);
   const isTraining = selectedJob?.category === "training";
   const duration = useMemo(
     () => formatDuration(selectedJob?.startedAt, selectedJob?.endedAt, now),
@@ -333,9 +344,15 @@ function ConsoleDockComponent({
         ) : (
           <span className="runtime-header-empty">{t("选择任务后显示命令、PID 和实时输出")}</span>
         )}
-        <button className="button secondary runtime-new-task" type="button" onClick={onOpenNewTask} disabled={serviceState !== "online"}>
-          <IconPlus size={16} />{t("新建任务")}
-        </button>
+        <div className="console-command-actions">
+          <button className="button secondary queue-trigger" type="button" onClick={onOpenQueue}
+            aria-label={t("任务队列")} aria-haspopup="dialog" title={t("任务队列")}>
+            <IconListDetails size={16}/><span>{t("任务队列")}</span><b>{jobs.length}</b>
+          </button>
+          <button className="button secondary runtime-new-task" type="button" onClick={onOpenNewTask} disabled={serviceState !== "online"}>
+            <IconPlus size={16} />{t("新建任务")}
+          </button>
+        </div>
       </div>
 
       {collapsed ? null : (
@@ -353,7 +370,7 @@ function ConsoleDockComponent({
                     type="button"
                     role="tab"
                     aria-selected={selectedJob?.id === job.id}
-                    onClick={() => onSelectJob(job.id)}
+                    onClick={() => { onChooseSession?.(job); onSelectJob(job.id); }}
                   >
                     <i className={`session-dot is-${job.state} tone-${jobPresentation(job).tone}`} aria-hidden="true" />
                     <span>{job.shortLabel ?? job.label}</span>
@@ -425,7 +442,7 @@ function ConsoleDockComponent({
                     detail={t("终端输出会保留在当前会话")}
                     operationKey={`console-action:${selectedJob.id}`}
                   />
-                ) : progressingStates.has(selectedJob.state) ? (
+                ) : progressingStates.has(selectedJob.state) && selectedJob.id !== inlineProgressJobId ? (
                   <LoadingProgress
                     compact
                     label={jobProgressLabel}
@@ -458,7 +475,7 @@ function ConsoleDockComponent({
                   <input
                     value={promptInput}
                     onChange={(event) => setPromptInput(event.target.value)}
-                    placeholder={selectedJob.state === "stopping"
+                    placeholder={!online ? t("本地服务离线") : selectedJob.state === "stopping"
                       ? t("正在安全停止，已暂停终端输入")
                       : selectedJob.latestPrompt ?? (canInteract ? t("在此输入 CLI 回答，Enter 发送") : t("任务已结束，仅可查看日志"))}
                     aria-label={t("CLI 输入")}

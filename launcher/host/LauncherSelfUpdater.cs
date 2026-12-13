@@ -26,7 +26,13 @@ namespace DflPtWebUi.Launcher
         private const string CleanupBackupArgument = "--cleanup-update-backup";
         private const string CleanupRequestArgument = "--cleanup-update-request";
         private const string HelperProcessArgument = "--update-helper-pid";
+        private const string RequestHashVariable = "DFL_PT_UPDATE_REQUEST_SHA256";
         private static int readyReceiptWritten;
+
+        internal static bool IsReplacementStartup(string[] args)
+        {
+            return HasArgument(args, CleanupRequestArgument) && HasArgument(args, HelperProcessArgument);
+        }
 
         public static bool ShouldSkipStartupCheck(string[] args)
         {
@@ -56,13 +62,13 @@ namespace DflPtWebUi.Launcher
                     LauncherConstants.ProductName,
                     MessageBoxButton.OK,
                     MessageBoxImage.Error);
-                TryRestartValidatedTarget(requestPath);
                 return 3;
             }
         }
 
         public static void ScheduleCleanup(string[] args)
         {
+            if (!IsReplacementStartup(args) || Volatile.Read(ref readyReceiptWritten) != 0) return;
             string helperPath = ReadArgumentValue(args, CleanupHelperArgument);
             string backupPath = ReadArgumentValue(args, CleanupBackupArgument);
             string requestPath = ReadArgumentValue(args, CleanupRequestArgument);
@@ -71,30 +77,47 @@ namespace DflPtWebUi.Launcher
             if (helperPath == null || backupPath == null || requestPath == null ||
                 !Int32.TryParse(helperPidText, NumberStyles.None, CultureInfo.InvariantCulture, out helperPid))
             {
-                return;
+                throw new InvalidOperationException("启动确认参数无效。");
             }
 
             string currentExecutable = GetCurrentExecutablePath();
             if (!IsStrictChildPath(helperPath, UpdatesDirectory) ||
                 !IsStrictChildPath(requestPath, UpdatesDirectory) ||
                 !IsExpectedBackupPath(backupPath, currentExecutable))
-            {
-                return;
-            }
+                throw new InvalidOperationException("启动确认路径无效。");
 
-            // A new process alone is not readiness. This runs only after the
-            // embedded page loaded and its initial native state was delivered.
+            string requestHash = Environment.GetEnvironmentVariable(RequestHashVariable);
+            LauncherApplyUpdateRequest request = ReadRequest(requestPath, requestHash);
+            if (!String.Equals(request.TargetPath, currentExecutable, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(request.HelperPath, helperPath, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("启动确认路径与更新请求不匹配。");
+            LauncherUpdateFileSystem.RequireContent(currentExecutable, request.ExpectedNewSha256, request.ExpectedNewSize);
+            LauncherUpdateFileSystem.RequireContent(backupPath, request.ExpectedCurrentSha256, -1);
+
+            using (Process helper = Process.GetProcessById(helperPid))
+            {
+                if (!String.Equals(helper.MainModule.FileName, helperPath, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("启动确认进程与更新请求不匹配。");
+            }
             if (Interlocked.CompareExchange(ref readyReceiptWritten, 1, 0) != 0) return;
-            string readyPath = requestPath + ".ready";
-            File.WriteAllText(readyPath, Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture)
-                + "|" + ComputeFileSha256(currentExecutable), new UTF8Encoding(false));
+            Environment.SetEnvironmentVariable(RequestHashVariable, null);
+            using (FileStream stream = new FileStream(requestPath + ".ready", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (StreamWriter writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                writer.Write(Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + "|" + request.ExpectedNewSha256);
 
             Task.Run(delegate
             {
-                WaitForProcessExit(helperPid, 120000);
-                TryDeleteFile(helperPath);
-                TryDeleteFile(requestPath);
-                TryDeleteFile(backupPath);
+                try
+                {
+                    WaitForProcessExit(helperPid, 120000);
+                    // Only the helper removes the backup, after validating our receipt.
+                    if (File.Exists(backupPath)) return;
+                    LauncherUpdateFileSystem.RequireContent(requestPath, requestHash, -1);
+                    LauncherUpdateFileSystem.RequireContent(helperPath, request.ExpectedNewSha256, request.ExpectedNewSize);
+                    TryDeleteFile(helperPath);
+                    TryDeleteFile(requestPath);
+                }
+                catch (Exception) { /* Changed or locked files are retained. */ }
             });
         }
 
@@ -117,33 +140,23 @@ namespace DflPtWebUi.Launcher
                 new Uri(LauncherConstants.LauncherUpdateManifestGitee));
             LauncherUpdateManifest[] candidates = await Task.WhenAll(github, gitee);
 
-            bool reachedSource = false;
+            return SelectUpdate(currentVersion, candidates);
+        }
+
+        internal static LauncherUpdateCheckResult SelectUpdate(Version currentVersion, params LauncherUpdateManifest[] candidates)
+        {
             LauncherUpdateManifest selected = null;
-            for (int index = 0; index < candidates.Length; index++)
+            foreach (LauncherUpdateManifest candidate in candidates)
             {
-                LauncherUpdateManifest candidate = candidates[index];
-                if (candidate == null)
-                {
-                    continue;
-                }
-                reachedSource = true;
-                if (!LauncherUpdatePolicy.IsNewer(candidate.Version, currentVersion))
-                {
-                    continue;
-                }
-                if (selected == null || candidate.Version.CompareTo(selected.Version) > 0)
-                {
-                    selected = candidate;
-                    continue;
-                }
-                if (candidate.Version.Equals(selected.Version) &&
-                    (!String.Equals(candidate.Sha256, selected.Sha256, StringComparison.OrdinalIgnoreCase) ||
-                     candidate.Size != selected.Size))
-                {
+                if (candidate == null) continue;
+                if (selected == null) selected = candidate;
+                if (!candidate.Version.Equals(selected.Version) || candidate.Size != selected.Size ||
+                    !String.Equals(candidate.Sha256, selected.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("GitHub 与 Gitee 的启动器更新清单不一致，已停止更新。");
-                }
+                if (candidate.SignatureVerified && !selected.SignatureVerified) selected = candidate;
             }
-            return new LauncherUpdateCheckResult(selected, reachedSource);
+            bool available = selected != null && LauncherUpdatePolicy.IsNewer(selected.Version, currentVersion);
+            return new LauncherUpdateCheckResult(available ? selected : null, selected != null);
         }
 
         internal static async Task<string> DownloadUpdateAsync(
@@ -152,7 +165,7 @@ namespace DflPtWebUi.Launcher
         {
             if (!LauncherConstants.LauncherSelfUpdatesEnabled) throw new InvalidOperationException("在线更新通道尚未配置。");
             string versionDirectory = Path.Combine(UpdatesDirectory, manifest.VersionText);
-            Directory.CreateDirectory(versionDirectory);
+            LauncherUpdateFileSystem.EnsurePlainDirectory(versionDirectory);
             string cached = Path.Combine(versionDirectory, "launcher-" + manifest.Sha256 + ".exe");
             if (File.Exists(cached) && new FileInfo(cached).Length == manifest.Size
                 && String.Equals(ComputeFileSha256(cached), manifest.Sha256, StringComparison.OrdinalIgnoreCase)) return cached;
@@ -180,10 +193,11 @@ namespace DflPtWebUi.Launcher
             string target = GetCurrentExecutablePath();
             string requestId = Guid.NewGuid().ToString("N");
             string requestPath = Path.Combine(UpdatesDirectory, "apply-" + requestId + ".json");
-            Directory.CreateDirectory(UpdatesDirectory);
+            LauncherUpdateFileSystem.EnsurePlainDirectory(UpdatesDirectory);
 
             LauncherApplyUpdateRequest request = new LauncherApplyUpdateRequest();
-            request.SchemaVersion = 1;
+            request.SchemaVersion = 2;
+            request.ManifestJson = manifest.RawJson;
             request.TargetPath = target;
             request.HelperPath = Path.GetFullPath(downloadedExecutable);
             request.OldProcessId = Process.GetCurrentProcess().Id;
@@ -191,18 +205,24 @@ namespace DflPtWebUi.Launcher
             request.ExpectedNewSha256 = manifest.Sha256;
             request.ExpectedNewSize = manifest.Size;
 
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
-            File.WriteAllText(requestPath, serializer.Serialize(request), new UTF8Encoding(false));
-
-            ProcessStartInfo startInfo = new ProcessStartInfo();
-            startInfo.FileName = request.HelperPath;
-            startInfo.Arguments = ApplyUpdateArgument + " " + QuoteArgument(requestPath);
-            startInfo.WorkingDirectory = Path.GetDirectoryName(request.HelperPath);
-            startInfo.UseShellExecute = false;
-            startInfo.CreateNoWindow = true;
-            if (Process.Start(startInfo) == null)
+            if (!IsStrictChildPath(request.HelperPath, UpdatesDirectory))
+                throw new InvalidOperationException("更新程序不在指定缓存目录内。");
+            // Hold the exact executable read-only through Process.Start, including cache hits.
+            using (FileStream guard = File.OpenRead(request.HelperPath))
             {
-                throw new InvalidOperationException("无法启动新版启动器替换程序。");
+                VerifyImages(request);
+                byte[] bytes = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(request));
+                using (FileStream stream = new FileStream(requestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    stream.Write(bytes, 0, bytes.Length);
+                ProcessStartInfo startInfo = new ProcessStartInfo(request.HelperPath, ApplyUpdateArgument + " " + QuoteArgument(requestPath));
+                startInfo.WorkingDirectory = Path.GetDirectoryName(request.HelperPath);
+                startInfo.UseShellExecute = false;
+                startInfo.CreateNoWindow = true;
+                using (SHA256 sha = SHA256.Create())
+                    startInfo.EnvironmentVariables[RequestHashVariable] =
+                        BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", String.Empty).ToLowerInvariant();
+                using (Process helper = Process.Start(startInfo))
+                    if (helper == null) throw new InvalidOperationException("无法启动新版启动器替换程序。");
             }
         }
 
@@ -213,20 +233,17 @@ namespace DflPtWebUi.Launcher
 
         private static async Task<LauncherUpdateManifest> TryFetchManifestAsync(Uri uri)
         {
+            string json;
             try
             {
                 HttpWebRequest request = CreateRequest(uri, 6000, 6000);
                 using (HttpWebResponse response = await GetResponseWithTimeoutAsync(request, 6000))
                 {
-                    if (response.StatusCode != HttpStatusCode.OK ||
-                        !LauncherUpdatePolicy.IsTrustedDownloadUri(response.ResponseUri))
-                    {
-                        return null;
-                    }
+                    if (response.StatusCode != HttpStatusCode.OK || !uri.Equals(response.ResponseUri) ||
+                        !LauncherUpdatePolicy.IsTrustedDownloadUri(uri))
+                        throw new InvalidOperationException("启动器更新清单来源发生变化。");
                     if (response.ContentLength > LauncherUpdateManifest.MaximumManifestBytes)
-                    {
-                        return null;
-                    }
+                        throw new InvalidOperationException("启动器更新清单超出大小限制。");
                     using (Stream stream = response.GetResponseStream())
                     using (MemoryStream memory = new MemoryStream())
                     {
@@ -240,19 +257,78 @@ namespace DflPtWebUi.Launcher
                             }
                             memory.Write(buffer, 0, read);
                             if (memory.Length > LauncherUpdateManifest.MaximumManifestBytes)
-                            {
-                                return null;
-                            }
+                                throw new InvalidOperationException("启动器更新清单超出大小限制。");
                         }
-                        string json = new UTF8Encoding(false, true).GetString(memory.ToArray());
-                        return LauncherUpdateManifest.Parse(json);
+                        json = new UTF8Encoding(false, true).GetString(memory.ToArray());
                     }
                 }
             }
-            catch
+            // Only transport failures allow the other mirror to stand alone.
+            catch (WebException error)
             {
+                if (error.Response != null) error.Response.Dispose();
                 return null;
             }
+            catch (TimeoutException) { return null; }
+            catch (IOException) { return null; }
+            return LauncherUpdateManifest.Parse(json);
+        }
+
+        private static void RequireDownloadUri(LauncherUpdateSource source, Uri uri)
+        {
+            if (LauncherUpdatePolicy.IsTrustedDownloadUri(uri) &&
+                (source.Uri.Equals(uri) || (source.Provider == "github" &&
+                    (uri.Host == "release-assets.githubusercontent.com" || uri.Host == "objects.githubusercontent.com"))))
+                return;
+            throw new InvalidOperationException("下载地址发生了不可信跳转。");
+        }
+
+        private static HttpWebResponse OpenDownload(LauncherUpdateSource source)
+        {
+            Uri uri = source.Uri;
+            for (int hop = 0; hop <= 5; hop++)
+            {
+                RequireDownloadUri(source, uri);
+                HttpWebRequest request = CreateRequest(uri, 12000, 20000);
+                request.AutomaticDecompression = DecompressionMethods.None;
+                HttpWebResponse response = (HttpWebResponse)request.GetResponse();
+                if (response.StatusCode == HttpStatusCode.OK) return response;
+                using (response)
+                {
+                    int code = (int)response.StatusCode;
+                    if ((code != 301 && code != 302 && code != 303 && code != 307 && code != 308)
+                        || !Uri.TryCreate(uri, response.Headers[HttpResponseHeader.Location], out uri))
+                        throw new InvalidOperationException("下载源响应无效。");
+                }
+            }
+            throw new InvalidOperationException("启动器更新下载重定向次数过多。");
+        }
+
+        internal static void CopyVerifiedDownload(LauncherUpdateManifest manifest, LauncherUpdateSource source,
+            Uri responseUri, long contentLength, Stream input, string partPath, IProgress<LauncherUpdateProgress> progress)
+        {
+            if (!manifest.Sources.Contains(source)) throw new InvalidOperationException("下载源不在更新清单中。");
+            RequireDownloadUri(source, responseUri);
+            if (contentLength >= 0 && contentLength != manifest.Size)
+                throw new InvalidOperationException("服务器返回的文件大小与清单不一致。");
+            using (FileStream output = new FileStream(partPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                byte[] buffer = new byte[64 * 1024];
+                long total = 0;
+                int read;
+                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    total += read;
+                    if (total > manifest.Size || total > LauncherUpdateManifest.MaximumExecutableBytes)
+                        throw new InvalidOperationException("下载文件超过清单声明的大小。");
+                    output.Write(buffer, 0, read);
+                    Report(progress, "downloading", "正在下载启动器 " + manifest.VersionText + "…",
+                        (int)Math.Min(99, total * 100L / manifest.Size), total, manifest.Size,
+                        source.Provider.ToUpperInvariant() + " 源");
+                }
+                output.Flush(true);
+            }
+            LauncherUpdateFileSystem.RequireContent(partPath, manifest.Sha256, manifest.Size);
         }
 
         private static Task<LauncherDownloadAttempt> DownloadFromSourceAsync(
@@ -270,52 +346,10 @@ namespace DflPtWebUi.Launcher
                 {
                     Report(progress, "downloading", "正在下载启动器 " + manifest.VersionText + "…",
                         0, 0, manifest.Size, source.Provider.ToUpperInvariant() + " 源");
-                    HttpWebRequest request = CreateRequest(source.Uri, 12000, 20000);
-                    using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                    {
-                        if (response.StatusCode != HttpStatusCode.OK ||
-                            !LauncherUpdatePolicy.IsTrustedDownloadUri(response.ResponseUri))
-                        {
-                            throw new InvalidOperationException("下载地址发生了不可信跳转。");
-                        }
-                        if (response.ContentLength > 0 && response.ContentLength != manifest.Size)
-                        {
-                            throw new InvalidOperationException("服务器返回的文件大小与清单不一致。");
-                        }
-                        using (Stream input = response.GetResponseStream())
-                        using (FileStream output = new FileStream(
-                            partPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        {
-                            byte[] buffer = new byte[64 * 1024];
-                            long total = 0;
-                            while (true)
-                            {
-                                int read = input.Read(buffer, 0, buffer.Length);
-                                if (read <= 0)
-                                {
-                                    break;
-                                }
-                                total += read;
-                                if (total > manifest.Size || total > LauncherUpdateManifest.MaximumExecutableBytes)
-                                {
-                                    throw new InvalidOperationException("下载文件超过清单声明的大小。");
-                                }
-                                output.Write(buffer, 0, read);
-                                int percent = manifest.Size > 0
-                                    ? (int)Math.Min(99, total * 100L / manifest.Size)
-                                    : -1;
-                                Report(progress, "downloading", "正在下载启动器 " + manifest.VersionText + "…",
-                                    percent, total, manifest.Size, source.Provider.ToUpperInvariant() + " 源");
-                            }
-                        }
-                    }
-
-                    FileInfo file = new FileInfo(partPath);
-                    if (file.Length != manifest.Size ||
-                        !String.Equals(ComputeFileSha256(partPath), manifest.Sha256, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidOperationException("下载文件的大小或 SHA-256 校验失败。");
-                    }
+                    using (HttpWebResponse response = OpenDownload(source))
+                    using (Stream input = response.GetResponseStream())
+                        CopyVerifiedDownload(manifest, source, response.ResponseUri, response.ContentLength,
+                            input, partPath, progress);
                     string executablePath = Path.Combine(
                         versionDirectory,
                         "DFL-PT-WEBUI-Launcher-" + manifest.VersionText + "-" +
@@ -331,180 +365,133 @@ namespace DflPtWebUi.Launcher
             });
         }
 
+        private static LauncherApplyUpdateRequest ReadRequest(string path, string expectedHash)
+        {
+            if (!IsStrictChildPath(path, UpdatesDirectory) || !File.Exists(path) || !IsSha256(expectedHash)
+                || new FileInfo(path).Length > LauncherUpdateManifest.MaximumManifestBytes * 8)
+                throw new InvalidOperationException("启动器更新请求路径或摘要无效。");
+            LauncherApplyUpdateRequest request;
+            using (FileStream guard = File.OpenRead(path))
+            {
+                LauncherUpdateFileSystem.RequireContent(path, expectedHash, -1);
+                request = new JavaScriptSerializer().Deserialize<LauncherApplyUpdateRequest>(
+                    File.ReadAllText(path, new UTF8Encoding(false, true)));
+            }
+            if (request == null || request.SchemaVersion != 2 || request.OldProcessId <= 0 ||
+                !IsSha256(request.ExpectedCurrentSha256) || !IsSha256(request.ExpectedNewSha256))
+                throw new InvalidOperationException("启动器更新请求内容无效。");
+            request.TargetPath = Path.GetFullPath(request.TargetPath);
+            request.HelperPath = Path.GetFullPath(request.HelperPath);
+            if (!IsStrictChildPath(request.HelperPath, UpdatesDirectory) ||
+                String.Equals(request.TargetPath, request.HelperPath, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(Path.GetExtension(request.TargetPath), ".exe", StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(Path.GetExtension(request.HelperPath), ".exe", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("启动器更新目标或替换程序不安全。");
+            return request;
+        }
+
+        private static void VerifyImages(LauncherApplyUpdateRequest request)
+        {
+            LauncherUpdateManifest manifest = LauncherUpdateManifest.Parse(request.ManifestJson);
+            if (manifest.Size != request.ExpectedNewSize || manifest.Sha256 != request.ExpectedNewSha256)
+                throw new InvalidOperationException("启动器更新请求与清单不一致。");
+            LauncherUpdateFileSystem.RequireContent(request.HelperPath, manifest.Sha256, manifest.Size);
+            LauncherUpdateFileSystem.RequireContent(request.TargetPath, request.ExpectedCurrentSha256, -1);
+            if (FileVersionInfo.GetVersionInfo(request.HelperPath).ProductName != LauncherConstants.ProductName ||
+                FileVersionInfo.GetVersionInfo(request.TargetPath).ProductName != LauncherConstants.ProductName ||
+                !manifest.Version.Equals(LauncherUpdatePolicy.NormalizeVersion(AssemblyName.GetAssemblyName(request.HelperPath).Version)) ||
+                !LauncherUpdatePolicy.IsNewer(manifest.Version, AssemblyName.GetAssemblyName(request.TargetPath).Version))
+                throw new InvalidOperationException("启动器产品或版本与清单不匹配。");
+        }
+
+        private static Process StartVerified(string path, string hash, long length, string args, string requestHash)
+        {
+            using (FileStream guard = File.OpenRead(path))
+            {
+                LauncherUpdateFileSystem.RequireContent(path, hash, length);
+                ProcessStartInfo start = new ProcessStartInfo(path, args);
+                start.WorkingDirectory = Path.GetDirectoryName(path);
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                if (requestHash != null) start.EnvironmentVariables[RequestHashVariable] = requestHash;
+                else start.EnvironmentVariables.Remove(RequestHashVariable);
+                Process child = Process.Start(start);
+                if (child == null) throw new InvalidOperationException("无法重新启动启动器。");
+                return child;
+            }
+        }
+
         private static void ApplyUpdate(string requestPath)
         {
             string requestFullPath = Path.GetFullPath(requestPath);
-            if (!IsStrictChildPath(requestFullPath, UpdatesDirectory) || !File.Exists(requestFullPath))
-            {
-                throw new InvalidOperationException("启动器更新请求路径不安全。");
-            }
-
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
-            LauncherApplyUpdateRequest request = serializer.Deserialize<LauncherApplyUpdateRequest>(
-                File.ReadAllText(requestFullPath, Encoding.UTF8));
-            ValidateApplyRequest(request, requestFullPath);
+            string requestHash = Environment.GetEnvironmentVariable(RequestHashVariable);
+            Environment.SetEnvironmentVariable(RequestHashVariable, null);
+            LauncherApplyUpdateRequest request = ReadRequest(requestFullPath, requestHash);
+            if (!String.Equals(request.HelperPath, GetCurrentExecutablePath(), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("更新程序路径与请求不一致。");
+            VerifyImages(request);
             WaitForProcessExit(request.OldProcessId, 120000);
-
-            if (!File.Exists(request.TargetPath) ||
-                !String.Equals(
-                    ComputeFileSha256(request.TargetPath),
-                    request.ExpectedCurrentSha256,
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("旧启动器在更新期间发生变化，已取消覆盖。");
-            }
-
-            string targetDirectory = Path.GetDirectoryName(request.TargetPath);
-            string targetName = Path.GetFileName(request.TargetPath);
             string token = Guid.NewGuid().ToString("N");
-            string stagingPath = Path.Combine(targetDirectory, targetName + ".updating-" + token + ".tmp");
-            string backupPath = Path.Combine(targetDirectory, targetName + ".previous-" + token + ".exe");
+            string stagingPath = request.TargetPath + ".updating-" + token + ".tmp";
+            string backupPath = request.TargetPath + ".previous-" + token + ".exe";
+            string readyPath = requestFullPath + ".ready";
             bool replaced = false;
             Process replacement = null;
             try
             {
+                LauncherUpdateFileSystem.RequireContent(requestFullPath, requestHash, -1);
+                if (File.Exists(readyPath)) throw new InvalidOperationException("已存在启动确认记录。");
                 File.Copy(request.HelperPath, stagingPath, false);
-                if (new FileInfo(stagingPath).Length != request.ExpectedNewSize ||
-                    !String.Equals(
-                        ComputeFileSha256(stagingPath),
-                        request.ExpectedNewSha256,
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException("新版启动器在复制过程中校验失败。");
-                }
-                LauncherUpdateFileSystem.ReplaceWithBackup(
-                    stagingPath,
-                    request.TargetPath,
-                    backupPath,
-                    request.ExpectedCurrentSha256);
+                LauncherUpdateFileSystem.ReplaceWithBackup(stagingPath, request.TargetPath, backupPath,
+                    request.ExpectedCurrentSha256, request.ExpectedNewSha256, request.ExpectedNewSize);
                 replaced = true;
-                if (!String.Equals(
-                    ComputeFileSha256(request.TargetPath),
-                    request.ExpectedNewSha256,
-                    StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException("新版启动器替换后的校验失败。");
-                }
-
-                ProcessStartInfo startInfo = new ProcessStartInfo();
-                startInfo.FileName = request.TargetPath;
-                startInfo.Arguments = BuildCleanupArguments(
-                    request.HelperPath,
-                    backupPath,
-                    requestFullPath,
-                    Process.GetCurrentProcess().Id);
-                startInfo.WorkingDirectory = targetDirectory;
-                startInfo.UseShellExecute = false;
-                startInfo.CreateNoWindow = true;
-                replacement = Process.Start(startInfo);
-                if (replacement == null)
-                {
-                    throw new InvalidOperationException("新版启动器替换成功，但无法自动重启。");
-                }
-                Stopwatch readyTimer = Stopwatch.StartNew();
-                bool ready = false;
+                LauncherUpdateFileSystem.RequireContent(backupPath, request.ExpectedCurrentSha256, -1);
+                string args = BuildCleanupArguments(request.HelperPath, backupPath, requestFullPath, Process.GetCurrentProcess().Id);
+                replacement = StartVerified(request.TargetPath, request.ExpectedNewSha256, request.ExpectedNewSize, args, requestHash);
                 string expectedReady = replacement.Id.ToString(CultureInfo.InvariantCulture) + "|" + request.ExpectedNewSha256;
-                while (!replacement.HasExited && readyTimer.ElapsedMilliseconds < 60000) {
-                    string readyPath = requestFullPath + ".ready";
-                    try {
-                        if (File.Exists(readyPath) && new FileInfo(readyPath).Length < 256
-                            && File.ReadAllText(readyPath, Encoding.UTF8) == expectedReady) { ready = true; break; }
-                    } catch (IOException) { }
+                Stopwatch timer = Stopwatch.StartNew();
+                while (!replacement.HasExited && timer.ElapsedMilliseconds < 60000)
+                {
+                    if (File.Exists(readyPath) && new FileInfo(readyPath).Length < 256)
+                    {
+                        try
+                        {
+                            LauncherUpdateFileSystem.RequirePlainPath(readyPath);
+                            if (File.ReadAllText(readyPath, Encoding.UTF8) == expectedReady && !replacement.HasExited)
+                            {
+                                LauncherUpdateFileSystem.RequireContent(request.TargetPath, request.ExpectedNewSha256, request.ExpectedNewSize);
+                                LauncherUpdateFileSystem.RequireContent(backupPath, request.ExpectedCurrentSha256, -1);
+                                TryDeleteFile(backupPath);
+                                TryDeleteFile(readyPath);
+                                return;
+                            }
+                        }
+                        catch (IOException) { /* The new process may still have the receipt open. */ }
+                    }
                     Thread.Sleep(100);
                 }
-                if (!ready) throw new InvalidOperationException("新版启动器未完成界面启动，正在恢复旧版。");
+                throw new InvalidOperationException("新版启动器未完成界面启动。");
             }
             catch
             {
-                if (replacement != null && !replacement.HasExited) {
-                    replacement.Kill();
-                    replacement.WaitForExit(5000);
-                }
-                if (replaced && File.Exists(backupPath))
+                if (replacement != null && !replacement.HasExited)
                 {
-                    LauncherUpdateFileSystem.RestoreBackup(request.TargetPath, backupPath);
+                    try { replacement.Kill(); }
+                    catch (InvalidOperationException) { if (!replacement.HasExited) throw; }
+                    if (!replacement.WaitForExit(5000))
+                        throw new InvalidOperationException("新版启动器未能退出，已保留备份。");
                 }
+                if (replaced)
+                    LauncherUpdateFileSystem.RestoreBackup(request.TargetPath, backupPath,
+                        request.ExpectedCurrentSha256, request.ExpectedNewSha256);
+                // Never launch the failed image or a target re-read from a mutable request.
+                using (StartVerified(request.TargetPath, request.ExpectedCurrentSha256, -1, SkipUpdateArgument, null)) { }
                 throw;
             }
             finally
             {
                 if (replacement != null) replacement.Dispose();
                 TryDeleteFile(stagingPath);
-                TryDeleteFile(requestFullPath + ".ready");
-            }
-        }
-
-        private static void ValidateApplyRequest(LauncherApplyUpdateRequest request, string requestPath)
-        {
-            if (request == null || request.SchemaVersion != 1 || request.OldProcessId <= 0 ||
-                request.ExpectedNewSize < LauncherUpdateManifest.MinimumExecutableBytes ||
-                request.ExpectedNewSize > LauncherUpdateManifest.MaximumExecutableBytes ||
-                !IsSha256(request.ExpectedCurrentSha256) || !IsSha256(request.ExpectedNewSha256))
-            {
-                throw new InvalidOperationException("启动器更新请求内容无效。");
-            }
-
-            request.TargetPath = Path.GetFullPath(request.TargetPath);
-            request.HelperPath = Path.GetFullPath(request.HelperPath);
-            string currentExecutable = GetCurrentExecutablePath();
-            if (!String.Equals(request.HelperPath, currentExecutable, StringComparison.OrdinalIgnoreCase) ||
-                !IsStrictChildPath(request.HelperPath, UpdatesDirectory) ||
-                !IsStrictChildPath(requestPath, UpdatesDirectory) ||
-                !String.Equals(Path.GetExtension(request.TargetPath), ".exe", StringComparison.OrdinalIgnoreCase) ||
-                !File.Exists(request.HelperPath) || !File.Exists(request.TargetPath) ||
-                IsReparsePoint(request.HelperPath) || IsReparsePoint(request.TargetPath))
-            {
-                throw new InvalidOperationException("启动器更新目标或替换程序不安全。");
-            }
-            FileInfo helper = new FileInfo(request.HelperPath);
-            if (helper.Length != request.ExpectedNewSize ||
-                !String.Equals(
-                    ComputeFileSha256(request.HelperPath),
-                    request.ExpectedNewSha256,
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("新版启动器未通过更新前校验。");
-            }
-        }
-
-        private static void TryRestartValidatedTarget(string requestPath)
-        {
-            try
-            {
-                string requestFullPath = Path.GetFullPath(requestPath);
-                if (!IsStrictChildPath(requestFullPath, UpdatesDirectory) || !File.Exists(requestFullPath))
-                {
-                    return;
-                }
-                JavaScriptSerializer serializer = new JavaScriptSerializer();
-                LauncherApplyUpdateRequest request = serializer.Deserialize<LauncherApplyUpdateRequest>(
-                    File.ReadAllText(requestFullPath, Encoding.UTF8));
-                if (request == null || !IsSha256(request.ExpectedCurrentSha256) ||
-                    !IsSha256(request.ExpectedNewSha256) || String.IsNullOrWhiteSpace(request.TargetPath))
-                {
-                    return;
-                }
-                string targetPath = Path.GetFullPath(request.TargetPath);
-                if (!File.Exists(targetPath) || IsReparsePoint(targetPath) ||
-                    !String.Equals(Path.GetExtension(targetPath), ".exe", StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-                string actual = ComputeFileSha256(targetPath);
-                if (!String.Equals(actual, request.ExpectedCurrentSha256, StringComparison.OrdinalIgnoreCase) &&
-                    !String.Equals(actual, request.ExpectedNewSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-                ProcessStartInfo startInfo = new ProcessStartInfo();
-                startInfo.FileName = targetPath;
-                startInfo.Arguments = SkipUpdateArgument;
-                startInfo.WorkingDirectory = Path.GetDirectoryName(targetPath);
-                startInfo.UseShellExecute = false;
-                Process.Start(startInfo);
-            }
-            catch
-            {
             }
         }
 
@@ -524,7 +511,7 @@ namespace DflPtWebUi.Launcher
         private static HttpWebRequest CreateRequest(Uri uri, int timeout, int readWriteTimeout)
         {
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(uri);
-            request.AllowAutoRedirect = true;
+            request.AllowAutoRedirect = false;
             request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             request.Timeout = timeout;
             request.ReadWriteTimeout = readWriteTimeout;
@@ -643,11 +630,6 @@ namespace DflPtWebUi.Launcher
             }
         }
 
-        private static bool IsReparsePoint(string path)
-        {
-            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
-        }
-
         private static string GetCurrentExecutablePath()
         {
             return Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
@@ -728,6 +710,7 @@ namespace DflPtWebUi.Launcher
     internal sealed class LauncherApplyUpdateRequest
     {
         public int SchemaVersion { get; set; }
+        public string ManifestJson { get; set; }
         public string TargetPath { get; set; }
         public string HelperPath { get; set; }
         public int OldProcessId { get; set; }

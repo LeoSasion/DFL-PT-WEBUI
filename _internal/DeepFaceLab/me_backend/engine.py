@@ -184,7 +184,7 @@ class MEEngine:
             self.scaler.update(new_scale=max(self.scaler.get_scale() / 2., 1.))
         raise RuntimeError('AMP retry loop did not complete')
 
-    def train_step(self, source, destination, profiler=None):
+    def validate_training_precision(self):
         if getattr(self, '_inference_only', False):
             raise RuntimeError('Load with training=True before resuming training')
         if (self.config.use_fp16 or self.config.use_bf16) and self.device.type != 'cuda':
@@ -195,6 +195,9 @@ class MEEngine:
                     if not torch.cuda.is_bf16_supported(including_emulation=False):
                         raise ValueError('Selected GPU does not support BF16; select FP32')
             self._training_precision_checked = True
+
+    def train_step(self, source, destination, profiler=None):
+        self.validate_training_precision()
         if profiler is not None:
             if len(self.device_ids) > 1:
                 raise ValueError('Stage profiling currently supports one GPU')

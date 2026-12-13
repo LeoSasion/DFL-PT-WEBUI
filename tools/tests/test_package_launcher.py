@@ -80,6 +80,24 @@ THE SOFTWARE.
 
 
 class PayloadBoundaryTests(unittest.TestCase):
+    def test_policy_and_verifier_are_bound_to_the_standalone_executable(self):
+        policy = self.root / "launcher/update-signing-policy.json"
+        policy.parent.mkdir()
+        policy.write_bytes(b"test policy")
+        embedded = [{"resourceName": "DflPtWebUi.Launcher.Ed25519", "size": 4885392, "sha256": PACKAGER.VERIFIER_SHA},
+                    {"resourceName": "DflPtWebUi.Launcher.UpdatePolicy", "size": policy.stat().st_size,
+                     "sha256": PACKAGER.digest_file(policy)}]
+        inspection = {**self.inspection, "resources": embedded + self.inspection["resources"]}
+        filtered, verified = PACKAGER.verify_update_resources(self.root, inspection)
+        self.assertEqual(filtered, self.inspection)
+        self.assertEqual(verified, embedded)
+        with self.assertRaisesRegex(PACKAGER.PackageError, "missing"):
+            PACKAGER.verify_update_resources(self.root, self.inspection)
+        for item in embedded:
+            with self.subTest(item=item["resourceName"]), patch.dict(item, sha256="a"*64):
+                with self.assertRaisesRegex(PACKAGER.PackageError, "stale"):
+                    PACKAGER.verify_update_resources(self.root, inspection)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -230,6 +248,7 @@ class SourceAndPublicationTests(unittest.TestCase):
         inspection = fixture_inspection(payload)
         output = self.root / "release-output/launcher-v0.1.2-preview"
         with patch.object(PACKAGER, "inspect_assembly", return_value=inspection), \
+                patch.object(PACKAGER, "verify_update_resources", return_value=(inspection, [])), \
                 patch.object(PACKAGER, "payload_sources", return_value=payload), \
                 patch.object(PACKAGER, "verify_build_receipt", return_value=[]), \
                 patch.object(PACKAGER, "notices", return_value=[]):
@@ -254,7 +273,8 @@ class CompilerReceiptTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for relative in ["launcher/host/Program.cs", "launcher/host/AssemblyInfo.cs",
+        for relative in ["launcher/host/Program.cs", "launcher/host/AssemblyInfo.cs", "release/version.json",
+                         "launcher/prepare-update-verifier.ps1", "launcher/update-signing-policy.json",
                          "launcher/host/app.manifest", "launcher/build-host.ps1",
                          "launcher/ui/package.json", "launcher/ui/package-lock.json",
                          "launcher/ui/vite.config.mjs", "launcher/ui/index.html",
@@ -286,6 +306,9 @@ class CompilerReceiptTests(unittest.TestCase):
     def test_current_compiler_receipt_covers_host_and_ui_inputs(self):
         checked = PACKAGER.verify_build_receipt(self.root, self.executable, self.build_id)
         self.assertEqual({item["path"] for item in checked}, set(PACKAGER.build_source_paths(self.root)))
+        (self.root / "release/version.json").write_text("changed")
+        with self.assertRaises(PACKAGER.PackageError):
+            PACKAGER.verify_build_receipt(self.root, self.executable, self.build_id)
 
     def test_omitted_host_file_does_not_certify_executable(self):
         self.receipt["sources"] = [item for item in self.receipt["sources"]

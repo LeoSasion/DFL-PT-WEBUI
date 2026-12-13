@@ -3,6 +3,8 @@ import { sha256File } from "./hash-file.mjs";
 import { lstat, readFile, realpath, readdir } from "node:fs/promises";
 import path from "node:path";
 import { PATHS, assertWithin, pathExists } from "./paths.mjs";
+import { TAE_VAE_SHA256 } from "./tae-weights.mjs";
+import { frameParts } from "./merge-sequence.mjs";
 
 const JOB_ID = /^[a-z0-9][a-z0-9-]{5,63}$/i;
 const HASH = /^[a-f0-9]{64}$/;
@@ -45,7 +47,10 @@ async function verifyFile(target, expectedHash) {
   if (!info?.isFile() || info.isSymbolicLink()) throw new MergePreviewError("小样图像缺失或路径已变化");
   try { assertWithin(await realpath(PATHS.workspaceRoot), await realpath(target), "小样成员"); }
   catch { throw new MergePreviewError("小样成员超出当前项目"); }
-  if (await sha256File(target) !== expectedHash) throw new MergePreviewError("小样素材或结果已变化，请重新生成独立小样", "MERGE_PREVIEW_SOURCE_CHANGED");
+  const digest = await sha256File(target);
+  const after = await lstat(target).catch(() => null);
+  if (digest !== expectedHash || !after || ["dev", "ino", "size", "mtimeMs", "ctimeMs"].some(key => info[key] !== after[key]))
+    throw new MergePreviewError("小样素材或结果已变化，请重新生成独立小样", "MERGE_PREVIEW_SOURCE_CHANGED");
   return target;
 }
 
@@ -58,38 +63,103 @@ async function loadAudit(jobId) {
   let audit;
   try { audit = JSON.parse(await readFile(auditPath, "utf8")); } catch { throw new MergePreviewError("小样回执无法读取"); }
   const preview = audit?.preview;
-  if (audit.kind !== "merge-quality-audit" || preview?.kind !== "bounded-independent-preview"
+  if (audit?.kind !== "merge-quality-audit" || preview?.kind !== "bounded-independent-preview"
     || !Number.isInteger(preview.frameStart) || preview.frameStart < 1
     || !Number.isInteger(preview.frameCount) || preview.frameCount < 1 || preview.frameCount > 20
     || !Array.isArray(audit.frames) || audit.frames.length !== preview.frameCount
+    || audit.frames.some(frame => !IMAGE_NAME.test(frame?.file ?? "") || !Array.isArray(frame.alignments))
+    || new Set(audit.frames.map(frame => path.parse(frame.file).name.toLowerCase())).size !== preview.frameCount
     || !["prepared", "complete", "incomplete", "failed"].includes(audit.status)) throw new MergePreviewError("小样回执范围或状态无效");
+  // Only the original ME workflow emitted untyped receipts.
+  if (preview.modelClass === undefined && preview.checkpoint === undefined && preview.vaeSha256 === undefined) {
+    preview.modelClass = "ME";
+    preview.checkpoint = "me.pt";
+  }
+  if (!["ME", "TAE"].includes(preview.modelClass) || preview.checkpoint !== preview.modelClass.toLowerCase() + ".pt"
+      || (preview.modelClass === "ME" && preview.vaeSha256 !== undefined)
+      || (preview.modelClass === "TAE" && (preview.vaeSha256 !== TAE_VAE_SHA256
+        || !Number.isInteger(preview.checkpointIteration) || preview.checkpointIteration < 0
+        || !HASH.test(preview.alignedInventorySha256 ?? ""))))
+    throw new MergePreviewError("小样模型族、检查点或编码器记录无效");
   return { directory, audit };
 }
 
-export async function inspectMergePreview(jobId) {
-  const { directory, audit } = await loadAudit(jobId);
-  const entries = await readdir(path.join(PATHS.workspaceRoot, "data_dst"), { withFileTypes: true });
-  // Python pathex uses Unicode code-point lexical order, rather than numeric or
-  // locale sorting; preserve the same explicit frame window across both layers.
+async function imageInventory(directory, frameOrder) {
+  const info = await lstat(directory).catch(() => null);
+  if (!info?.isDirectory() || info.isSymbolicLink()) throw new MergePreviewError("小样素材目录缺失或路径已变化");
+  try { assertWithin(await realpath(PATHS.workspaceRoot), await realpath(directory), "小样素材目录"); }
+  catch { throw new MergePreviewError("小样素材目录超出当前项目"); }
+  const entries = await readdir(directory, { withFileTypes: true });
+  // Compare by Unicode code point as in Python, not by the host locale.
   const compareNames = (left, right) => {
     const a = [...left].map(char => char.codePointAt(0)), b = [...right].map(char => char.codePointAt(0));
     for (let index = 0; index < Math.min(a.length, b.length); index++) if (a[index] !== b[index]) return a[index] - b[index];
     return a.length - b.length;
   };
-  const names = entries.filter(entry => entry.isFile() && IMAGE_NAME.test(entry.name)).map(entry => entry.name).sort(compareNames);
+  const numeric = frameOrder === "numeric-stem-v1";
+  const names = entries.filter(entry => entry.isFile() && IMAGE_NAME.test(entry.name)
+    && (!numeric || !entry.name.startsWith("."))).map(entry => entry.name);
+  if (numeric) {
+    const parts = new Map(names.map(name => [name, frameParts(name)]));
+    names.sort((left, right) => {
+      const a = parts.get(left), b = parts.get(right);
+      for (let i = 0; i < Math.min(a.length, b.length); i++) {
+        if (i % 2 && a[i].length !== b[i].length) return a[i].length - b[i].length;
+        if (a[i] !== b[i]) return compareNames(a[i], b[i]);
+      }
+      return a.length - b.length;
+    });
+  } else names.sort(compareNames);
   const inventoryHash = createHash("sha256").update(names.join("\n"), "utf8").digest("hex");
+  return { names, inventoryHash };
+}
+
+async function verifyModel(preview) {
+  if (typeof preview.modelName !== "string" || /[/\\:*?"<>|\u0000-\u001f]/.test(preview.modelName)
+      || !preview.modelName.trim() || /[. ]$/.test(preview.modelName)) throw new MergePreviewError("小样模型记录无效");
+  const root = path.join(PATHS.workspaceRoot, "model");
+  const model = assertWithin(root, path.join(root, preview.modelName));
+  for (const directory of [root, model]) {
+    const info = await lstat(directory).catch(() => null);
+    if (!info?.isDirectory() || info.isSymbolicLink()) throw new MergePreviewError("小样模型目录缺失或路径已变化");
+  }
+  await verifyFile(path.join(model, preview.checkpoint), preview.modelSha256);
+  if (preview.modelClass === "TAE") {
+    const file = path.join(model, "metadata.json");
+    const info = await lstat(file).catch(() => null);
+    const metadata = info?.isFile() && !info.isSymbolicLink() && info.size <= 65536
+      ? await readFile(file, "utf8").then(JSON.parse).catch(() => null) : null;
+    if (metadata?.model_class !== "TAE" || (metadata.modelClass !== undefined && metadata.modelClass !== "TAE")
+        || metadata.checkpoint !== preview.checkpoint || metadata.name !== preview.modelName
+        || metadata.iteration !== preview.checkpointIteration || metadata.vae_sha256 !== preview.vaeSha256)
+      throw new MergePreviewError("TAEQI2.1 模型或编码器已变化，请重新生成小样", "MERGE_PREVIEW_SOURCE_CHANGED");
+  }
+}
+
+export async function inspectMergePreview(jobId) {
+  const { directory, audit } = await loadAudit(jobId);
+  const sourcePath = path.join(PATHS.workspaceRoot, "data_dst");
+  const { names, inventoryHash } = await imageInventory(sourcePath, audit.preview.frameOrder);
   if (names.length !== audit.preview.totalSourceFrames || inventoryHash !== audit.preview.sourceFrameInventorySha256
+      || audit.preview.frameStart - 1 + audit.preview.frameCount > names.length
       || names.slice(audit.preview.frameStart - 1, audit.preview.frameStart - 1 + audit.preview.frameCount).some((name, index) => name !== audit.frames[index]?.file)) throw new MergePreviewError("DST 帧清单或小样范围已变化，请重新生成小样", "MERGE_PREVIEW_SOURCE_CHANGED");
-  if (typeof audit.preview.modelName !== "string" || /[/\\:*?"<>|\u0000-\u001f]/.test(audit.preview.modelName) || !audit.preview.modelName.trim()) throw new MergePreviewError("小样模型记录无效");
-  await verifyFile(assertWithin(PATHS.workspaceRoot, path.join(PATHS.workspaceRoot, "model", audit.preview.modelName, "me.pt")), audit.preview.modelSha256);
+  await verifyModel(audit.preview);
+  const timeline = path.join(sourcePath, "frames.timeline.json");
+  if (audit.timeline?.status === "bound") await verifyFile(timeline, audit.timeline.sha256);
+  if (audit.timeline?.status === "missing-timeline" && await pathExists(timeline))
+    throw new MergePreviewError("DST 时间轴已变化，请重新生成小样", "MERGE_PREVIEW_SOURCE_CHANGED");
   if (typeof audit.preview.alignedPath !== "string") throw new MergePreviewError("小样人脸集记录无效");
   const alignedPath = assertWithin(PATHS.workspaceRoot, path.resolve(PATHS.workspaceRoot, audit.preview.alignedPath), "小样人脸集");
+  if (audit.preview.alignedInventorySha256 !== undefined &&
+      (await imageInventory(alignedPath)).inventoryHash !== audit.preview.alignedInventorySha256)
+    throw new MergePreviewError("小样人脸集清单已变化，请重新生成小样", "MERGE_PREVIEW_SOURCE_CHANGED");
   const items = [];
   for (const frame of audit.frames) {
     await verifyImage(path.join(PATHS.workspaceRoot, "data_dst"), frame.file, frame.sourceSha256);
     for (const alignment of frame.alignments ?? []) {
       if (alignment.storage !== "plain") throw new MergePreviewError("小样必须使用解包后的人脸集");
       await verifyImage(alignedPath, alignment.file, alignment.sha256);
+      if (alignment.reviewedMask) await verifyFile(path.join(alignedPath, "mask-assist-provenance.json"), alignment.reviewedReceiptSha256);
     }
     const resultName = `${path.parse(frame.file).name}.png`;
     const complete = HASH.test(frame.outputSha256 ?? "") && HASH.test(frame.outputMaskSha256 ?? "");

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseVersion as versionSource } from "../release/version.mjs";
+import { checkLauncherChannel, launcherVersionNumber } from "./launcher-release.mjs";
 
 const toolsRoot = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(toolsRoot, "..");
@@ -14,8 +15,9 @@ if (!/^\d+\.\d+\.\d+$/.test(versionSource.nodeVersion)) {
   throw new Error("release/version.json has an invalid Node version");
 }
 
-const [assemblyInfo, channel, installer, launcherBat, webuiPackage, appServer] = await Promise.all([
+const [assemblyInfo, constants, channel, installer, launcherBat, webuiPackage, appServer] = await Promise.all([
   read("launcher/host/AssemblyInfo.cs"),
+  read("launcher/host/LauncherConstants.cs"),
   read("launcher/update-channel.json").then(JSON.parse),
   read("webui/scripts/install-node.ps1"),
   read("启动 WebUI.bat"),
@@ -24,21 +26,20 @@ const [assemblyInfo, channel, installer, launcherBat, webuiPackage, appServer] =
 ]);
 
 const errors = [];
-const assemblyVersion = `${(versionSource.launcherVersion || versionSource.version).split('-')[0]}.0`;
+const assemblyVersion = `${launcherVersionNumber(versionSource.launcherVersion)}.0`;
 if (!assemblyInfo.includes(`AssemblyVersion("${assemblyVersion}")`)) {
   errors.push(`launcher AssemblyVersion must be ${assemblyVersion}`);
 }
 if (!assemblyInfo.includes(`AssemblyFileVersion("${assemblyVersion}")`)) {
   errors.push(`launcher AssemblyFileVersion must be ${assemblyVersion}`);
 }
-if (channel.version !== (versionSource.launcherVersion || versionSource.version)) {
-  errors.push(`launcher/update-channel.json version must match launcherVersion`);
+try {
+  checkLauncherChannel(channel, versionSource.launcherVersion, constants);
+} catch (error) {
+  errors.push(error.message);
 }
 if (versionSource.product !== "DFL-PT-WEBUI") {
   errors.push("release/version.json product must be DFL-PT-WEBUI");
-}
-if (channel.enabled !== false || !Array.isArray(channel.sources) || channel.sources.length !== 0) {
-  errors.push("the local repository must keep launcher updates disabled with no published sources");
 }
 if (!assemblyInfo.includes('AssemblyProduct("DFL-PT-WEBUI Launcher")')) {
   errors.push("launcher AssemblyProduct must be DFL-PT-WEBUI Launcher");
@@ -68,7 +69,8 @@ if (errors.length) {
   process.exitCode = 1;
 } else {
   console.log(
-    `version check passed: product ${versionSource.version}, Node ${versionSource.nodeVersion}, `
+    `version check passed: product ${versionSource.version}, launcher ${versionSource.launcherVersion}, `
+      + `assembly ${assemblyVersion}, Node ${versionSource.nodeVersion}, `
       + `pnpm ${versionSource.pnpmVersion}`,
   );
 }

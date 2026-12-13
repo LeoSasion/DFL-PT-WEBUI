@@ -111,6 +111,23 @@ def nested_keys(value, prefix=""):
 
 
 class EngineTests(unittest.TestCase):
+    def test_queued_snapshot_is_independent_of_next_update(self):
+        worker = engine()
+        worker.train_step(batch(1), batch(2))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "tae.pt"
+            state = {"position": [1]}
+            write = worker.prepare_save(path, state)
+            state["position"][0] = 2
+            worker.train_step(batch(3), batch(4))
+            write()
+            resumed = TAEEngine.load(path, "cpu", vae=TinyFrozenVAE())
+            self.assertEqual(resumed.iteration, 1)
+            self.assertEqual(resumed.data_state, {"position": [1]})
+            resumed.train_step(batch(3), batch(4))
+            for first, second in zip(worker.network.parameters(), resumed.network.parameters()):
+                torch.testing.assert_close(first, second, rtol=0, atol=0)
+
     def test_inference_mapping_does_not_pin_checkpoint_or_load_mutable_adam_state(self):
         worker = engine()
         worker.train_step(batch(11), batch(12))

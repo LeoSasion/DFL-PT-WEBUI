@@ -231,10 +231,49 @@ class LandmarkPredictor:
     def _tensor(self, rgb, imagenet=True):
         x = torch.from_numpy(np.ascontiguousarray(rgb)).permute(2, 0, 1).float().to(self.device) / 255
         if imagenet:
-            x = (x - x.new_tensor([.485, .456, .406])[:, None, None]) / x.new_tensor([.229, .224, .225])[:, None, None]
+            x = self._normalize_imagenet(x)
         else:
             x = x * 2 - 1
         return x[None]
+
+    @staticmethod
+    def _normalize_imagenet(x):
+        return (x - x.new_tensor([.485, .456, .406])[:, None, None]) / x.new_tensor([.229, .224, .225])[:, None, None]
+
+    @torch.inference_mode()
+    def predict_tufa_pairs(self, faces_bgr, audit):
+        """Run both native prompts on the same upright crops and encoder features."""
+        if self.model_id != "tufa68" or audit.model_id != "tufa98" or audit.model is not self.model:
+            raise ValueError("TUFA batch requires a shared 68/98 network")
+        if not faces_bgr:
+            return []
+        crops, geometry = [], []
+        for image, rect in faces_bgr:
+            box = validate_box(rect)
+            crop, trans = self.geometry.crop_img(image, box, torch.from_numpy)
+            crops.append(crop)
+            geometry.append((image, box, trans))
+        x = torch.cat(crops).to(self.device).permute(0, 3, 1, 2).float() / 255
+        x = self._normalize_imagenet(x)
+        # The verified Face_prompt forward uses independent self-attention
+        # per topology. Concatenating prompts would change the model.
+        features, position = self.model.Encoder(x)
+        def decode(prompt):
+            query = self.model.query_gen(prompt * 2.0 - 1.0).expand(len(crops), -1, -1)
+            decoded = self.model.Decoder(features, position, query)
+            return self.model.Linear(decoded)[:, -1] * 256
+        alignment, native = decode(self.prompt), decode(audit.prompt)
+        if alignment.shape != (len(crops), 68, 2) or native.shape != (len(crops), 98, 2):
+            raise ValueError("TUFA changed native landmark count")
+        results = []
+        for (image, box, trans), p68, p98 in zip(geometry, alignment.cpu().numpy(), native.cpu().numpy()):
+            inverse = cv2.invertAffineTransform(trans)
+            points = transform_points(p68, inverse).astype(np.float32)
+            if not np.isfinite(points).all():
+                raise ValueError("Invalid TUFA68 native landmarks")
+            record = audit._record(image, box, trans, p98, transform_points(p98, inverse))
+            results.append((points, record))
+        return results
 
     def predict(self, image, box_xyxy):
         if isinstance(image, (str, Path)):
@@ -283,6 +322,9 @@ class LandmarkPredictor:
                     output, _, _, _ = self.model(x)
                     points = regression_denormalize(output[9][0]).cpu().numpy()
             original = transform_points(points, cv2.invertAffineTransform(trans))
+        return self._record(rgb, box, trans, points, original)
+
+    def _record(self, rgb, box, trans, points, original):
         if np.asarray(original).shape != (self.count, 2) or not np.isfinite(original).all():
             raise ValueError("Model returned invalid native landmark points")
         inverse = cv2.invertAffineTransform(np.asarray(trans, dtype=np.float64))

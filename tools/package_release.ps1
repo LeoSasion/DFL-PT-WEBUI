@@ -3,6 +3,7 @@ param(
     [ValidateSet('preview', 'build')][string]$Command = 'preview',
     [ValidateSet('source', 'portable', 'both')][string]$Kind = 'source',
     [ValidateSet('bundled', 'download')][string]$Weights = 'bundled',
+    [ValidateSet('cu126', 'cu128')][string]$CudaRuntime = 'cu128',
     [string]$OutputDirectory = '',
     [string]$Ref = 'HEAD',
     [string]$SourceCommit = '',
@@ -24,21 +25,15 @@ if ($RarExe -or $OutputPath -or $PortableNodeModulesPath) {
     throw 'The recursive RAR/external node_modules API is retired. Use -Command build -Kind source|portable|both -OutputDirectory release-output. Archives contain a Git snapshot and explicit runtime files, never .git or private workspaces.'
 }
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repositoryRoot 'release-output' }
-$pythonCandidates = @(
-    (Join-Path $repositoryRoot '_internal/python_base/python.exe'),
-    (Join-Path $repositoryRoot '.venv/Scripts/python.exe')
-)
-$python = $null
-foreach ($candidate in $pythonCandidates) {
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $python = $candidate; break }
+$python = Join-Path $repositoryRoot '.venv/Scripts/python.exe'
+if ($Kind -eq 'source' -and -not (Test-Path -LiteralPath $python -PathType Leaf)) {
+    $python = Join-Path $repositoryRoot '_internal/python_base/python.exe'
 }
-if (-not $python) {
-    $available = Get-Command python.exe -ErrorAction SilentlyContinue
-    if ($available) { $python = $available.Source }
+if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+    throw 'The project Python is missing. Portable preview/build requires .venv/Scripts/python.exe.'
 }
-if (-not $python) { throw 'Python 3.12 or newer is required to run tools/build-release.py.' }
 $releaseArguments = @((Join-Path $PSScriptRoot 'build-release.py'), $Command, '--kind', $Kind,
-    '--weights', $Weights, '--ref', $Ref, '--output-dir', $OutputDirectory)
+    '--weights', $Weights, '--cuda-runtime', $CudaRuntime.ToLowerInvariant(), '--ref', $Ref, '--output-dir', $OutputDirectory)
 if ($SourceCommit) { $releaseArguments += @('--source-commit', $SourceCommit) }
 if ($SourceRepository) { $releaseArguments += @('--source-repository', $SourceRepository) }
 if ($Command -eq 'build') {
@@ -50,5 +45,5 @@ if ($Command -eq 'build') {
 } elseif ($ForcePlan) {
     throw '-ForcePlan requires -WritePlan.'
 }
-& $python @releaseArguments
+& $python -I -B @releaseArguments
 if ($LASTEXITCODE -ne 0) { throw "Release $Command failed with exit code $LASTEXITCODE." }

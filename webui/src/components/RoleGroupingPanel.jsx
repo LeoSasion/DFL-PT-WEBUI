@@ -150,7 +150,7 @@ export function RoleGroupingPanel({ side, workspaceKey, refreshVersion, onError,
     <p className="role-help">{t("选择一个或多个属于目标角色的分组；可逐张取消误分图片。只在本机分析，原始视频和源帧保持不变。")}{data ? <span>{t("页面切换会保留本次复核；分配前会再次检查素材。")}</span> : null}</p>
     {result ? <div className="role-result" role="status"><strong>{result.name} · {result.targetSide.toUpperCase()} · {result.keptCount} {t("张")}</strong>
       <button type="button" className="button secondary" onClick={() => onNavigateDataset(result.targetSide,null)}>{t("查看数据集")}</button>
-      <button type="button" className="button secondary" onClick={() => onOpenCommand("train.me")}>{t("下一步：训练")}</button>
+      <button type="button" className="button secondary" onClick={() => onOpenCommand("train")}>{t("下一步：训练")}</button>
       {result.assignmentToken ? <button type="button" className="text-button" disabled={busy} onClick={() => setRestoreTarget({token:result.assignmentToken,name:result.name,targetSide:result.targetSide})}>{t("恢复此次分配")}</button> : <button type="button" className="text-button" onClick={() => onNavigateDataset(side,{recovery:true})}>{t("打开恢复区")}</button>}
     </div> : null}
     {busy ? <LoadingProgress compact inline={phase === "analyze"} rememberDuration={phase !== "analyze"} label={phaseLabel} /> : null}

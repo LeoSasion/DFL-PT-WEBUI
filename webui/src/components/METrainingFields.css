@@ -15,6 +15,10 @@
 .me-config-note { margin: 0; padding: 10px 12px; border-left: 2px solid var(--border-strong); background: var(--surface-2); color: var(--text-soft); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .me-config-note.is-warning { border-color: var(--amber); color: var(--amber); }
 .me-basic-fields { margin-block: 4px; }
+.tae-weight-check { min-width: 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; color: var(--text-soft); }
+.tae-weight-check > div { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.tae-weight-check summary, .tae-weight-check a { color: var(--green); cursor: pointer; }
+.tae-weight-check p { margin: 6px 0; }
 .me-config-group { min-width: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
 .me-config-group > summary { display: flex; align-items: center; gap: 8px; padding: 12px; list-style: none; }
 .me-config-group > summary::-webkit-details-marker { display: none; }

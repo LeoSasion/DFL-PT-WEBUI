@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,6 +12,7 @@ test("ME backup manager accepts only a project model and a fixed restore command
   try {
     const model = path.join(root, "model", "人物 A");
     await mkdir(model, { recursive: true });
+    await writeFile(path.join(model, "me.pt"), "synthetic ME");
     const resolvedModel = await realpath(model);
     const calls = [];
     const manager = new ModelBackupManager({ workspaceRoot: root, python: "python.exe", meMain: "me.py",
@@ -33,6 +34,89 @@ test("ME backup manager accepts only a project model and a fixed restore command
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("TAE backup commands require unambiguous local family evidence and use the TAE entry only", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "tae-backup-manager-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const model = path.join(root, "model", "人物 T");
+  await mkdir(model, { recursive: true });
+  const calls = [];
+  const manager = new ModelBackupManager({ workspaceRoot: root, meMain: "me.py", taeMain: "tae.py",
+    executor: async (_executable, args) => {
+      calls.push(args);
+      return { stdout: JSON.stringify(args[1] === "list-backups" ? { backups: [] } : { restoredIteration: 7 }) };
+    } });
+  const backupId = "manual/iter-00000007-1234567890123456789";
+  await assert.rejects(manager.list("人物 T"), { code: "MODEL_FAMILY_MISMATCH" });
+  await writeFile(path.join(model, "tae.pt"), "synthetic TAE");
+  await writeFile(path.join(model, "metadata.json"), "{");
+  assert.deepEqual(await manager.list("人物 T"), { backups: [] });
+  await writeFile(path.join(model, "metadata.json"), JSON.stringify({ model_class: "TAE", checkpoint: "tae.pt" }));
+  assert.equal((await manager.restore("人物 T", backupId, "TAE")).restoredIteration, 7);
+  await assert.rejects(manager.restore("人物 T", backupId, "ME"), { code: "MODEL_FAMILY_MISMATCH" });
+  await assert.rejects(manager.list("人物 T", "../../other.py"), { code: "MODEL_FAMILY_INVALID" });
+  await writeFile(path.join(model, "me.pt"), "synthetic ME");
+  await assert.rejects(manager.restore("人物 T", backupId), { code: "MODEL_FAMILY_MISMATCH" });
+  const directory = await realpath(model);
+  assert.deepEqual(calls, [
+    ["tae.py", "list-backups", "--model", directory],
+    ["tae.py", "restore-backup", "--model", directory, "--backup-id", backupId],
+  ]);
+});
+
+test("TAE recovery journal permits recovery without primary files but never selects ME", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "tae-restore-journal-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const model = path.join(root, "model", "pending");
+  await mkdir(model, { recursive: true });
+  const calls = [];
+  const manager = new ModelBackupManager({ workspaceRoot: root, meMain: "me.py", taeMain: "tae.py",
+    executor: async (_executable, args) => {
+      calls.push(args.slice(0, 2));
+      return { stdout: "{}" };
+    } });
+  const id = "manual/iter-00000007-1234567890123456789";
+  const marker = path.join(model, ".tae-restore.json");
+  await writeFile(marker, "{");
+  await assert.rejects(manager.list("pending", "TAE"), { code: "MODEL_FAMILY_MISMATCH" });
+  await writeFile(marker, JSON.stringify({ version: 1, rollback: id, old: {},
+    new: { "tae.pt": "a".repeat(64), "metadata.json": "b".repeat(64) } }));
+  await manager.list("pending");
+  await manager.restore("pending", id, "TAE");
+  await assert.rejects(manager.restore("pending", id, "ME"), { code: "MODEL_FAMILY_MISMATCH" });
+  await writeFile(path.join(model, "me.pt"), "synthetic ME");
+  await assert.rejects(manager.list("pending"), { code: "MODEL_FAMILY_MISMATCH" });
+  assert.deepEqual(calls, [["tae.py", "list-backups"], ["tae.py", "restore-backup"]]);
+});
+
+test("ME recovery journal identifies the fixed entry and rejects mixed restore evidence", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "me-restore-journal-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const model = path.join(root, "model", "pending");
+  await mkdir(model, { recursive: true });
+  const calls = [];
+  const manager = new ModelBackupManager({ workspaceRoot: root, meMain: "me.py", taeMain: "tae.py",
+    executor: async (_executable, args) => {
+      calls.push(args.slice(0, 2));
+      return { stdout: "{}" };
+    } });
+  const id = "manual/iter-00000007-1234567890123456789";
+  const marker = path.join(model, ".me-restore.json");
+  const journal = { version: 1, rollback: id, old: {}, new: { "me.pt": "a".repeat(64) } };
+  await writeFile(marker, "{");
+  await assert.rejects(manager.list("pending", "ME"), { code: "MODEL_FAMILY_MISMATCH" });
+  await writeFile(marker, JSON.stringify(journal));
+  await manager.list("pending");
+  await manager.restore("pending", id, "ME");
+  await assert.rejects(manager.restore("pending", id, "TAE"), { code: "MODEL_FAMILY_MISMATCH" });
+  await writeFile(path.join(model, "me.pt"), "synthetic ME");
+  await writeFile(marker, JSON.stringify({ ...journal, old: { "tae.pt": "b".repeat(64) } }));
+  await assert.rejects(manager.list("pending"), { code: "MODEL_FAMILY_MISMATCH" });
+  await writeFile(marker, JSON.stringify(journal));
+  await writeFile(path.join(model, ".tae-restore.json"), "{");
+  await assert.rejects(manager.restore("pending", id), { code: "MODEL_FAMILY_MISMATCH" });
+  assert.deepEqual(calls, [["me.py", "list-backups"], ["me.py", "restore-backup"]]);
 });
 
 test("model backup HTTP restore requires a session and no active workspace job", async t => {

@@ -36,7 +36,7 @@ async function fixture(run) {
     await originalFs.mkdir(server, { recursive: true });
     await originalFs.cp(path.join(sourceWebui, "shared"), path.join(root, "webui", "shared"), { recursive: true });
     await originalFs.mkdir(aligned, { recursive: true });
-    for (const name of ["paths.mjs", "atomic-json.mjs", "progress-reader.mjs", "environment.mjs", "helper-process.mjs", "process-tree.mjs", "directory-files.mjs", "asset-manager.mjs"]) {
+    for (const name of ["paths.mjs", "atomic-json.mjs", "progress-reader.mjs", "environment.mjs", "helper-process.mjs", "process-tree.mjs", "directory-files.mjs", "hash-file.mjs", "asset-manager.mjs"]) {
       await originalFs.copyFile(path.join(sourceWebui, "server", name), path.join(server, name));
     }
     await originalFs.cp(path.join(sourceWebui, "python"), path.join(root, "webui", "python"), {
@@ -282,5 +282,35 @@ test("similarity review requires the originating workspace and complete dataset 
     await assert.rejects(manager.quarantineAlignedImages("src", [candidate], { review: { ...reviewOf(analysis), ...change } }),
       { code: "SIMILARITY_REVIEW_INVALID", status: 409 });
   }
+  assert.equal((await originalFs.readdir(aligned)).length, 4);
+}));
+
+test("audit isolation binds the reviewed page, workspace and selected bytes before any move", async () => fixture(async ({ root, aligned, manager }) => {
+  const page = await manager.auditAlignedAssets("src", { limit: 2 });
+  const names = page.items.map(item => item.name);
+  const review = { kind: "quality-audit", side: "src", workspaceKey: path.join(root, "workspace"), id: page.reviewId };
+  const move = (files, changes = {}) => manager.quarantineAlignedImages("src", files, { review: { ...review, ...changes } });
+  assert.equal(names.length, 2);
+  assert.match(review.id, /^[a-f0-9]{32}$/);
+  assert.ok(page.items.every(item => !item.reviewSha256));
+  for (const change of [{ side: "dst" }, { id: "" }, { workspaceKey: "other" }]) {
+    await assert.rejects(move(names, change), { code: "AUDIT_REVIEW_INVALID" });
+  }
+  await assert.rejects(move([names[0], names[0]]), { code: "AUDIT_REVIEW_INVALID" });
+  await assert.rejects(move(["0003.png"]), { code: "AUDIT_SELECTION_INVALID" });
+  const second = path.join(aligned, names[1]);
+  const bytes = await originalFs.readFile(second);
+  const changed = Buffer.from(bytes);
+  changed[10] ^= 1;
+  await originalFs.writeFile(second, changed);
+  await assert.rejects(move(names), { code: "AUDIT_IMAGE_CHANGED" });
+  assert.equal((await originalFs.readdir(aligned)).length, 4);
+  await originalFs.writeFile(second, bytes);
+  const receipt = await move(names);
+  assert.deepEqual(receipt.names, names);
+  assert.equal(receipt.recoverable, true);
+  await assert.rejects(move(names), { code: "AUDIT_REVIEW_INVALID" });
+  for (const name of names) await manager.restoreAlignedImage("src", receipt.token, encodeURIComponent(name));
+  assert.deepEqual(await originalFs.readFile(second), bytes);
   assert.equal((await originalFs.readdir(aligned)).length, 4);
 }));

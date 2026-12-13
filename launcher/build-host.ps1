@@ -243,6 +243,8 @@ if (-not (Test-Path -LiteralPath $PackagePath -PathType Leaf)) {
 
 Write-Step "Verifying WebView2 SDK SHA-256..."
 Assert-PackageHash -Path $PackagePath
+$UpdateVerifier = & (Join-Path $LauncherRoot 'prepare-update-verifier.ps1') -NoDownload:$NoDownload
+$UpdatePolicy = Join-Path $LauncherRoot 'update-signing-policy.json'
 
 $CoreAssembly = Join-Path $SdkRoot "lib\net462\Microsoft.Web.WebView2.Core.dll"
 $WpfAssembly = Join-Path $SdkRoot "lib\net462\Microsoft.Web.WebView2.Wpf.dll"
@@ -317,6 +319,9 @@ foreach ($runtimePackage in $UiRuntimePackages) {
 function Get-LauncherBuildSources {
     $buildSourceFiles = @(Get-ChildItem -LiteralPath $HostRoot -File) + @(
         (Get-Item -LiteralPath $PSCommandPath),
+        (Get-Item -LiteralPath $UpdatePolicy),
+        (Get-Item -LiteralPath (Join-Path $RepositoryRoot 'release/version.json')),
+        (Get-Item -LiteralPath (Join-Path $LauncherRoot 'prepare-update-verifier.ps1')),
         (Get-Item -LiteralPath (Join-Path $LauncherRoot 'ui\package.json')),
         (Get-Item -LiteralPath (Join-Path $LauncherRoot 'ui\package-lock.json')),
         (Get-Item -LiteralPath (Join-Path $LauncherRoot 'ui\vite.config.mjs')),
@@ -419,6 +424,7 @@ $references = @(
 )
 
 $payloadSources = @(
+    [PSCustomObject]@{ RelativePath = "licenses/BouncyCastle/LICENSE.md"; FilePath = $UpdateVerifier.License },
     [PSCustomObject]@{ RelativePath = "Microsoft.Web.WebView2.Core.dll"; FilePath = $CoreAssembly },
     [PSCustomObject]@{ RelativePath = "Microsoft.Web.WebView2.Wpf.dll"; FilePath = $WpfAssembly },
     [PSCustomObject]@{ RelativePath = "WebView2Loader.dll"; FilePath = $Loader },
@@ -512,7 +518,9 @@ try {
         "/out:$StagedOutputExe",
         "/win32manifest:$ManifestPath",
         "/win32icon:$IconPath",
-        "/resource:$PayloadManifestPath,DflPtWebUi.Launcher.Payload.Manifest"
+        "/resource:$PayloadManifestPath,DflPtWebUi.Launcher.Payload.Manifest",
+        "/resource:$UpdatePolicy,DflPtWebUi.Launcher.UpdatePolicy",
+        "/resource:$($UpdateVerifier.Assembly),DflPtWebUi.Launcher.Ed25519"
     )
     $compilerArguments += $references | ForEach-Object { "/reference:$_" }
     $compilerArguments += $payloadEntries | ForEach-Object { "/resource:$($_.FilePath),$($_.ResourceName)" }

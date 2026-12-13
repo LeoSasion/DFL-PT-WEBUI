@@ -346,6 +346,9 @@ async function uploadVideo(side, file, { replace = false, onProgress } = {}) {
 }
 
 export const runtimeApi = {
+  verifyTaeWeights: (path, options = {}) => request("/api/tools/tae-weights/verify", {
+    ...options, method: "POST", body: JSON.stringify({ path }),
+  }),
   imageServiceSettings: (options = {}) => request("/api/image-service/settings", options),
   saveImageServiceSettings: (data, options = {}) => request("/api/image-service/settings", {
     ...options, method: "PUT", body: JSON.stringify(data),
@@ -370,10 +373,11 @@ export const runtimeApi = {
   telemetry: (options = {}) => request("/api/telemetry", options),
   commands: (options = {}) => request("/api/commands", options),
   workspace: () => request("/api/workspace"),
-  modelBackups: (name, options = {}) => request(`/api/models/${encodeURIComponent(name)}/backups`, options),
-  restoreModelBackup: (name, backupId, options = {}) => request(
+  modelBackups: (name, { family, ...options } = {}) => request(
+    `/api/models/${encodeURIComponent(name)}/backups` + (family ? "?family=" + encodeURIComponent(family) : ""), options),
+  restoreModelBackup: (name, backupId, { family, ...options } = {}) => request(
     `/api/models/${encodeURIComponent(name)}/backups/restore`,
-    { ...options, method: "POST", body: JSON.stringify({ backupId }) },
+    { ...options, method: "POST", body: JSON.stringify({ backupId, family }) },
   ),
   revealWorkspace: () => request("/api/workspace/reveal", { method: "POST" }),
   assignRole: (side, data) => request(`/api/tools/assets/${side}/roles/assign`,{method:"POST",body:JSON.stringify(data)}),
@@ -383,6 +387,9 @@ export const runtimeApi = {
     `/api/system/storage?requiredBytes=${encodeURIComponent(requiredBytes)}`,
   ),
   diagnostics: () => request("/api/system/diagnostics"),
+  checkToolchain: () => withRequestDeadline(signal => request("/api/system/toolchain", {
+    method: "POST", body: "{}", signal,
+  }), { timeoutMs: 30000 }),
   release: (options = {}) => request("/api/system/release", options),
   prepareFeedback: ({ failureStep = "unknown" } = {}, options = {}) => request("/api/system/feedback", {
     ...options, method: "POST", body: JSON.stringify({ failureStep }),
@@ -424,7 +431,6 @@ export const runtimeApi = {
   recoverBestFaceset: (side, planId, dryRun, options = {}) => runOperation("best-faceset-recover", side, { planId, dryRun }, options),
   watchOperations,
   resumeOperation,
-  operation: (id, options = {}) => request(`/api/operations/${encodeURIComponent(id)}`, options),
   cancelOperation: (id, options = {}) => request(`/api/operations/${encodeURIComponent(id)}/cancel`, {
     ...options,
     method: "POST",

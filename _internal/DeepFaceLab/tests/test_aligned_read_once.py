@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from DFLIMG import DFLJPG
-from facelib import FaceType
+from facelib import FaceType, LandmarksProcessor
 from me_backend.data import _load_inventory, decode_aligned, read_aligned
 from me_backend.config import MEConfig
 from samplelib import Sample
@@ -167,6 +167,40 @@ def test_decoded_snapshot_has_no_long_lived_image_cache(tmp_path):
     # The explicitly supplied snapshot stays internally consistent with its bytes.
     for actual, expected in zip(read_aligned(path, config, decoded=decoded), first):
         np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("resolution", [128, 256])
+@pytest.mark.parametrize("mask_shape", [(256, 256), (256, 256, 1), (128, 128, 1)])
+@pytest.mark.parametrize("mask_dtype", [np.float32, np.uint8])
+def test_priority_and_pixel_fast_paths_match_legacy_math(monkeypatch, mask_shape, mask_dtype, resolution):
+    rng = np.random.default_rng(12)
+    raw = rng.integers(0, 256, (256, 256, 3), dtype=np.uint8)
+    full = rng.choice(np.float32([0, .01, .5, 1, 1.1]), size=mask_shape).astype(mask_dtype)
+    levels = np.float32([-.1, 0, .1, np.nextafter(np.float32(.1), np.float32(1)), .7, 1, 1.01])
+    eye, mouth = (rng.choice(levels, size=(256, 256, 1)) for _ in range(2))
+    sample = SimpleNamespace(landmarks=np.zeros((68, 2)), eyebrows_expand_mod=1, get_xseg_mask=lambda: full)
+    decoded = SimpleNamespace(name='synthetic', image=raw, face_type=FaceType.FULL, dfl=None, packed=sample)
+    monkeypatch.setattr(LandmarksProcessor, 'get_image_eye_mask', lambda *args: eye.copy())
+    monkeypatch.setattr(LandmarksProcessor, 'get_image_mouth_mask', lambda *args: mouth.copy())
+    face = np.clip(cv2.resize(full, (256, 256), interpolation=cv2.INTER_CUBIC)[..., None], 0, 1)
+    e, m = np.clip(eye, 0, 1), np.clip(mouth, 0, 1)
+    e = np.where(e > .1, e + 1, e) * (face != 0)
+    m = np.where(m > .1, m + 2, m) * (face != 0)
+    priority = np.where(m > 2, m, np.where(e > 1, e, face))
+    wanted = [np.clip(cv2.resize(raw.astype(np.float32) / 255., (resolution, resolution),
+                               interpolation=cv2.INTER_CUBIC), 0, 1)]
+    wanted.extend(cv2.resize(value, (resolution, resolution), interpolation=cv2.INTER_LINEAR)[..., None]
+                  for value in (face, priority))
+    config = MEConfig(resolution=resolution, face_type="f")
+    actual = read_aligned("synthetic", config, decoded=decoded)
+    for got, expected in zip(actual, wanted):
+        np.testing.assert_array_equal(got, expected)
+        assert got.dtype == expected.dtype
+        assert not np.shares_memory(got, raw) and not np.shares_memory(got, full)
+    assert not np.shares_memory(actual[1], actual[2])
+    image, mask, encoded = read_aligned("synthetic", config, decoded=decoded, include_masks=False)
+    np.testing.assert_array_equal(image, wanted[0])
+    assert mask is encoded is None
 
 
 def test_loose_grayscale_validation_does_not_silently_expand_channels(tmp_path):

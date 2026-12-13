@@ -22,6 +22,7 @@ namespace DflPtWebUi.Launcher
         private RpcBridge bridge;
         private bool allowClose;
         private bool closePromptInProgress;
+        private bool replacementStartup = LauncherSelfUpdater.IsReplacementStartup(Environment.GetCommandLineArgs());
 
         public MainWindow()
         {
@@ -162,10 +163,39 @@ namespace DflPtWebUi.Launcher
         {
             if (!args.IsSuccess || bridge == null)
             {
+                if (replacementStartup) ShowFatal("新版启动器页面未加载完成。", null);
                 return;
             }
-            await bridge.PushStateAsync();
-            LauncherSelfUpdater.ScheduleCleanup(Environment.GetCommandLineArgs());
+            if (replacementStartup)
+            {
+                try
+                {
+                    // Routine state refreshes suppress errors. Initial delivery must fail the update.
+                    object state = await controller.GetStateAsync();
+                    CoreWebView2 view = webView.CoreWebView2;
+                    for (int i = 0; ; i++)
+                    {
+                        if (!RpcBridge.IsTrustedMessageSource(view.Source))
+                            throw new InvalidOperationException("启动器页面来源无效。");
+                        if (await view.ExecuteScriptAsync("!!document.querySelector('#root .launcher-shell')") == "true")
+                            break;
+                        if (i >= 49) throw new InvalidOperationException("启动器页面未完成渲染。");
+                        await System.Threading.Tasks.Task.Delay(100);
+                    }
+                    if (!RpcBridge.IsTrustedMessageSource(view.Source))
+                        throw new InvalidOperationException("启动器页面来源无效。");
+                    var serializer = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
+                    view.PostWebMessageAsJson(serializer.Serialize(new { @event = "state", data = state }));
+                    LauncherSelfUpdater.ScheduleCleanup(Environment.GetCommandLineArgs());
+                    replacementStartup = false;
+                }
+                catch (Exception error)
+                {
+                    ShowFatal("新版启动器界面初始化失败。", error);
+                    return;
+                }
+            }
+            else await bridge.PushStateAsync();
             LauncherInstallation.CompleteStartup(logs);
         }
 
@@ -258,6 +288,12 @@ namespace DflPtWebUi.Launcher
         private void ShowFatal(string message, Exception error)
         {
             logs.Add("launcher", message + (error == null ? String.Empty : Environment.NewLine + error.ToString()), "error");
+            if (replacementStartup)
+            {
+                allowClose = true;
+                Close();
+                return;
+            }
             root.Children.Clear();
             StackPanel panel = new StackPanel();
             panel.HorizontalAlignment = HorizontalAlignment.Center;

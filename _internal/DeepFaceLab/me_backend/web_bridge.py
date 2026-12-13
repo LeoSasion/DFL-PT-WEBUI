@@ -1,6 +1,6 @@
 """Local ME training bridge shared by the CLI and fixed WebUI command registry."""
 from datetime import datetime, timezone
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -10,20 +10,57 @@ import signal
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import mkdtemp
 
 import cv2
 import numpy as np
 import torch
 
 from .config import MEConfig
+from .batch_timing import training_telemetry
 from .checkpoint_backup import create_backup
-from .data import AlignedDataset, read_aligned
+from .data import AlignedDataset, read_aligned, require_distinct_facesets
 from .engine import MEEngine
 from .loss_console import LossConsole
+from .model_lock import model_write_lock, protect_pretrained_parent
+from .loss_history import HISTORY_FILE, reconcile_history
 
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def _publish_tae(checkpoint, write, metadata):
+    """A failed metadata replace must leave the previous checkpoint usable."""
+    rollback = Path(mkdtemp(prefix='.previous-', dir=checkpoint.parent))
+    previous = rollback / checkpoint.name
+    retain = False
+    try:
+        if checkpoint.exists():
+            try:
+                os.link(checkpoint, previous)
+            except OSError:
+                from .checkpoint_backup import _durable_copy
+                _durable_copy(checkpoint, previous)
+        write()
+        try:
+            atomic_json(checkpoint.parent / 'metadata.json', metadata)
+        except BaseException:
+            if previous.exists():
+                try:
+                    os.replace(previous, checkpoint)
+                except OSError as error:
+                    # Leave an independently accessible recovery copy.
+                    retain = True
+                    raise RuntimeError(f'Could not restore prior checkpoint at {previous}') from error
+            else:
+                checkpoint.unlink(missing_ok=True)
+            raise
+    finally:
+        if not retain:
+            previous.unlink(missing_ok=True)
+            rollback.rmdir()
 
 
 def atomic_json(path, value):
@@ -161,7 +198,7 @@ class TrainingHeartbeat:
         self.thread = threading.Thread(target=pulse, name='me-heartbeat', daemon=True)
         self.thread.start()
 
-    def update(self, phase=None, iteration=None, progressed=False):
+    def update(self, phase=None, iteration=None, progressed=False, **metrics):
         if self.target is None:
             return
         with self.lock:
@@ -173,6 +210,7 @@ class TrainingHeartbeat:
                 self.state['iteration'] = iteration
             if progressed:
                 self.state['progressAt'] = utc_now()
+            self.state.update(metrics)
             self._write_locked()
 
     @contextmanager
@@ -204,8 +242,9 @@ def make_preview(engine, source, destination):
                else engine.network(engine.tensors(source)[1], engine.tensors(destination)[1]))
     def nhwc(tensor):
         return tensor.detach().cpu().numpy().transpose(0, 2, 3, 1)
-    src = source[1].transpose(0, 2, 3, 1)
-    dst = destination[1].transpose(0, 2, 3, 1)
+    def targets(value):
+        return nhwc(value[:4]) if torch.is_tensor(value) else value[:4].transpose(0, 2, 3, 1)
+    src, dst = targets(source[1]), targets(destination[1])
     rows = []
     count = min(len(src), 4)
     mask = nhwc((outputs['swap_mask'] * outputs['dst_mask'])[:count])
@@ -355,6 +394,12 @@ def load_training_engine(args):
 
 
 def train_web(args):
+    protect_pretrained_parent(args.model)
+    with model_write_lock(args.model):
+        return _train_web(args)
+
+
+def _train_web(args):
     name = validate_model_name(args.name)
     if args.steps < 0 or args.save_every < 1 or args.preview_every < 1:
         raise ValueError('steps must be nonnegative; save/preview intervals must be positive')
@@ -365,7 +410,12 @@ def train_web(args):
     if getattr(args, 'target_iterations', 0) < 0:
         raise ValueError('target-iterations must be nonnegative')
     directory = Path(args.model).resolve()
+    if (directory / 'tae.pt').exists():
+        raise ValueError('Select a separate ME model directory; this directory contains a TAE checkpoint')
     engine = load_training_engine(args)
+    if not getattr(args, 'debug_samples', False):
+        # Validate the final resume configuration before touching history or saving.
+        engine.validate_training_precision()
     heartbeat = TrainingHeartbeat(WebControl._path('DFL_WEB_HEARTBEAT_FILE'), engine.iteration)
     heartbeat.start()
     source_path, destination_path = args.src, args.dst
@@ -378,8 +428,13 @@ def train_web(args):
     completed = False
     try:
         from .data import PairDataLoader
-        source_data = AlignedDataset(source_path, engine.training_config, True, args.seed)
-        destination_data = AlignedDataset(destination_path, engine.training_config, False, args.seed + 1)
+        with heartbeat.phase('preparing'):
+            if not engine.config.pretrain and Path(source_path).resolve() == Path(destination_path).resolve():
+                raise ValueError('SRC and DST require independent facesets for identity training')
+            source_data = AlignedDataset(source_path, engine.training_config, True, args.seed)
+            destination_data = AlignedDataset(destination_path, engine.training_config, False, args.seed + 1)
+            if not engine.config.pretrain:
+                require_distinct_facesets(source_data, destination_data)
         if engine.data_state and not args.reset_data_state:
             source_data.load_state_dict(engine.data_state['src'])
             destination_data.load_state_dict(engine.data_state['dst'])
@@ -401,7 +456,8 @@ def train_web(args):
             heartbeat.close('finished' if completed else 'failed')
 
 
-def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc=None):
+def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc=None,
+                  save_interval_seconds=None, save_on_start=True, on_prepared=None):
     model_class = getattr(engine, 'model_class', 'ME')
     checkpoint_name = getattr(engine, 'checkpoint_name', 'me.pt')
     checkpoint = directory / checkpoint_name
@@ -415,7 +471,9 @@ def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc
     # Validate actual image/mask decoding before publishing a new model.
     with heartbeat.phase('preparing'):
         next_data_state = pair.checkpoint_snapshot()
+        loading = time.perf_counter()
         source, destination = pair.batch()
+        load_seconds = time.perf_counter() - loading
     if getattr(args, 'debug_samples', False):
         def sample_grid(batch):
             rows = []
@@ -434,43 +492,128 @@ def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc
         return
     controls = WebControl()
     directory.mkdir(parents=True, exist_ok=True)
-    history_path = directory / 'loss-history.jsonl'
+    history_path = directory / HISTORY_FILE
+    history_start = 1
+    if getattr(args, 'resume', False):
+        with heartbeat.phase('preparing'):
+            metadata_path = directory / 'metadata.json'
+            metadata = {}
+            if metadata_path.is_file():
+                metadata = json.loads(metadata_path.read_text(encoding='utf-8-sig'))
+                if not isinstance(metadata, dict) or metadata.get('checkpoint', checkpoint_name) != checkpoint_name:
+                    raise ValueError('Inconsistent checkpoint metadata')
+                history_start = metadata.get('historyFirstIteration', 1)
+            if not history_path.exists() and engine.iteration:
+                if 'historyFirstIteration' in metadata and history_start <= engine.iteration:
+                    raise ValueError('Previously recorded loss history is missing; recover it before resuming')
+                history_start = engine.iteration + 1
+                print(f'[{model_class} history] missing prior log; recording from iteration {history_start}', flush=True)
+            archived = reconcile_history(history_path, engine.iteration, first_iteration=history_start)
+            if archived is not None:
+                print(f'[{model_class} history] unsaved tail preserved in {archived.name}', flush=True)
+            heartbeat.update(savedIteration=engine.iteration,
+                             savedAt=metadata.get('savedAt') if metadata.get('iteration') == engine.iteration else None)
+    elif history_path.exists() or history_path.is_symlink():
+        raise FileExistsError('New training requires a directory without an existing loss history')
+    if on_prepared is not None:
+        on_prepared()
     loss_console = LossConsole()
 
-    def save():
+    pool = None
+    pending = {}
+
+    def drain(kind=None, *, ready=False):
+        for key, task in list(pending.items()):
+            if (kind is None or kind == key) and (not ready or task.done()):
+                del pending[key]
+                task.result()
+
+    def save(*, background=False, rotate=False):
+        drain('save')
         loss_console.flush_latest()
         with heartbeat.phase('saving'):
+            started = time.perf_counter()
             # TAE materializes dataset-sized exposure counters only here. The
             # bookmark still precedes any loaded but not yet consumed pair.
-            engine.save(checkpoint, next_data_state.materialize())
-            atomic_json(directory / 'metadata.json', dict(format=getattr(engine, 'checkpoint_format', 'me-pytorch'), version=1,
+            iteration = engine.iteration
+            state = next_data_state.materialize()
+            metadata = dict(format=getattr(engine, 'checkpoint_format', 'me-pytorch'), version=1,
                 schemaVersion=1, name=name, model_class=model_class, modelClass=model_class, iteration=engine.iteration,
-                config=engine.config.to_dict(), checkpoint=checkpoint_name, savedAt=utc_now(),
-                **(engine.metadata() if hasattr(engine, 'metadata') else {})))
-            print(f'[{model_class} saved] iteration={engine.iteration} checkpoint={checkpoint}', flush=True)
+                historyFirstIteration=history_start,
+                config=engine.config.to_dict(), checkpoint=checkpoint_name,
+                **(engine.metadata() if hasattr(engine, 'metadata') else {}))
+            write = engine.prepare_save(checkpoint, state) if background else lambda: engine.save(checkpoint, state)
 
-    def backup(kind):
+            def commit():
+                metadata['savedAt'] = utc_now()
+                if model_class == 'TAE' and hasattr(engine, 'prepare_save'):
+                    _publish_tae(checkpoint, write, metadata)
+                else:
+                    write()
+                    atomic_json(directory / 'metadata.json', metadata)
+                heartbeat.update(savedAt=metadata['savedAt'], savedIteration=iteration,
+                                 lastSaveSeconds=time.perf_counter() - started)
+                print(f'[{model_class} saved] iteration={iteration} checkpoint={checkpoint}', flush=True)
+                if rotate:
+                    try:
+                        backup('automatic', iteration)
+                    except Exception as error:
+                        print(f'[{model_class} automatic backup] failed: {error}', flush=True)
+            if background:
+                pending['save'] = pool.submit(commit)
+            else:
+                commit()
+
+    def backup(kind, snapshot_iteration=None):
         if not getattr(engine, 'supports_backup', True):
-            raise ValueError(f'{model_class} uses its atomic checkpoint; ME backup format is not supported')
-        loss_console.finish_line()
-        with heartbeat.phase('backup'):
-            result = create_backup(directory, engine.iteration, kind=kind,
-                                   keep=getattr(args, 'backup_keep', 3))
-            print(f"[ME backup] {result['id']} iteration={engine.iteration}", flush=True)
+            raise ValueError(f'{model_class} does not support backup generations')
+        if snapshot_iteration is None:
+            loss_console.finish_line()
+        with heartbeat.phase('backup') if snapshot_iteration is None else nullcontext():
+            started = time.perf_counter()
+            try:
+                iteration = engine.iteration if snapshot_iteration is None else snapshot_iteration
+                result = create_backup(directory, iteration, kind=kind,
+                                       keep=getattr(args, 'backup_keep', 3), family=model_class,
+                                       **({'concurrent_history': True} if snapshot_iteration is not None else {}))
+            except Exception as error:
+                heartbeat.update(backupError=str(error)[:512] or type(error).__name__)
+                raise
+            heartbeat.update(backupIteration=iteration, backupError=None,
+                             lastBackupSeconds=time.perf_counter() - started)
+            print(f"[{model_class} backup] {result['id']} iteration={iteration}", flush=True)
 
-    def preview():
+    def preview(*, background=False):
+        drain('preview')
         with heartbeat.phase('preview'):
-            value = make_preview(engine, source, destination)
+            started = time.perf_counter()
+            # Only four faces per side are published. The network stays on the
+            # training thread, PNG compression and file I/O have no GPU state.
+            def visible(batch):
+                return tuple(x[:4] for x in batch) if model_class == 'TAE' and hasattr(engine, 'prepare_save') else batch
+            value = make_preview(engine, visible(source), visible(destination))
             targets = [directory / 'preview.png']
             if controls.preview is not None:
                 targets.append(controls.preview)
-            atomic_images(targets, value)
+            def publish():
+                atomic_images(targets, value)
+                heartbeat.update(lastPreviewSeconds=time.perf_counter() - started)
+            if background:
+                pending['preview'] = pool.submit(publish)
+            else:
+                publish()
 
     print(f"[{model_class} PyTorch] device={engine.device} model={name} resolution={engine.config.resolution} batch={engine.config.batch_size}", flush=True)
     print(f'[{model_class} resume] iteration={engine.iteration}', flush=True)
-    save()
+    if save_on_start or (history_start > 1 and not history_path.exists()):
+        save()
     preview()
+    next_save_at = now + save_interval_seconds if save_interval_seconds is not None else None
+    backup_every = getattr(args, 'backup_every', None if model_class == 'TAE' else 1000)
     heartbeat.update(phase='training')
+    # Count startup batch I/O and subsequent batch, save and preview time.
+    # Exclude model initialization and the final shutdown save.
+    loop_start = time.perf_counter() - load_seconds
     completed = 0
     stopping = False
     def request_stop(signum, frame):
@@ -478,7 +621,11 @@ def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc
         stopping = True
     previous_interrupt = signal.signal(signal.SIGINT, request_stop)
     try:
+        if (model_class == 'TAE' and hasattr(engine, 'prepare_save')
+                and engine.device.type == 'cuda' and os.getenv('DFL_TAE_ASYNC_IO', '1') != '0'):
+            pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='tae-publish')
         while (args.steps == 0 or completed < args.steps) and (not getattr(args, 'target_iterations', 0) or engine.iteration < args.target_iterations):
+            drain(ready=True)
             if deadline is not None and time.monotonic() >= deadline:
                 print(f'[{model_class} stopping] configured wall-clock budget reached', flush=True)
                 break
@@ -490,6 +637,7 @@ def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc
             for request in controls.poll():
                 operation = request['operation']
                 try:
+                    drain()
                     if operation in ('save', 'close', 'backup'):
                         save()
                     if operation == 'backup':
@@ -507,41 +655,58 @@ def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc
                     controls.complete(request, engine, checkpoint, error)
                     if operation in ('save', 'close'):
                         raise
-                    print(f'[ME {operation}] failed: {error}', flush=True)
+                    print(f'[{model_class} {operation}] failed: {error}', flush=True)
                 if operation == 'close':
                     print(f'[{model_class} stopped] checkpoint saved successfully', flush=True)
                     return
+            # Only speculate when another step is possible. A prefetched
+            # pair remains outside the sampler until batch() consumes it.
+            target = getattr(args, 'target_iterations', 0)
+            if ((not args.steps or completed + 1 < args.steps)
+                    and (not target or engine.iteration + 1 < target)):
+                pair.prefetch_next(engine.device)
             start = time.perf_counter()
             result = engine.train_step(source, destination)
             elapsed = time.perf_counter() - start
             completed += 1
-            heartbeat.update(iteration=engine.iteration, progressed=True)
+            rate = completed / max(1e-9, time.perf_counter() - loop_start)
+            heartbeat.update(iteration=engine.iteration, progressed=True,
+                             wallIterationsPerHour=3600 * rate,
+                             pairedSamplesPerSecond=2 * engine.config.batch_size * rate,
+                             lastLoadSeconds=load_seconds, lastStepSeconds=elapsed,
+                             **training_telemetry(pair, engine))
             next_data_state = pair.checkpoint_snapshot()
             with history_path.open('a', encoding='utf-8') as history:
                 history.write(json.dumps({**result, 'seconds': elapsed, 'at': utc_now()}) + '\n')
             loss_console.update(engine.iteration, elapsed, result['src_loss'], result['dst_loss'])
+            periodic = (engine.iteration % args.save_every == 0 if next_save_at is None
+                        else time.monotonic() >= next_save_at)
             automatic_backup = (getattr(engine, 'supports_backup', True) and
-                                engine.iteration % getattr(args, 'backup_every', 1000) == 0)
-            if engine.iteration % args.save_every == 0 or automatic_backup:
-                save()
-            if automatic_backup:
+                                (periodic if backup_every is None else engine.iteration % backup_every == 0))
+            if periodic or automatic_backup:
+                save(background=pool is not None, rotate=automatic_backup and pool is not None)
+                if periodic and next_save_at is not None:
+                    next_save_at = time.monotonic() + save_interval_seconds
+            if automatic_backup and pool is None:
                 try:
                     backup('automatic')
                 except Exception as error:
                     # The primary checkpoint is already durable. Do not discard
                     # an otherwise healthy long run because rotation failed.
-                    print(f'[ME automatic backup] failed: {error}', flush=True)
+                    print(f'[{model_class} automatic backup] failed: {error}', flush=True)
             if engine.iteration % args.preview_every == 0:
-                preview()
+                preview(background=pool is not None)
             if ((args.steps and completed >= args.steps) or
                     (getattr(args, 'target_iterations', 0) and engine.iteration >= args.target_iterations) or
                     (deadline is not None and time.monotonic() >= deadline)):
                 break
             with heartbeat.phase('loading'):
+                loading = time.perf_counter()
                 source, destination = pair.batch()
+                load_seconds = time.perf_counter() - loading
     except KeyboardInterrupt:
         loss_console.flush_latest()
-        print('[ME stopping] saving current state after interrupt', flush=True)
+        print(f'[{model_class} stopping] saving current state after interrupt', flush=True)
         save()
         preview()
         print(f'[{model_class} stopped] checkpoint saved successfully', flush=True)
@@ -549,5 +714,8 @@ def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc
     finally:
         loss_console.finish_line()
         signal.signal(signal.SIGINT, previous_interrupt)
+        if pool is not None:
+            pool.shutdown(wait=True)
+            drain()
     save()
     preview()

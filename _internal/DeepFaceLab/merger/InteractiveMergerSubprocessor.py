@@ -140,13 +140,14 @@ class InteractiveMergerSubprocessor(Subprocessor):
 
 
     #override
-    def __init__(self, is_interactive, merger_session_filepath, predictor_func, predictor_input_shape, face_enhancer_func, xseg_256_extract_func, merger_config, frames, frames_root_path, output_path, output_mask_path, model_iter, subprocess_count=4):
+    def __init__(self, is_interactive, merger_session_filepath, predictor_func, predictor_input_shape, face_enhancer_func, xseg_256_extract_func, merger_config, frames, frames_root_path, output_path, output_mask_path, model_iter, subprocess_count=4, progress=None):
         if len (frames) == 0:
             raise ValueError ("len (frames) == 0")
 
         super().__init__('Merger', InteractiveMergerSubprocessor.Cli, io_loop_sleep_time=0.001)
 
         self.is_interactive = is_interactive
+        self.merge_progress = progress
         self.merger_session_filepath = Path(merger_session_filepath)
         self.merger_config = merger_config
 
@@ -214,11 +215,10 @@ class InteractiveMergerSubprocessor(Subprocessor):
                 session_data = None
 
         if session_data is None:
-            for filename in pathex.get_image_paths(self.output_path): #remove all images in output_path
-                Path(filename).unlink()
-
-            for filename in pathex.get_image_paths(self.output_mask_path): #remove all images in output_mask_path
-                Path(filename).unlink()
+            for folder in (self.output_path, self.output_mask_path):
+                for filename in pathex.get_image_paths(folder):
+                    if progress is None or Path(filename).name not in progress.reused:
+                        Path(filename).unlink()
 
 
             frames[0].cfg = self.merger_config.copy()
@@ -523,6 +523,8 @@ class InteractiveMergerSubprocessor(Subprocessor):
         frame = self.frames[pf_result.idx]
         frame.is_processing = False
         if frame.cfg == pf_result.cfg:
+            if self.merge_progress is not None:
+                self.merge_progress.record(frame)
             frame.is_done = True
             frame.image = pf_result.image
 

@@ -15,8 +15,10 @@ import uuid
 import onnx
 import torch
 from core.file_hash import file_sha256
+from me_backend.model_lock import model_write_lock, protect_pretrained_parent
 
 from .publication import publish_bundle, recover_publication
+from .validation import engine_smoke as _engine_smoke
 
 INPUT = 'in_face:0'
 OUTPUTS = ['out_face_mask:0', 'out_celeb_face:0', 'out_celeb_face_mask:0']
@@ -137,35 +139,9 @@ def attach_weights(graph, weights, graph_path, *, threshold=EXTERNAL_THRESHOLD):
     return [data_path] if external else []
 
 
-def _engine_smoke(runner, image, reference, *, max_batch=4, batch_atol=0.02):
-    """Validate real output and dynamic batching, independently of quality."""
-    import numpy as np
-    if type(max_batch) is not int or not 1 <= max_batch <= 64:
-        raise ValueError('TensorRT smoke max_batch must be 1..64')
-    height, width = image.shape[1:3]
-
-    def infer(batch):
-        actual = runner(np.repeat(image, batch, axis=0))
-        expected = [(batch, height, width, channels) for channels in (1, 3, 1)]
-        if len(actual) != 3 or any(value.shape != shape for value, shape in zip(actual, expected)):
-            raise ValueError('TensorRT DFM returned an incorrect output shape')
-        if not all(np.isfinite(value).all() for value in actual):
-            raise FloatingPointError('Nonfinite TensorRT DFM smoke output')
-        return actual
-
-    actual = infer(1)
-    batches = [{'batch': 1, 'max_abs_error': [0., 0., 0.]}]
-    for batch in [*dict.fromkeys([min(2, max_batch), max_batch]), 1]:
-        values = infer(batch)
-        errors = [float(np.max(np.abs(value - base))) for value, base in zip(values, actual)]
-        if any(error > batch_atol for error in errors):
-            raise RuntimeError(f'TensorRT DFM batch consistency failed at batch {batch}: {errors}')
-        batches.append({'batch': batch, 'max_abs_error': errors})
-    return {'finite': True, 'samples': 1,
-        'reference': 'export FP16 network before quantization',
-        'max_abs_error': [float(np.max(np.abs(a-b))) for a, b in zip(actual, reference)],
-        'mean_abs_error': [float(np.mean(np.abs(a-b))) for a, b in zip(actual, reference)],
-        'batch_consistency': {'absolute_tolerance': batch_atol, 'batches': batches}}
+def _checkpoint_identity(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def export_dfm(model_directory, output=None, *, family='ME', mode='normal',
@@ -173,20 +149,29 @@ def export_dfm(model_directory, output=None, *, family='ME', mode='normal',
                weights=None, external_threshold=EXTERNAL_THRESHOLD, export_id=None):
     if mode not in ('normal', 'extreme'):
         raise ValueError('DFM mode must be normal or extreme')
+    if family not in ('ME', 'TAE'):
+        raise ValueError('DFM family must be ME or TAE')
     directory = Path(model_directory).resolve()
     output = Path(output).resolve() if output else directory / ('model.dfm' if mode == 'normal' else 'model_extreme.dfm')
-    output.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = directory / ('me.pt' if family == 'ME' else 'tae.pt')
     if output == checkpoint or output.suffix.lower() not in ('.dfm', '.onnx'):
         raise ValueError('Output must be a separate .dfm or .onnx file')
-    # Recover before loading/tracing a model. A locked or conflicting old bundle
-    # must not trigger another expensive export or overwrite its recovery state.
-    recover_publication(output)
-    network, config, iteration, checkpoint = load_network(directory, family, weights)
+    if not checkpoint.is_file():
+        raise FileNotFoundError(f'Missing {family} checkpoint: {checkpoint}')
+    protect_pretrained_parent(output.parent)
+    # Capture one generation, then release the model before tracing or calibration.
+    with model_write_lock(directory):
+        identity = _checkpoint_identity(checkpoint)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        recover_publication(output)
+        network, config, iteration, checkpoint = load_network(directory, family, weights)
+        checkpoint_sha256 = file_sha256(checkpoint)
+        if identity != _checkpoint_identity(checkpoint):
+            raise RuntimeError('Checkpoint changed during DFM export; retry with a stopped model')
     module = DFMNetwork(network, family).eval()
     example = torch.zeros(1, config.resolution, config.resolution, 3)
     metadata = {'model_type': family + '-PyTorch', 'face_type': config.face_type,
-                'dfm_export_mode': mode, 'checkpoint_sha256': file_sha256(checkpoint)}
+                'dfm_export_mode': mode, 'checkpoint_sha256': checkpoint_sha256}
     # Staging is a sibling: external paths stay relative after publication.
     with tempfile.TemporaryDirectory(prefix='.dfm-export-', dir=output.parent) as staging:
         stage = Path(staging)
@@ -210,17 +195,16 @@ def export_dfm(model_directory, output=None, *, family='ME', mode='normal',
         extra_files = []
         if mode == 'extreme':
             from .runtime import build_engine, TensorRTRunner
+            if len(smoke_inputs) < 2:
+                raise ValueError('Extreme DFM verification needs distinct aligned DST inputs')
             engine_path, layers_path, engine_info = build_engine(graph_path, device)
             runner = TensorRTRunner(engine_path, device)
-            # A real aligned input validates the compiled engine, not only parsing.
-            # Reuse the first calibrated CPU snapshot rather than rescanning and
-            # decoding the dataset after a potentially long engine build.
-            sample, = smoke_inputs
-            with torch.inference_mode():
-                reference = [x.cpu().numpy() for x in module(sample)]
+            # Use the original GPU references, without rescanning the dataset
+            # or rerunning the translated module on the CPU after engine build.
+            _, sample, reference = smoke_inputs[0]
             precision['engine'] = engine_info
-            precision['engine_smoke'] = _engine_smoke(runner, sample.numpy(), reference,
-                max_batch=engine_info.get('max_batch', 4))
+            precision['engine_smoke'] = _engine_smoke(runner, sample, reference,
+                extra_probes=smoke_inputs[1:], max_batch=engine_info.get('max_batch', 4))
             extra_files = [engine_path, layers_path]
         report = {'version': 1, 'family': family, 'mode': mode, 'iteration': iteration,
                   'export_id': export_id,

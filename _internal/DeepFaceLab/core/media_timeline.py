@@ -4,15 +4,21 @@ No source-video colour accuracy is inferred from successful decoding. The
 working representation is FFmpeg-decoded RGB8, not a claim of calibrated sRGB.
 """
 import argparse
+from bisect import bisect_left
+from contextlib import nullcontext
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tempfile
 from fractions import Fraction
 from pathlib import Path
 
-MANIFEST_NAME = 'frames.timeline.json'
+if __package__:
+    from .merge_sequence import MANIFEST_NAME, check_order, frame_key, read_timeline, validate_encode_inputs
+else:  # This module is also the standalone extraction CLI.
+    from merge_sequence import MANIFEST_NAME, check_order, frame_key, read_timeline, validate_encode_inputs
 COLOR_FIELDS = ('pix_fmt', 'color_range', 'color_space', 'color_transfer', 'color_primaries', 'chroma_location')
 
 
@@ -36,7 +42,12 @@ def write_json(path, payload):
 
 
 def probe_timeline(source, ffprobe):
-    data = json.loads(run([ffprobe, '-v', 'error', '-show_streams', '-show_format', '-of', 'json', source]))
+    # The first audio packet determines whether lossless stream copy is safe.
+    # Collect it with the stream headers, keeping the separate video-only
+    # decode below (decoding every audio track here would scale with duration).
+    data = json.loads(run([ffprobe, '-v', 'error', '-show_streams', '-show_packets',
+                           '-read_intervals', '%+#128', '-show_entries', 'stream:packet=stream_index,pts',
+                           '-of', 'json', source]))
     video = next((stream for stream in data['streams'] if stream['codec_type'] == 'video'), None)
     if video is None:
         raise ValueError('Source contains no video stream')
@@ -67,7 +78,12 @@ def probe_timeline(source, ffprobe):
     if hdr:
         raise ValueError('HDR/wide-gamut sources require an explicit implemented colour transform; RGB8 extraction is blocked')
     first_audio_pts = {}
-    if any(stream['codec_type'] == 'audio' for stream in data['streams']):
+    audio_indices = {s['index'] for s in data['streams'] if s['codec_type'] == 'audio'}
+    for packet in data.get('packets', []):
+        if packet['stream_index'] in audio_indices:
+            first_audio_pts.setdefault(packet['stream_index'], packet.get('pts'))
+    if audio_indices - first_audio_pts.keys():
+        # Sparse/delayed tracks can be beyond the interleaved packet window.
         packets = json.loads(run([ffprobe, '-v', 'error', '-select_streams', 'a', '-show_packets', '-read_intervals', '%+#128',
                                   '-show_entries', 'packet=stream_index,pts', '-of', 'json', source])).get('packets', [])
         for packet in packets:
@@ -97,18 +113,14 @@ def verified_terminal_pts(timeline):
     raise ValueError('Terminal source frame has no proven integer duration; guessed tail timing is refused')
 
 
-def extract_frames(source, output, ffmpeg, ffprobe, extension='png', fps=0, segments=None):
-    """Drop-only sampling keeps real source PTS and never invents duplicate frames."""
-    output = Path(output)
-    output.mkdir(parents=True, exist_ok=True)
-    if extension not in ('png', 'jpg') or float(fps) < 0 or float(fps) > 240:
-        raise ValueError('Unsupported extraction format or FPS')
-    timeline = probe_timeline(source, ffprobe)
-    source_frames = {frame['pts']: frame for frame in timeline['frames']}
-    first_time = Fraction(timeline['frames'][0]['pts']) * Fraction(*timeline['frames'][0]['timeBase'])
-    selected_frames = []
+def _selection_batches(timeline, segments):
+    """Decode ordered non-overlapping cuts together, bounded for Windows command lines."""
+    frames = timeline['frames']
+    tb = Fraction(*frames[0]['timeBase'])
+    first_time = frames[0]['pts'] * tb
+    batch = []
     for index, segment in enumerate(segments or [None]):
-        filters = []
+        begin, finish = 0, len(frames)
         prefix = f's{index + 1:03d}_' if segment else ''
         if segment:
             start, end = first_time + Fraction(str(segment['start'])), first_time + Fraction(str(segment['end']))
@@ -119,28 +131,89 @@ def extract_frames(source, output, ffmpeg, ffprobe, extension='png', fps=0, segm
                     or isinstance(begin, bool) or isinstance(finish, bool) or not isinstance(begin, int) or not isinstance(finish, int)
                     or not 0 <= begin < finish <= len(timeline['frames'])):
                     raise ValueError('Scene segment does not match the original source frame range')
-                chosen = timeline['frames'][begin:finish]
-                tb = Fraction(*chosen[0]['timeBase'])
                 end_pts = timeline['frames'][finish]['pts'] if finish < len(timeline['frames']) else verified_terminal_pts(timeline)[0]
-                if (frame_range['timeBase'] != chosen[0]['timeBase'] or frame_range['startPts'] != chosen[0]['pts']
+                if (frame_range['timeBase'] != frames[begin]['timeBase'] or frame_range['startPts'] != frames[begin]['pts']
                     or frame_range['endPts'] != end_pts
                     or abs(float((frame_range['startPts'] * tb) - start)) > 1e-9
                     or abs(float((frame_range['endPts'] * tb) - end)) > 1e-9):
                     raise ValueError('Scene segment PTS/seconds disagree; edited boundaries require manual frame selection')
             else:
-                chosen = [frame for frame in timeline['frames'] if start <= Fraction(frame['pts']) * Fraction(*frame['timeBase']) < end]
-            if not chosen:
+                # probe_timeline guarantees strictly increasing integer PTS on one time base.
+                begin = bisect_left(frames, start / tb, key=lambda frame: frame['pts'])
+                finish = bisect_left(frames, end / tb, key=lambda frame: frame['pts'])
+            if begin >= finish:
                 raise ValueError('Selected segment contains no original frames')
-            # Select decoded integer frame indices; do not round cut seconds or
-            # rely on FFmpeg floating point time comparisons around a boundary.
-            filters.append(f"select=gte(n\\,{chosen[0]['sourceFrameIndex']})*lt(n\\,{chosen[-1]['sourceFrameIndex']+1})")
+        if batch and (begin < batch[-1][1] or len(batch) == 64):
+            yield batch
+            batch = []
+        batch.append((begin, finish, index, prefix))
+    if batch:
+        yield batch
+
+
+def extract_frames(source, output, ffmpeg, ffprobe, extension='png', fps=0, segments=None):
+    """Drop-only sampling keeps real source PTS and never invents duplicate frames."""
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    # Hardware requests never mix partially decoded CUDA frames with the
+    # software retry. Preserve the same source-time validation in both paths.
+    if os.environ.get("DFL_NVDEC") == "1" and not any(output.iterdir()):
+        with tempfile.TemporaryDirectory(dir=output, prefix='.nvdec-') as stage:
+            try:
+                timeline = _extract_frames(source, Path(stage), ffmpeg, ffprobe, extension, fps, segments, True)
+            except RuntimeError as error:
+                print(f'[NVDEC] retrying software decode: {error}', flush=True)
+            else:
+                for path in Path(stage).iterdir():
+                    if (output / path.name).exists():
+                        raise FileExistsError(path.name)
+                    path.rename(output / path.name)
+                return timeline
+    return _extract_frames(source, output, ffmpeg, ffprobe, extension, fps, segments, False)
+
+
+def _extract_frames(source, output, ffmpeg, ffprobe, extension, fps, segments, hardware):
+    if extension not in ('png', 'jpg') or float(fps) < 0 or float(fps) > 240:
+        raise ValueError('Unsupported extraction format or FPS')
+    timeline = probe_timeline(source, ffprobe)
+    if hardware:
+        codec = timeline['video'].get('codec_name')
+        if (codec not in ('h264', 'hevc', 'av1', 'vp9') or
+                any(f['color']['pix_fmt'] != 'yuv420p' for f in timeline['frames'])):
+            raise RuntimeError('unsupported NVDEC source codec or pixel format')
+        timeline['decoder'] = codec + '_cuvid'
+    source_frames = {frame['pts']: frame for frame in timeline['frames']}
+    selected_frames = []
+    for batch in _selection_batches(timeline, segments):
+        filters = []
+        if segments:
+            # Integer frame indices keep cuts exact. Stop decoding after the last cut.
+            filters.append(f'trim=end_frame={batch[-1][1]}')
+            filters.append('select=' + '+'.join(f'between(n\\,{a}\\,{b-1})' for a, b, _, _ in batch))
         if float(fps):
-            filters.append(f"select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,{1 / float(fps):.12f})")
-        filters.extend(('showinfo', 'format=rgb24'))
-        with tempfile.TemporaryFile() as log:
-            args = [str(ffmpeg), '-hide_banner', '-nostdin', '-copyts', '-i', str(source), '-map', '0:v:0', '-an',
+            # n here counts frames *after* cutting. Restart sampling on each
+            # segment's first frame, exactly as independent FFmpeg runs do.
+            resets = []
+            offset = 0
+            for a, b, _, _ in batch:
+                resets.append(f'eq(n\\,{offset})')
+                offset += b - a
+            filters.append(f"select=if({'+'.join(resets)}\\,1\\,gte(t-prev_selected_t\\,{1 / float(fps):.12f}))")
+        if hardware:
+            filters.append('format=yuv420p')
+        filters.extend(('showinfo=checksum=0', 'format=rgb24'))
+        grouped = len(batch) > 1
+        if grouped:
+            prefixes = tuple(cut[3] for cut in batch)
+            if any(p.name.lower().startswith(prefixes) for p in output.glob('*.' + extension)):
+                raise FileExistsError('Selected segments already contain extracted images')
+        prefix = '' if grouped else batch[0][3]
+        stage = tempfile.TemporaryDirectory(dir=output, prefix='.frame-batch-') if grouped else nullcontext(output)
+        with stage as folder, tempfile.TemporaryFile() as log:
+            args = [str(ffmpeg), '-hide_banner', '-nostdin', '-copyts',
+                    *(['-c:v', timeline['decoder']] if hardware else []), '-i', str(source), '-map', '0:v:0', '-an',
                     '-vf', ','.join(filters), '-fps_mode', 'passthrough', '-start_number', '1',
-                    *(['-q:v', '2'] if extension == 'jpg' else []), str(output / (prefix + '%05d.' + extension))]
+                    *(['-q:v', '2'] if extension == 'jpg' else []), str(Path(folder) / (prefix + '%05d.' + extension))]
             result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=log, timeout=3600)
             log.seek(0)
             pts = []
@@ -154,14 +227,35 @@ def extract_frames(source, output, ffmpeg, ffprobe, extension='png', fps=0, segm
                 errors = errors[-8:]
             if result.returncode:
                 raise RuntimeError('Extraction failed: ' + ''.join(errors))
-        images = sorted(output.glob(prefix + '*.' + extension))
-        if len(images) != len(pts):
-            raise RuntimeError('Extracted images and original PTS observations differ')
-        for image, timestamp in zip(images, pts):
-            if timestamp not in source_frames:
-                raise RuntimeError('Extraction changed source PTS without a declared mapping')
-            selected_frames.append({**source_frames[timestamp], 'file': image.name,
-                                    'imageSha256': hashlib.sha256(image.read_bytes()).hexdigest(), 'segmentIndex': index})
+            images = sorted(Path(folder).glob(prefix + '*.' + extension), key=frame_key)
+            if len(images) != len(pts):
+                raise RuntimeError('Extracted images and original PTS observations differ')
+            segment = number = 0
+            for image, timestamp in zip(images, pts):
+                frame = source_frames.get(timestamp)
+                if not frame:
+                    raise RuntimeError('Extraction changed source PTS without a declared mapping')
+                position = frame['sourceFrameIndex']
+                if position >= batch[segment][1]:
+                    segment += 1
+                    number = 0
+                if segment >= len(batch) or not batch[segment][0] <= position < batch[segment][1]:
+                    raise RuntimeError('Extracted frame outside selected source range')
+                begin, _, index, label = batch[segment]
+                if number == 0 and position != begin:
+                    raise RuntimeError('Extraction missed the first frame of a segment')
+                number += 1
+                if grouped:
+                    target = output / f'{label}{number:05d}.{extension}'
+                    # Never replace an existing image, even on a concurrent change.
+                    if os.name == 'nt':
+                        image.rename(target)
+                    else:
+                        os.link(image, target)
+                    image = target
+                selected_frames.append({**frame, 'file': image.name, 'imageSha256': file_sha256(image), 'segmentIndex': index})
+            if not number or segment != len(batch) - 1:
+                raise RuntimeError('Extraction omitted a selected segment')
     if not selected_frames:
         raise ValueError('No frames selected')
     if file_sha256(source) != timeline['source']['sha256']:
@@ -173,23 +267,29 @@ def extract_frames(source, output, ffmpeg, ffprobe, extension='png', fps=0, segm
     return timeline
 
 
-def resolve_sequence_timeline(images, reference, ffprobe):
+def resolve_sequence_timeline(images, reference, ffprobe, *, reference_cache=None):
+    check_order(images)
     candidates = [images[0].parent / MANIFEST_NAME, images[0].parent.parent / MANIFEST_NAME]
     for manifest in candidates:
-        if manifest.is_file():
-            payload = json.loads(manifest.read_text(encoding='utf-8'))
-            if payload.get('schemaVersion') != 1 or payload.get('kind') != 'extracted-frames':
-                raise ValueError('Unsupported frame timeline manifest')
-            by_stem = {Path(frame['file']).stem: frame for frame in payload['frames']}
-            if len(by_stem) != len(payload['frames']):
-                raise ValueError('Frame manifest contains duplicate image names')
-            if any(image.stem not in by_stem for image in images):
-                raise ValueError('Images do not match their source timing manifest; refusing guessed FPS')
+        if manifest.exists() or manifest.is_symlink():
+            if manifest == candidates[0] and images[0].parent.name.lower() in ('merged', 'merged_mask'):
+                raise ValueError('A merge output must use the original DST timing manifest')
+            payload, rows, _ = read_timeline(manifest, images)
             if reference and payload.get('source', {}).get('sha256') != file_sha256(reference):
                 raise ValueError('Reference video differs from the frame manifest; refusing mismatched source audio')
-            return payload, [by_stem[image.stem] for image in images], 'frame-manifest'
+            return payload, rows, 'frame-manifest'
     if reference:
-        payload = probe_timeline(reference, ffprobe)
+        # A legacy delivery without a manifest otherwise decodes the same
+        # reference once per output. The cache belongs to one locked delivery.
+        key = Path(reference)
+        if reference_cache is not None and key in reference_cache:
+            payload = reference_cache[key]
+            if file_sha256(reference) != payload['source']['sha256']:
+                raise ValueError('Reference video changed between outputs')
+        else:
+            payload = probe_timeline(reference, ffprobe)
+            if reference_cache is not None:
+                reference_cache[key] = payload
         if len(images) != len(payload['frames']):
             raise ValueError('Reference frame count differs from images; re-extract with a timing manifest')
         if not all(image.stem.isdigit() and int(image.stem) == index for index, image in enumerate(images, 1)):
@@ -202,33 +302,32 @@ def rgb_frame_hashes(ffmpeg, source, concat=False):
     args = [ffmpeg, '-v', 'error', '-nostdin']
     if concat:
         args += ['-f', 'concat', '-safe', '0']
-    args += ['-i', source, '-map', '0:v:0', '-an', '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24',
-             '-f', 'framehash', '-hash', 'sha256', '-']
-    lines = run(args).decode('utf-8').splitlines()
-    return [line.split(',')[-1].strip() for line in lines if line and not line.startswith('#')]
+    return _frame_digests(run(args + ['-i', source, *_RGB_PROOF]))
 
 
-def audio_packet_hashes(ffmpeg, source, origin=None, duration=None, codecs=None):
-    args = [ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', source, '-map', '0:a?', '-vn']
+_RGB_PROOF = ('-map', '0:v:0', '-an', '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24',
+              '-f', 'framehash', '-hash', 'sha256', '-')
+
+
+def _frame_digests(stdout):
+    return [line.split(',')[-1].strip() for line in stdout.decode('utf-8').splitlines() if line and not line.startswith('#')]
+
+
+def _audio_proof(ffmpeg, source, hash_file, origin=None, duration=None, codecs=None):
+    """Read once with two independent outputs: stream hashes and decoded frame timing."""
+    args = [ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', source]
+    audio = ['-map', '0:a?', '-vn']
+    trim = [] if origin is None else ['-af', f'atrim=start={float(origin):.12f},asetpts=PTS-{float(origin):.12f}/TB']
+    limit = [] if duration is None else ['-t', f'{float(duration):.12f}']
+    args += audio
     if codecs:
-        args += ['-af', f'atrim=start={float(origin):.12f},asetpts=PTS-{float(origin):.12f}/TB']
+        args += trim
         for index, codec in enumerate(codecs):
             args += [f'-c:a:{index}', codec]
     else:
         args += ['-c:a', 'copy']
-    if duration is not None:
-        args += ['-t', f'{float(duration):.12f}']
-    args += ['-f', 'streamhash', '-hash', 'sha256', '-']
-    return [line.split(',')[-1].strip() for line in run(args).decode('utf-8').splitlines() if line and not line.startswith('#')]
-
-
-def audio_decode_timing(ffmpeg, source, origin=None, duration=None):
-    """Measure audible decoded-sample timestamps independently of packet hashes."""
-    args = [ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', source, '-map', '0:a?', '-vn']
-    if origin is not None:
-        args += ['-af', f'atrim=start={float(origin):.12f},asetpts=PTS-{float(origin):.12f}/TB']
-    if duration is not None:
-        args += ['-t', f'{float(duration):.12f}']
+    args += limit + ['-f', 'streamhash', '-hash', 'sha256', hash_file]
+    args += audio + trim + limit
     args += ['-c:a', 'pcm_s16le', '-f', 'framehash', '-']
     bases, streams = {}, {}
     for line in run(args).decode('utf-8').splitlines():
@@ -241,7 +340,9 @@ def audio_decode_timing(ffmpeg, source, origin=None, duration=None):
             stream = streams.setdefault(index, {'start': pts * bases[index], 'end': (pts + samples) * bases[index], 'samples': 0})
             stream['end'] = max(stream['end'], (pts + samples) * bases[index])
             stream['samples'] += samples
-    return [{'start': [stream['start'].numerator, stream['start'].denominator],
+    hashes = [line.split(',')[-1].strip() for line in hash_file.read_text(encoding='utf-8').splitlines()
+              if line and not line.startswith('#')]
+    return hashes, [{'start': [stream['start'].numerator, stream['start'].denominator],
              'end': [stream['end'].numerator, stream['end'].denominator],
              'sampleCount': stream['samples'], 'sampleTimeBase': [bases[index].numerator, bases[index].denominator]}
             for index, stream in sorted(streams.items())]
@@ -278,14 +379,26 @@ def publish_verified_export(output, target, record):
         raise
 
 
-def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, bitrate=16, lossless=False, include_audio=False):
+def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, bitrate=16, lossless=False, include_audio=False,
+                    *, merge_sequence=None, _reference_cache=None):
+    """A grouped publisher may provide a snapshot and must recheck it before group commit."""
     images = [Path(image) for image in images]
     if not images:
         raise ValueError('No input images')
-    if Path(target).resolve() in {image.resolve() for image in images} or (reference and Path(target).resolve() == Path(reference).resolve()):
+    destination = Path(target).resolve()
+    resolved = {image: image.resolve() for image in images}
+    if destination in resolved.values() or (reference and destination == Path(reference).resolve()):
         raise ValueError('An export cannot replace its source video or input images')
-    payload, frames, timing_source = resolve_sequence_timeline(images, reference, ffprobe)
-    input_hashes = {image: file_sha256(image) for image in images}
+    sequence = validate_encode_inputs(images, merge_sequence)
+    if sequence and any(path.resolve() == destination for path in sequence.hashes if path not in resolved):
+        raise ValueError('An export cannot replace a member of its merge sequence')
+    payload, frames, timing_source = resolve_sequence_timeline(images, reference, ffprobe, reference_cache=_reference_cache)
+    # Hash the paths passed to ffconcat. The final check follows the caller's
+    # original paths again, so retargeting a link cannot mislabel the export.
+    input_hashes = sequence.hashes if sequence else {image: file_sha256(path) for image, path in resolved.items()}
+    if not sequence and timing_source == 'frame-manifest' and (images[0].parent / MANIFEST_NAME).is_file():
+        if any(frame['file'] != image.name or frame.get('imageSha256') != input_hashes[image] for image, frame in zip(images, frames)):
+            raise ValueError('Source image differs from its timing manifest')
     if frames is None and (fps is None or Fraction(str(fps)) <= 0):
         raise ValueError('An explicit positive constant FPS is required without source timing')
     times = ([Fraction(frame['pts']) * Fraction(*frame['timeBase']) for frame in frames] if frames
@@ -303,17 +416,30 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
     else:
         last_duration = times[-1] - times[-2] if len(times) > 1 else Fraction(1, 25)
         final_duration_policy = 'inferred-last-interval' if len(times) > 1 else 'inferred-single-frame-25fps'
-    master = Path(target).suffix.lower() == '.nut' and lossless
+    avi_rgb = Path(target).suffix.lower() == '.avi' and lossless
+    master = (Path(target).suffix.lower() == '.nut' and lossless) or avi_rgb
+    encoder_time_base = '1:1000000'
+    if avi_rgb:
+        # AVI can represent gaps as empty slots but always gives the last
+        # decoded frame one slot. Never round VFR timestamps onto a CFR grid.
+        if final_duration_policy == 'inferred-last-interval':
+            last_duration = min(b - a for a, b in zip(times, times[1:]))
+            final_duration_policy = 'inferred-avi-shortest-interval'
+        if any(time % last_duration for time in relative_times):
+            raise ValueError('AVI cannot preserve these variable frame timestamps and final duration; use NUT or MP4')
+        encoder_time_base = f'{last_duration.numerator}:{last_duration.denominator}'
     with tempfile.TemporaryDirectory(prefix='.video-encode-', dir=Path(target).parent) as temporary:
         concat = Path(temporary) / 'sequence.ffconcat'
         lines = ['ffconcat version 1.0']
         microseconds = [round(time * 1000000) for time in relative_times]
+        terminal_us = round((relative_times[-1] + last_duration) * 1000000)
+        final_us = terminal_us - microseconds[-1]
         for index, image in enumerate(images):
             # ffconcat durations use microseconds; all cumulative PTS are rounded
             # once and their measured error is reported after muxing.
-            escaped = image.resolve().as_posix().replace("'", "'\\''")
+            escaped = resolved[image].as_posix().replace("'", "'\\''")
             lines.extend([f"file '{escaped}'", 'option framerate 1000000'])
-            duration_us = microseconds[index + 1] - microseconds[index] if index + 1 < len(times) else round(last_duration * 1000000)
+            duration_us = microseconds[index + 1] - microseconds[index] if index + 1 < len(times) else final_us
             if duration_us <= 0:
                 raise ValueError('Source intervals are below the supported microsecond export precision')
             lines.append(f'duration {duration_us / 1000000:.6f}')
@@ -322,7 +448,7 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
         args = [ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-f', 'concat', '-safe', '0', '-i', concat]
         has_audio = bool(include_audio and reference and payload and payload.get('audio'))
         complete_source = bool(frames and len(frames) == payload.get('sourceFrameCount') and frames[0]['sourceFrameIndex'] == 0)
-        audio_copy = bool(master and complete_source and origin == 0 and payload.get('audio') and
+        audio_copy = bool(master and not avi_rgb and complete_source and origin == 0 and payload.get('audio') and
                           all(audio.get('firstPacketPts') is not None and audio['firstPacketPts'] >= 0 for audio in payload['audio']))
         audio_codecs = []
         if has_audio:
@@ -332,7 +458,7 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
         args += ['-map', '0:v:0']
         if has_audio:
             args += ['-map', '1:a?']
-        args += ['-fps_mode', 'passthrough', '-enc_time_base', '1:1000000']
+        args += ['-fps_mode', 'passthrough', '-enc_time_base', encoder_time_base]
         if master:
             args += ['-c:v', 'ffv1', '-level', '3', '-slicecrc', '1', '-pix_fmt', 'bgr0', '-color_range', 'pc', '-colorspace', 'rgb']
             output_filter = 'format=bgr0'
@@ -346,7 +472,11 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
             args += ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', matrix,
                      *(['-crf', '0'] if lossless else ['-b:v', f'{bitrate}M'])]
             if Path(target).suffix.lower() in ('.mp4', '.mov'):
-                args += ['-video_track_timescale', '1000000']
+                # ffconcat sets the next image's PTS but the last image has no
+                # successor. A 1 MHz image demuxer otherwise leaves a 1 us tail.
+                # Keep packet order equal to display order for VFR durations.
+                duration = f"setts=duration='if(eq(N,{len(images) - 1}),{final_us},NEXT_PTS-PTS)'"
+                args += ['-video_track_timescale', '1000000', '-bf', '0', '-bsf:v', duration]
         if payload:
             for field, option in (('color_transfer', '-color_trc'), ('color_primaries', '-color_primaries')):
                 value = payload.get('video', {}).get(field)
@@ -375,47 +505,83 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
         if has_audio and not complete_source:
             args += ['-t', f'{float(relative_times[-1] + last_duration):.12f}']
         args += ['-y', output]
-        run(args)
+        # Hash the actual decoded source in a separate, unfiltered RGB output.
+        # Read the published codec back independently as before. This removes
+        # a second read and decode of the full PNG sequence for each master.
+        if master:
+            args.extend(_RGB_PROOF)
+        encoder = 'ffv1' if master else 'libx264'
+        if not master and not lossless and os.environ.get("DFL_NVENC") == "1":
+            hardware = args.copy()
+            index = hardware.index('libx264')
+            hardware[index:index+1] = ['h264_nvenc', '-preset', 'p5', '-tune', 'hq']
+            try:
+                source_proof = run(hardware)
+                encoder = 'h264_nvenc'
+            except RuntimeError as error:
+                print(f'[NVENC] retrying libx264: {error}', flush=True)
+                source_proof = run(args)
+        else:
+            source_proof = run(args)
         observed = probe_timeline(output, ffprobe)
         if len(observed['frames']) != len(images):
             raise RuntimeError('Export frame count changed; output was not published')
         errors = [abs(Fraction(frame['pts']) * Fraction(*frame['timeBase']) - expected)
                   for frame, expected in zip(observed['frames'], relative_times)]
-        tolerance = max(Fraction(1, 1000000), Fraction(observed['video']['time_base']))
+        tolerance = Fraction(0) if avi_rgb else max(Fraction(1, 1000000), Fraction(observed['video']['time_base']))
         if max(errors) > tolerance:
             raise RuntimeError('Export PTS differ from recorded timeline beyond container precision')
+        tail_error = None
+        if avi_rgb or Path(target).suffix.lower() in ('.mp4', '.mov'):
+            terminal_pts, _ = verified_terminal_pts(observed)
+            timebase = Fraction(observed['video']['time_base'])
+            end = terminal_pts * timebase
+            tail_error = abs(end - relative_times[-1] - last_duration)
+            if tail_error > tolerance:
+                raise RuntimeError('Export final frame duration differs from recorded timeline')
+            video = observed['video']
+            if video.get('duration_ts') is not None and abs(
+                    (int(video.get('start_pts') or 0) + int(video['duration_ts'])) * timebase - end) > tolerance:
+                raise RuntimeError('Video stream duration does not match the final decoded frame')
         rgb_verified = False
         audio_verified = False
         audio_timing_verified = False
         source_audio_timing, output_audio_timing = [], []
         if master:
-            rgb_verified = rgb_frame_hashes(ffmpeg, concat, concat=True) == rgb_frame_hashes(ffmpeg, output)
+            source_rgb = _frame_digests(source_proof)
+            rgb_verified = len(source_rgb) == len(images) and source_rgb == rgb_frame_hashes(ffmpeg, output)
             if not rgb_verified:
                 raise RuntimeError('RGB master readback differs from decoded input images; output was not published')
             if has_audio:
-                audio_verified = audio_packet_hashes(ffmpeg, reference, origin, None if complete_source else relative_times[-1] + last_duration,
-                                                    audio_codecs or None) == audio_packet_hashes(ffmpeg, output)
+                source_hashes, source_audio_timing = _audio_proof(
+                    ffmpeg, reference, Path(temporary) / 'reference.streamhash', origin,
+                    None if complete_source else relative_times[-1] + last_duration, audio_codecs)
+                output_hashes, output_audio_timing = _audio_proof(ffmpeg, output, Path(temporary) / 'output.streamhash')
+                audio_verified = source_hashes == output_hashes and len(source_hashes) == len(payload['audio'])
                 if not audio_verified:
                     raise RuntimeError('Master audio packet readback differs from the declared source trim; output was not published')
-                source_audio_timing = audio_decode_timing(ffmpeg, reference, origin, None if complete_source else relative_times[-1] + last_duration)
-                output_audio_timing = audio_decode_timing(ffmpeg, output)
-                audio_timing_verified = len(source_audio_timing) == len(output_audio_timing)
+                audio_timing_verified = len(source_audio_timing) == len(output_audio_timing) == len(payload['audio'])
                 for expected, actual in zip(source_audio_timing, output_audio_timing):
                     precision = max(Fraction(*expected['sampleTimeBase']), Fraction(*actual['sampleTimeBase']))
                     audio_timing_verified &= expected['sampleCount'] == actual['sampleCount']
                     audio_timing_verified &= all(abs(Fraction(*expected[key]) - Fraction(*actual[key])) <= precision for key in ('start', 'end'))
                 if not audio_timing_verified:
                     raise RuntimeError('Master decoded audio timestamps/sample count differ from the declared source trim; output was not published')
-        if any(file_sha256(image) != input_hashes[image] for image in images):
+        if sequence and merge_sequence is None:
+            if validate_encode_inputs(images).verification != sequence.verification:
+                raise RuntimeError('Merge sequence changed during export; output provenance cannot be published')
+        elif any(file_sha256(image) != input_hashes[image] for image in images):
             raise RuntimeError('Input images changed during export; output provenance cannot be published')
         if reference and payload and file_sha256(reference) != payload['source']['sha256']:
             raise RuntimeError('Source video changed during export; output provenance cannot be published')
-        record = {'schemaVersion': 1, 'product': 'DFL-PT-WEBUI', 'kind': 'video-export', 'mode': 'ffv1-rgb-master' if master else 'h264-codec-lossless-yuv420p' if lossless else 'standard-h264',
+        record = {'schemaVersion': 1, 'product': 'DFL-PT-WEBUI', 'kind': 'video-export', 'encoder': encoder,
+                  'mode': 'ffv1-rgb-avi' if avi_rgb else 'ffv1-rgb-master' if master else 'h264-codec-lossless-yuv420p' if lossless else 'standard-h264',
                   'timingSource': timing_source, 'sourceOrigin': [origin.numerator, origin.denominator],
                   'finalDurationPolicy': final_duration_policy, 'declaredLastFrameDuration': [last_duration.numerator, last_duration.denominator],
                   'frames': [{**(frame if frames else {}), 'inputFile': image.name, 'inputImageSha256': input_hashes[image], 'outputPts': decoded['pts'], 'outputTimeBase': decoded['timeBase']}
                              for image, frame, decoded in zip(images, frames or [{}] * len(images), observed['frames'])],
                   'verification': {'frameCount': len(images), 'maxPtsErrorSeconds': float(max(errors)), 'ptsToleranceSeconds': float(tolerance),
+                                   'terminalPtsErrorSeconds': float(tail_error) if tail_error is not None else None,
                                    'outputSha256': file_sha256(output),
                                    'rgbReadbackExact': rgb_verified, 'rgbDomain': 'decoded-input-image-rgb24',
                                    'audioPacketReadbackExact': audio_verified,
@@ -427,6 +593,8 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
                   'audioHashDomain': 'source-coded-packets' if audio_copy else 'decoded-samples-in-recorded-pcm-format' if master and has_audio else None,
                   'sourceAudioDecodedTiming': source_audio_timing, 'outputAudioDecodedTiming': output_audio_timing,
                   'sourceAudio': payload.get('audio', []) if payload else [], 'outputAudio': observed['audio']}
+        if sequence:
+            record['sequenceVerification'] = sequence.verification
         publish_verified_export(output, target, record)
         return record
 

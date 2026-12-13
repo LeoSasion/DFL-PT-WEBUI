@@ -32,18 +32,26 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def fan_identity(head):
+def fan_asset_path(head):
     filename = '3DFAN.npy' if head else '2DFAN.npy'
     # Match the existing FAN constructor's search order, including its legacy
     # local compatibility directory. Never verify one file and execute another.
     path = ROOT / '_internal/DeepFaceLab/DeepFaceLab-master/facelib' / filename
     if not path.exists():
         path = Path(__file__).parent / filename
-    path = local_module('vision_assets').resolve_asset_path(ROOT, path.relative_to(ROOT).as_posix())
-    if sha256(path) != FAN_HASHES[filename]:
+    return local_module('vision_assets').resolve_asset_path(ROOT, path.relative_to(ROOT).as_posix())
+
+
+def verified_fan_identity(head, digest):
+    filename = '3DFAN.npy' if head else '2DFAN.npy'
+    if digest != FAN_HASHES[filename]:
         raise ValueError('FAN landmark asset differs from pinned release identity')
     return {'model': 'fan3d' if head else 'fan68', 'file': filename,
             'sha256': FAN_HASHES[filename], 'output': 'IBUG68 XY; depth is not returned'}
+
+
+def fan_identity(head):
+    return verified_fan_identity(head, sha256(fan_asset_path(head)))
 
 
 def validate_landmark_assets(model='fan', face_type=None, assets_root=None):
@@ -86,6 +94,9 @@ class TufaExtractor:
         if any(p.shape != (68, 2) or not np.isfinite(p).all() for p in points):
             raise ValueError('Native TUFA68 output violates the DFL geometry contract')
         return points
+
+    def extract_and_audit_batch(self, faces_bgr):
+        return self.predictor.predict_tufa_pairs(faces_bgr, self.audit_predictor)
 
     def audit(self, image, rects):
         rgb = np.ascontiguousarray(image[:, :, ::-1])

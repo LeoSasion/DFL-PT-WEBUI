@@ -30,6 +30,13 @@ directories are reference sources only; all implementation belongs here.
   for rollback. Deleting a retained variant requires a separate user choice
   after successful activation; never silently replace or delete it.
 - User media and model checkpoints stay in ignored `workspace`/`workspaces`.
+- Keep the 1,007,686-step TAEQI2.1 pretrained checkpoint as a permanent
+  read-only parent (user decision, 2026-12-12). Preserve its original history
+  and separate backups. For each new identity, derive a child with a new name
+  and directory. Resume only that child for further identity training.
+  Before expanding training, compare stopped child checkpoints on the same
+  fixed evaluation samples and review a separate 1-20 frame merge sample.
+  See docs/TAE.md and docs/TAE_EVALUATION.md.
 - Public label: TAEQI2.1; internal model family: TAE. Resolution presets are 256, 448, 512, 640, 832, with resolution-bound Inter grids (resolution/64), not H3 tiles. Decoder scope, LR multiplier or FP32/BF16 precision changes on stopped resume retain weights/iterations/data and explicitly reset AdamW/warmup for a recorded new stage. No H3 checkpoint migration or active trainer compatibility.
 - On 2026-10-10 the user requested FP32/BF16 training independently of DFM export precision. ME and TAE both expose normal FP32 export and extreme export (FP8 eligible convolutions, NVFP4 aligned Inter linears, FP16 sensitive boundaries/masks, FP32 normalization reductions). Extreme export calibrates real aligned DST faces and must build and run a TensorRT engine on Blackwell before publication; never label a fake-quant-only graph as accelerated. Preserve training checkpoints. Large DFM graphs stream external weights with relative paths, without a 2GB model limit; consumers must support external data. Keep the receipt, sidecars and hardware-specific engine together. See docs/DFM_EXPORT.md.
 - On 2026-10-14 the user added native 512-resolution TAE pretraining using RTM2 (facesetR2.pak), Inter 384, hidden 96, batch 4, frozen Encoder and Decoder. The supported presets now also include 512. Pretraining uses one common pool with independent samplers and a recorded source-group holdout; normal identity training still rejects shared SRC/DST files.

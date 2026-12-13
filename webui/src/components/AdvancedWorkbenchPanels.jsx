@@ -51,8 +51,7 @@ function PanelState({ icon, title, detail, loading = false }) {
 
 export function DatasetCleaningPanel(props) {
   const { t } = useI18n();
-  const [mode, setMode] = useState("quality");
-  useEffect(() => { if (["quality", "similarity", "roles"].includes(props.initialMode)) setMode(props.initialMode); }, [props.initialMode, props.initialModeRequest]);
+  const [mode, setMode] = useState(() => ["similarity", "roles"].includes(props.initialMode) ? props.initialMode : "quality");
   return (
     <div className="advanced-audit-shell">
       <div className="advanced-mode-switch" role="tablist" aria-label={t("清洗分析模式") }>
@@ -66,7 +65,7 @@ export function DatasetCleaningPanel(props) {
           <IconPhoto size={15} />{t("按角色分组")}
         </button>
       </div>
-      {mode === "quality" ? <DatasetAuditPanel {...props} /> : mode === "roles" ? <RoleGroupingPanel {...props} /> : <SimilarityAuditPanel {...props} />}
+      {mode === "quality" ? <DatasetAuditPanel key={JSON.stringify([props.workspaceKey, props.side])} {...props} /> : mode === "roles" ? <RoleGroupingPanel {...props} /> : <SimilarityAuditPanel {...props} />}
     </div>
   );
 }

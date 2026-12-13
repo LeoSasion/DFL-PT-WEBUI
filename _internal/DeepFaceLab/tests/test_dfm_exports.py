@@ -13,13 +13,14 @@ import onnxruntime as ort
 import pytest
 import torch
 
-from dfm_export.exporter import DFMNetwork, export_dfm, file_sha256
+from dfm_export.exporter import DFMNetwork, export_dfm, file_sha256, load_network
 from dfm_export.quantization import normalize_me_layers, precision_plan
 from dfm_export import publication
 from dfm_export.publication import (PublicationRecoveryError, publish_bundle,
                                     recover_publication, transaction_journal_path)
 from me_backend.config import MEConfig
 from me_backend.engine import MEEngine
+from me_backend.model_lock import model_write_lock
 
 torch.set_num_threads(2)
 
@@ -37,6 +38,7 @@ def test_external_bundle_relocates_and_runs_dynamic_batch(tmp_path):
     path = export_dfm(directory, external_threshold=1, export_id='test-job')
     receipt = json.loads(path.with_suffix('.dfm.export.json').read_text())
     assert receipt['external_data'] and receipt['export_id'] == 'test-job'
+    assert receipt['checkpoint_sha256'] == checkpoint_sha and receipt['iteration'] == engine.iteration
     assert checkpoint_sha == file_sha256(directory / 'me.pt')
     relocated = tmp_path / 'moved'
     relocated.mkdir()
@@ -54,6 +56,52 @@ def test_external_bundle_relocates_and_runs_dynamic_batch(tmp_path):
     (relocated / next(x['name'] for x in receipt['files'] if x['name'].endswith('.data'))).unlink()
     with pytest.raises(Exception):
         ort.InferenceSession(str(relocated / path.name), providers=['CPUExecutionProvider'])
+
+
+@pytest.mark.parametrize('family', ['ME', 'TAE'])
+@pytest.mark.parametrize('existing', [False, True])
+def test_missing_checkpoint_leaves_no_model_or_export_files(tmp_path, family, existing):
+    model = tmp_path / 'models' / 'missing'
+    if existing:
+        model.mkdir(parents=True)
+        (model / 'metadata.json').write_bytes(b'original')
+    before = set(tmp_path.rglob('*'))
+    for output in (None, tmp_path / 'exports' / 'missing.dfm'):
+        with pytest.raises(FileNotFoundError):
+            export_dfm(model, output, family=family)
+        assert set(tmp_path.rglob('*')) == before
+
+
+def test_export_refuses_active_writer_before_loading(tmp_path):
+    MEEngine(small(), 'cpu').save(tmp_path / 'me.pt')
+    with model_write_lock(tmp_path), patch('dfm_export.exporter.load_network') as load:
+        with pytest.raises(RuntimeError, match='exclusive writing'):
+            export_dfm(tmp_path)
+        load.assert_not_called()
+
+
+def test_checkpoint_replaced_after_load_cannot_publish_mismatched_receipt(tmp_path):
+    engine = MEEngine(small(), 'cpu')
+    checkpoint = tmp_path / 'me.pt'
+    engine.save(checkpoint)
+    output = tmp_path / 'model.dfm'
+    receipt = tmp_path / 'model.dfm.export.json'
+    output.write_bytes(b'previous graph')
+    receipt.write_bytes(b'previous receipt')
+
+    def load_then_replace(*args):
+        loaded = load_network(*args)
+        # Simulate a writer outside the application lock protocol.
+        engine.iteration += 1
+        engine.save(checkpoint)
+        return loaded
+
+    with patch('dfm_export.exporter.load_network', side_effect=load_then_replace):
+        with pytest.raises(RuntimeError, match='Checkpoint changed'):
+            export_dfm(tmp_path)
+    assert output.read_bytes() == b'previous graph'
+    assert receipt.read_bytes() == b'previous receipt'
+    assert torch.load(checkpoint, map_location='cpu', weights_only=True)['iteration'] == 1
 
 
 def test_failed_export_preserves_previous_model_and_checkpoint(tmp_path):

@@ -20,6 +20,8 @@ import {
 import { runtimeApi } from "../runtime/api.js";
 import { useI18n } from "../i18n.jsx";
 import { LoadingProgress } from "./ProgressFeedback.jsx";
+import { getWorkflowArtifactState } from "../domain/workflow-readiness.js";
+import { TAEEvaluationSummary } from "./TAEEvaluationSummary.jsx";
 
 const OUTPUT_MODES = [
   {
@@ -91,6 +93,43 @@ function snapshotImageUrl(modelKey, snapshotId, sampleId, variant) {
     + `/samples/${encodeURIComponent(sampleId)}/${encodeURIComponent(variant)}`;
 }
 
+function DifferenceMap({ before, after, t }) {
+  const canvas = useRef(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let stale = false;
+    const images = [before, after].map(url => {
+      const image = new Image();
+      image.src = url;
+      return image;
+    });
+    Promise.all(images.map(image => image.decode())).then(() => {
+      if (stale) return;
+      const { naturalWidth: width, naturalHeight: height } = images[0];
+      if (width !== images[1].naturalWidth || height !== images[1].naturalHeight) throw Error();
+      const node = canvas.current;
+      node.width = width;
+      node.height = height;
+      const ctx = node.getContext("2d", { willReadFrequently: true });
+      const [a, b] = images.map(image => {
+        ctx.drawImage(image, 0, 0);
+        return ctx.getImageData(0, 0, width, height);
+      });
+      for (let i = 0; i < a.data.length; i += 4) {
+        const diff = (Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i+1] - b.data[i+1])
+          + Math.abs(a.data[i+2] - b.data[i+2])) * 8 / 3;
+        a.data[i] = diff * 2;
+        a.data[i+1] = Math.max(0, diff * 2 - 255);
+        a.data[i+2] = 0;
+      }
+      ctx.putImageData(a, 0, 0);
+    }).catch(() => { if (!stale) setFailed(true); });
+    return () => { stale = true; };
+  }, [before, after]);
+  return <figure><figcaption>{t("像素差异 ×8")}</figcaption>
+    {failed ? <span>{t("图像不可用")}</span> : <canvas ref={canvas} aria-label={t("两次输出的平均绝对像素差，越亮变化越大")}/>}</figure>;
+}
+
 function findDefaultPair(snapshots) {
   if (snapshots.length < 2) return [snapshots[0]?.snapshotId ?? null, snapshots[0]?.snapshotId ?? null];
   const current = snapshots[snapshots.length - 1];
@@ -99,6 +138,7 @@ function findDefaultPair(snapshots) {
     .reverse()
     .find((snapshot) => (
       snapshot.manifestId === current.manifestId
+      && snapshot.comparisonKey === current.comparisonKey
       && snapshot.metricSchemaVersion === current.metricSchemaVersion
     )) ?? snapshots[snapshots.length - 2];
   return [baseline.snapshotId, current.snapshotId];
@@ -123,7 +163,7 @@ function MetricSignal({ metric }) {
 function ComparisonGate({ checks, t }) {
   return (
     <section className="diagnostic-context-card" aria-label={t("比较前提") }>
-      <header><strong>{t("比较前提")}</strong><span>{checks.filter((check) => check.passed).length}/4</span></header>
+      <header><strong>{t("比较前提")}</strong><span>{checks.filter((check) => check.passed).length}/{checks.length}</span></header>
       <div className="diagnostic-checks">
         {checks.map((check) => (
           <div className={check.passed ? "is-passed" : "is-blocked"} key={check.id} title={t(check.detail)}>
@@ -152,6 +192,8 @@ function DiagnosticsState({ icon: Icon = IconChartDots3, title, detail, action, 
 }
 
 export function QualityDiagnosticsView({
+  selectedModel,
+  onOpenCommand,
   evaluationJob,
   refreshKey,
   onEvaluate,
@@ -164,7 +206,8 @@ export function QualityDiagnosticsView({
   onOpenMerge,
 }) {
   const { language, t } = useI18n();
-  const modelKey = evaluationJob?.evaluation?.modelKey ?? null;
+  const isTAE = selectedModel?.type === "TAE";
+  const modelKey = isTAE ? selectedModel.evaluationModelKey : evaluationJob?.evaluation?.modelKey ?? null;
   const [catalog, setCatalog] = useState({ snapshots: [], manifests: [], invalidSnapshots: [] });
   const [baselineId, setBaselineId] = useState(null);
   const [currentId, setCurrentId] = useState(null);
@@ -221,12 +264,14 @@ export function QualityDiagnosticsView({
       onSnapshotCount?.(ordered.length);
       setBaselineId((existingBaseline) => {
         const [fallbackBaseline] = findDefaultPair(ordered);
+        if (isTAE) return fallbackBaseline;
         return ordered.some((snapshot) => snapshot.snapshotId === existingBaseline)
           ? existingBaseline
           : fallbackBaseline;
       });
       setCurrentId((existingCurrent) => {
         const [, fallbackCurrent] = findDefaultPair(ordered);
+        if (isTAE) return fallbackCurrent;
         return ordered.some((snapshot) => snapshot.snapshotId === existingCurrent)
           ? existingCurrent
           : fallbackCurrent;
@@ -238,7 +283,7 @@ export function QualityDiagnosticsView({
     } finally {
       if (request === requestVersion.current) setLoading(false);
     }
-  }, [modelKey, onError, onSnapshotCount]);
+  }, [isTAE, refreshKey, modelKey, onError, onSnapshotCount]);
 
   useEffect(() => {
     void loadCatalog();
@@ -249,15 +294,17 @@ export function QualityDiagnosticsView({
   }, []);
 
   useEffect(() => {
-    if (!modelKey || !baselineId || !currentId || baselineId === currentId) {
+    if (!modelKey || !baselineId || !currentId || (!isTAE && baselineId === currentId)) {
       setBaseline(null);
       setCurrent(null);
       return undefined;
     }
     let cancelled = false;
     setLoading(true);
+    setBaseline(null);
+    setCurrent(null);
     Promise.all([
-      runtimeApi.trainingEvaluationSnapshot(modelKey, baselineId),
+      baselineId === currentId ? null : runtimeApi.trainingEvaluationSnapshot(modelKey, baselineId),
       runtimeApi.trainingEvaluationSnapshot(modelKey, currentId),
     ]).then(([nextBaseline, nextCurrent]) => {
       if (cancelled) return;
@@ -274,7 +321,7 @@ export function QualityDiagnosticsView({
     return () => {
       cancelled = true;
     };
-  }, [baselineId, currentId, modelKey, onError]);
+  }, [baselineId, currentId, modelKey, onError, isTAE, reloadNonce]);
 
   useEffect(() => {
     if (!mode.metrics.includes(metricKey)) setMetricKey(mode.metrics[0]);
@@ -319,22 +366,36 @@ export function QualityDiagnosticsView({
       })}
     </p>
   ) : null;
-  const canEvaluate = Boolean(
+  const canEvaluate = isTAE ? Boolean(onOpenCommand && selectedModel.ready && !selectedModel.restorePending) : Boolean(
     evaluationJob
     && ["starting", "running", "waiting_input"].includes(evaluationJob.state)
     && evaluationJob.controls?.includes("evaluate"),
   );
-  const hasSavedME = Boolean(workspace?.readiness?.me || workspace?.models?.some(model => model.type?.toUpperCase() === "ME" && model.ready !== false));
+  const tuneAction = isTAE && canEvaluate && selectedModel.training_mode !== "pretraining"
+    ? <button type="button" className="button secondary"
+        title={t("在内存中试跑六档 Batch，结果显示在终端，不修改模型")}
+        onClick={() => onOpenCommand("tune.tae", { forceModelName: selectedModel.name })}>
+        {t("自动性能调优")}</button> : null;
+  const { meAvailable, taeAvailable } = getWorkflowArtifactState(workspace);
+  const hasSavedModel = meAvailable || taeAvailable;
   const recoveryActions = <div className="diagnostics-empty-actions">
     <button className="button secondary" type="button" onClick={onOpenTraining}>
-      <IconBoxModel2 size={16}/>{t(hasSavedME ? "查看模型与训练配置" : "配置 ME 训练")}
+      <IconBoxModel2 size={16}/>{t("查看模型与训练配置")}
     </button>
-    {hasSavedME && onOpenMerge ? <button className="button primary" type="button" onClick={onOpenMerge}>{t("检查模型并配置合成")}</button> : null}
-    <small>{t(hasSavedME ? "质量诊断是可选的趋势检查。已有模型仍可经预检进入合成。" : "评估比较需要受控 ME 任务生成两个可比较快照。")}</small>
+    {hasSavedModel && onOpenMerge ? <button className="button primary" type="button" onClick={onOpenMerge}>{t("检查模型并配置合成")}</button> : null}
+    <small>{t(hasSavedModel ? "质量诊断是可选的趋势检查。已有模型仍可经预检进入合成。" : "评估比较需要受控 ME 任务生成两个可比较快照。")}</small>
   </div>;
 
   const handleEvaluate = async () => {
     if (!canEvaluate || evaluating) return;
+    if (isTAE) {
+      const manifest = selectedManifest ?? catalog.manifests.find(item => item.manifestId === snapshots.at(-1)?.manifestId);
+      onOpenCommand("evaluate.tae", {
+        forceModelName: selectedModel.name, manifestId: manifest?.manifestId ?? "",
+        evaluationMode: manifest?.evaluationMode ?? (selectedModel.training_mode === "pretraining" ? "pretraining-holdout" : "fixed"),
+      });
+      return;
+    }
     setEvaluating(true);
     try {
       await onEvaluate();
@@ -384,7 +445,7 @@ export function QualityDiagnosticsView({
     );
   }
 
-  if (loadError && !snapshots.length) {
+  if (loadError && (!snapshots.length || isTAE)) {
     return (
       <section className="quality-diagnostics-view">
         <DiagnosticsState
@@ -403,15 +464,20 @@ export function QualityDiagnosticsView({
         <div className="quality-diagnostics-empty-shell">
           <header>
             <div><span>{t("新增流程 · 7")}</span><h2>{t("质量诊断")}</h2></div>
+            {tuneAction}
             {canEvaluate ? <button className="button primary" type="button" onClick={handleEvaluate} disabled={evaluating}><IconCamera size={15}/>{t(evaluating ? "正在生成…" : "生成评估快照")}</button> : null}
           </header>
           {evaluating ? <LoadingProgress compact label={t("正在生成只读评估快照…")} detail={t("Trainer 完成后会自动加入时间线")} operationKey="diagnostics-evaluate" /> : null}
           {invalidWarning}
-          <DiagnosticsState
+          {isTAE ? <div className="tae-evaluation-intro">
+            <TAEEvaluationSummary model={selectedModel} snapshot={current} expanded />
+            <p>{t("停止训练后可只读评测已保存的 TAEQI2.1 模型。用相同清单保存两次快照后可比较趋势。")}</p>
+            {recoveryActions}
+          </div> : <DiagnosticsState
             title={t("至少需要两个可比较快照")}
             detail={canEvaluate ? t("当前已有 {count} 个。可用当前训练进程生成快照；相同评测样本的两次快照才能比较趋势。", { count: snapshots.length }) : t("当前已有 {count} 个，且没有可生成快照的运行任务。已有模型仍可检查后合成，无需为了进入合成补齐诊断。", { count: snapshots.length })}
             action={!canEvaluate ? recoveryActions : null}
-          />
+          />}
         </div>
       </section>
     );
@@ -447,9 +513,11 @@ export function QualityDiagnosticsView({
             </select>
           </label>
         </div>
-        <button className="button primary" type="button" onClick={handleEvaluate} disabled={!canEvaluate || evaluating} title={!canEvaluate ? t("仅运行中的受控 ME 任务可以生成快照") : ""}>
+        {tuneAction}
+        <button className="button primary" type="button" onClick={handleEvaluate} disabled={!canEvaluate || evaluating} title={!isTAE && !canEvaluate ? t("仅运行中的受控 ME 任务可以生成快照") : ""}>
           <IconCamera size={15}/>{t(evaluating ? "正在生成…" : "生成评估快照")}
         </button>
+        {isTAE ? <TAEEvaluationSummary model={selectedModel} snapshot={current} baseline={baseline} expanded={false} /> : null}
       </header>
       {invalidWarning}
       {evaluating ? (
@@ -508,10 +576,10 @@ export function QualityDiagnosticsView({
                 <div className="regression-yaw-labels" style={{ gridTemplateColumns: `repeat(${comparison.yawTicks.length}, minmax(44px, 1fr))` }}>
                   {comparison.yawTicks.map((yaw) => <span key={yaw}>{formatAngle(yaw)}</span>)}
                 </div>
-                <div className="regression-pitch-labels" style={{ gridTemplateRows: `repeat(${comparison.pitchTicks.length}, 31px)` }}>
+                <div className="regression-pitch-labels" style={{ gridTemplateRows: `repeat(${comparison.pitchTicks.length}, minmax(0, 1fr))` }}>
                   {comparison.pitchTicks.map((pitch) => <span key={pitch}>{formatAngle(pitch)}</span>)}
                 </div>
-                <div className="regression-cells" style={{ gridTemplateColumns: `repeat(${comparison.yawTicks.length}, minmax(44px, 1fr))`, gridTemplateRows: `repeat(${comparison.pitchTicks.length}, 31px)` }}>
+                <div className="regression-cells" style={{ gridTemplateColumns: `repeat(${comparison.yawTicks.length}, minmax(44px, 1fr))`, gridTemplateRows: `repeat(${comparison.pitchTicks.length}, minmax(0, 1fr))` }}>
                   {comparison.cells.map((cell) => {
                     const Arrow = cell.status === "improved" ? IconArrowDown : cell.status === "regressed" ? IconArrowUp : IconArrowRight;
                     return (
@@ -599,6 +667,11 @@ export function QualityDiagnosticsView({
                 </figure>
               ))
             ) : <div className="diagnostics-evidence-empty">{t("选择有共同样本的姿势格以查看证据")}</div>}
+            {selectedSampleId && baselineSample?.variants?.includes(mode.imageVariant)
+              && currentSample?.variants?.includes(mode.imageVariant) ? <DifferenceMap
+                key={[modelKey, baselineId, currentId, selectedSampleId, mode.imageVariant].join("/")} t={t}
+                before={snapshotImageUrl(modelKey, baselineId, selectedSampleId, mode.imageVariant)}
+                after={snapshotImageUrl(modelKey, currentId, selectedSampleId, mode.imageVariant)}/> : null}
           </div>
         </div>
 

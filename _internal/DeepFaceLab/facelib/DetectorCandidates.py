@@ -57,10 +57,16 @@ class CandidateDetector:
         self.detector = source.FaceDetector(model_id, **options)
         self.identity = self.detector.identity
 
+    def extract_batch(self, images_bgr):
+        return [self._order(rects, False) for rects in self.detector.extract_batch(images_bgr)]
+
     def extract(self, image, is_bgr=True, is_remove_intersects=False):
+        return self._order(self.detector.extract(image, is_bgr=is_bgr), is_remove_intersects)
+
+    @staticmethod
+    def _order(rects, is_remove_intersects):
         # Preserve the rects API's largest-face-first limit and optional overlap
         # suppression; the shared prediction record retains confidence scores.
-        rects = self.detector.extract(image, is_bgr=is_bgr)
         rects.sort(key=lambda rect: (rect[2] - rect[0]) * (rect[3] - rect[1]), reverse=True)
         if is_remove_intersects:
             for index in range(len(rects) - 1, 0, -1):

@@ -26,6 +26,8 @@ REPOSITORY = "https://github.com/LeoSasion/DFL-PT-WEBUI"
 PRODUCT = "DFL-PT-WEBUI Launcher"
 FILE_NAME = "DFL-PT-WEBUI.Launcher.exe"
 RESOURCE_PREFIX = "DflPtWebUi.Launcher.Payload.File."
+VERIFIER_VERSION = "2.7.0"
+VERIFIER_SHA = "4f96977e9c67334742c683410b3a361258219f0d3084a5e0bc10fba96cf23a0d"
 FIXED_PAYLOAD = {
     "bootstrap/bootstrap.ps1": "launcher/bootstrap.ps1",
     "bootstrap/runtime-manifest.json": "launcher/runtime-manifest.json",
@@ -231,6 +233,7 @@ def ui_license_sources(root: Path) -> dict[str, Path]:
 
 def payload_sources(root: Path) -> dict[str, Path]:
     sources = {name: root / source for name, source in FIXED_PAYLOAD.items()}
+    sources["licenses/BouncyCastle/LICENSE.md"] = root / "launcher/vendor/bouncycastle" / VERIFIER_VERSION / "LICENSE.md"
     sources.update(ui_license_sources(root))
     builder = (root / "launcher/build-host.ps1").read_text(encoding="utf-8-sig")
     match = re.search(r'\$WebView2Version\s*=\s*"([0-9.]+)"', builder)
@@ -255,6 +258,25 @@ def payload_sources(root: Path) -> dict[str, Path]:
                 raise PackageError("Launcher UI build contains an external linked file.")
             sources["ui/" + relative] = path
     return sources
+
+
+def verify_update_resources(root: Path, inspection: dict) -> tuple[dict, list[dict]]:
+    """Check the bootstrap trust resources before inspecting the regular UI payload."""
+    policy = root / "launcher/update-signing-policy.json"
+    expected = {"DflPtWebUi.Launcher.UpdatePolicy": (policy.stat().st_size, digest_file(policy)),
+                "DflPtWebUi.Launcher.Ed25519": (4885392, VERIFIER_SHA)}
+    bootstrap, regular = [], []
+    for item in inspection.get("resources", []):
+        name = item.get("resourceName")
+        if name not in expected:
+            regular.append(item)
+            continue
+        if (item.get("size"), item.get("sha256")) != expected.pop(name):
+            raise PackageError("The launcher update verifier or trust policy is stale.")
+        bootstrap.append(item)
+    if expected:
+        raise PackageError("The launcher update verifier or trust policy is missing.")
+    return {**inspection, "resources": regular}, bootstrap
 
 
 def verify_payload(inspection: dict, sources: dict[str, Path], version: str) -> tuple[str, list[dict]]:
@@ -290,7 +312,8 @@ def verify_payload(inspection: dict, sources: dict[str, Path], version: str) -> 
 def build_source_paths(root: Path) -> dict[str, Path]:
     paths = [path for path in (root / "launcher/host").iterdir() if path.is_file()]
     paths.extend(root / relative for relative in (
-        "launcher/build-host.ps1", "launcher/ui/package.json",
+        "launcher/build-host.ps1", "launcher/prepare-update-verifier.ps1", "release/version.json",
+        "launcher/update-signing-policy.json", "launcher/ui/package.json",
         "launcher/ui/package-lock.json", "launcher/ui/vite.config.mjs",
         "launcher/ui/index.html", "launcher/ui/scripts/prepare-sites-build.mjs"))
     npm_configuration = root / "launcher/ui/.npmrc"
@@ -347,6 +370,9 @@ def notices(root: Path) -> list[dict]:
     records = [{"component": "Microsoft WebView2 SDK", "version": version,
              "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/" + version,
              "embeddedNotices": ["licenses/WebView2/LICENSE.txt", "licenses/WebView2/NOTICE.txt"]},
+            {"component": "BouncyCastle.Cryptography", "version": VERIFIER_VERSION,
+             "source": "https://www.nuget.org/packages/BouncyCastle.Cryptography/" + VERIFIER_VERSION,
+             "embeddedNotices": ["licenses/BouncyCastle/LICENSE.md"]},
             {"component": PRODUCT, "license": "GPL-3.0",
              "source": REPOSITORY, "licenseUrl": REPOSITORY + "/blob/main/LICENSE"}]
     records.extend({"component": name, "version": runtime_version, "license": "MIT",
@@ -356,15 +382,21 @@ def notices(root: Path) -> list[dict]:
     return records
 
 
+def verify_host(root: Path, version: str):
+    """Apply the same executable, UI and bootstrap checks to both package formats."""
+    executable = root / "launcher/bin" / FILE_NAME
+    verify_pe(executable)
+    inspection, verifier = verify_update_resources(root, inspect_assembly(executable))
+    build_id, entries = verify_payload(inspection, payload_sources(root), version)
+    compiler_sources = verify_build_receipt(root, executable, build_id)
+    return executable, inspection, verifier, build_id, entries, compiler_sources
+
+
 def package(root: Path, source_revision: str, version: str, output: Path) -> dict:
     if not re.fullmatch(r"\d+\.\d+\.\d+-preview", version):
         raise PackageError("Use an explicit launcher preview version.")
     source = verified_source(root, source_revision)
-    executable = root / "launcher/bin" / FILE_NAME
-    verify_pe(executable)
-    inspection = inspect_assembly(executable)
-    build_id, entries = verify_payload(inspection, payload_sources(root), version)
-    compiler_sources = verify_build_receipt(root, executable, build_id)
+    executable, inspection, verifier, build_id, entries, compiler_sources = verify_host(root, version)
     application_pin = None
     pin_path = root / "release/source-pin.json"
     if pin_path.exists():
@@ -391,7 +423,7 @@ def package(root: Path, source_revision: str, version: str, output: Path) -> dic
                      "sha256": executable_hash, "machine": "AMD64", "format": "PE32+",
                      "assemblyVersion": inspection["assemblyVersion"],
                      "fileVersion": inspection["fileVersion"], "payloadBuildId": build_id},
-        "payload": payload, "compilerSources": compiler_sources,
+        "payload": payload, "compilerSources": compiler_sources, "updateResources": verifier,
         "thirdPartyNotices": notices(root),
         "validation": {"reflectionOnly": True, "sourceTreeMatchesCheckout": True,
                        "embeddedPayloadMatchesSources": True,

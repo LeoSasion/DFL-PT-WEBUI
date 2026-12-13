@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .data import FACE_TYPES
+from .model_lock import protect_pretrained_parent
 from .web_bridge import validate_model_name
 
 
@@ -52,22 +53,27 @@ class TAEInferenceModel:
         from merger import MergerConfigMasked
         resolution = self.engine.config.resolution
 
-        def predictor(face):
-            value = np.asarray(face)
-            if (value.shape != (resolution, resolution, 3)
+        def predict_batch(faces, *, combine=False):
+            value = np.stack(faces)
+            if (value.shape != (len(faces), resolution, resolution, 3)
                     or not np.issubdtype(value.dtype, np.floating)
                     or not np.isfinite(value).all() or value.min() < 0 or value.max() > 1):
                 raise ValueError('Expected finite aligned BGR HWC floats in [0,1] at TAE resolution')
-            batch = np.ascontiguousarray(value.transpose(2, 0, 1)[None], dtype=np.float32)
-            prediction = self.engine.predict(batch)
-            shapes = ((1, 3, resolution, resolution), (1, 1, resolution, resolution),
-                      (1, 1, resolution, resolution))
+            batch = np.ascontiguousarray(value.transpose(0, 3, 1, 2), dtype=np.float32)
+            prediction = self.engine.predict(batch, combine_masks=True) if combine else self.engine.predict(batch)
+            shapes = [(len(faces), channels, resolution, resolution) for channels in (3, 1, 1)]
             if len(prediction) != 3 or any(np.shape(item) != shape or not np.isfinite(item).all()
                                            for item, shape in zip(prediction, shapes)):
                 raise ValueError('TAE returned invalid BGR image or merger masks')
             swap, swap_mask, dst_mask = prediction
-            return tuple(np.ascontiguousarray(np.clip(item, 0, 1), dtype=np.float32) for item in
-                         (swap[0].transpose(1, 2, 0), swap_mask[0, 0], dst_mask[0, 0]))
+            return [tuple(np.ascontiguousarray(np.clip(item, 0, 1), dtype=np.float32) for item in
+                          (swap[i].transpose(1, 2, 0), swap_mask[i, 0], dst_mask[i, 0]))
+                    for i in range(len(faces))]
+
+        def predictor(face):
+            return predict_batch([face])[0]
+
+        predictor.batch = predict_batch
 
         return predictor, (resolution, resolution, 3), MergerConfigMasked(
             face_type=FACE_TYPES[self.engine.config.face_type], default_mode='overlay')
@@ -79,6 +85,7 @@ class TAEInferenceModel:
         return self.name + '_TAE'
 
     def get_strpath_storage_for_file(self, filename):
+        protect_pretrained_parent(self.directory)
         return str(self.directory / filename)
 
     def finalize(self):

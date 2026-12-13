@@ -23,7 +23,9 @@ def frozen_digest(module):
 
 
 def atomic_save(payload, path):
+    from me_backend.model_lock import protect_pretrained_parent
     path = Path(path)
+    protect_pretrained_parent(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name+".tmp")
     try:

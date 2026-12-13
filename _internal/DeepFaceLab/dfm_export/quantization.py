@@ -198,10 +198,10 @@ def apply_quantization(graph, parameters, plan, activation_max):
     return graph, parameters, converted
 
 
-def _calibrate(module, config, calibration_dir, limit, device, plan, *, retain_sample=False):
-    """Observe one streaming pass; retain at most one owned CPU smoke input."""
+def _calibrate(module, config, calibration_dir, limit, device, plan, *, retain_samples=False):
+    """Capture bounded CPU probes from the actual pre-quantization forward pass."""
     maxima, handles, records = {}, [], []
-    first_sample = None
+    probes = []
     def observe(name):
         def hook(layer, args):
             maximum = args[0].detach().abs().max()
@@ -224,14 +224,20 @@ def _calibrate(module, config, calibration_dir, limit, device, plan, *, retain_s
                         if not bool(torch.isfinite(maximum)):
                             raise FloatingPointError('Nonfinite calibration activation: ' + name)
                     raise FloatingPointError('Nonfinite FP16 calibration output')
-                if retain_sample and first_sample is None:
-                    first_sample = image.detach().cpu().clone()
+                if retain_samples and len(probes) < 4:
+                    pixels = image.detach().cpu().numpy()
+                    if not any(np.array_equal(pixels, saved) for _, saved, _ in probes):
+                        # Own both sides. Reusing a loader buffer or subsequently
+                        # moving the module to CPU must not change this comparison.
+                        reference = tuple(value.detach().to(device='cpu', dtype=torch.float32,
+                                                            copy=True).numpy() for value in result)
+                        probes.append((len(records), pixels.copy(), reference))
                 records.append(record)
         print(f'[DFM extreme] calibrated {len(records)} real aligned faces', flush=True)
     finally:
         for handle in handles:
             handle.remove()
-    return scalar_metrics(maxima), records, first_sample
+    return scalar_metrics(maxima), records, probes
 
 
 def export_extreme(module, config, example, path, calibration_dir, limit, device, threshold,
@@ -248,12 +254,13 @@ def export_extreme(module, config, example, path, calibration_dir, limit, device
     module.half().to(device).eval()
     module.compute_dtype = torch.float16
     plan = precision_plan(module)
-    maxima, records, sample = _calibrate(module, config, calibration_dir, limit, device, plan,
-        retain_sample=capture_calibration_sample is not None)
+    maxima, records, probes = _calibrate(module, config, calibration_dir, limit, device, plan,
+        retain_samples=capture_calibration_sample is not None)
     if capture_calibration_sample is not None:
-        if sample is None:
-            raise ValueError('Extreme DFM export received no calibration samples')
-        capture_calibration_sample(sample)
+        if len(probes) < 2:
+            raise ValueError('Extreme DFM verification needs distinct aligned DST inputs')
+        for probe in probes:
+            capture_calibration_sample(probe)
     # Trace on CPU: export must not compete for extra GPU memory with calibration.
     module.cpu()
     graph, parameters = trace_graph(module, example, path, opset=20)

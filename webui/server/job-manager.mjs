@@ -21,6 +21,7 @@ import {
 import { createPtyRunner } from "./pty-runner.mjs";
 import { createMeDetachedRunner, createMeSupervisorToken } from "./me-detached-runner.mjs";
 import { TrainingEvaluationManager } from "./training-evaluation-manager.mjs";
+import { workspaceAccess, conflictingAccess } from "./job-workspace-access.mjs";
 
 const ACTIVE_STATES = new Set(["queued", "starting", "running", "waiting_input", "stopping"]);
 const TERMINAL_STATES = new Set(["succeeded", "failed", "cancelled", "orphaned"]);
@@ -52,11 +53,13 @@ function processAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return error.code === "EPERM";
+    // Only ESRCH proves that the process no longer exists. Never send a
+    // terminating signal to an identity recovered from an orphaned job.
+    return error.code !== "ESRCH";
   }
 }
 
-async function tokenlessFailedMeState(job) {
+async function tokenlessFailedMeState(job, isProcessAlive) {
   // Older sidecars could write a tokenless failure after a Windows rename
   // error. Recover only a failed terminal state tied to this job's immutable
   // launch descriptor, and only after both known processes have exited.
@@ -74,7 +77,7 @@ async function tokenlessFailedMeState(job) {
     || state?.status !== "failed" || state.exitCode !== 1
     || !Number.isSafeInteger(job.pid) || job.pid <= 0
     || !Number.isSafeInteger(state.supervisorPid) || state.supervisorPid <= 0
-    || processAlive(job.pid) || processAlive(state.supervisorPid)) return null;
+    || isProcessAlive(job.pid) || isProcessAlive(state.supervisorPid)) return null;
   const endedAt = Date.parse(state.endedAt ?? "");
   const stopRequestedAt = Date.parse(job.stopRequestedAt ?? "");
   if (!Number.isFinite(endedAt)
@@ -143,7 +146,48 @@ function createJobId() {
   return `${stamp}-${randomBytes(4).toString("hex")}`;
 }
 
+function trainerProgress(heartbeat) {
+  const counter = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const measure = value => Number.isFinite(value) && value >= 0 ? value : null;
+  const savedAt = heartbeat?.savedAt;
+  return {
+    savedAt: typeof savedAt === "string" && Number.isFinite(Date.parse(savedAt)) ? savedAt : null,
+    savedIteration: counter(heartbeat?.savedIteration),
+    backupError: typeof heartbeat?.backupError === "string" ? heartbeat.backupError : null,
+    backupIteration: counter(heartbeat?.backupIteration),
+    wallIterationsPerHour: measure(heartbeat?.wallIterationsPerHour),
+    pairedSamplesPerSecond: measure(heartbeat?.pairedSamplesPerSecond),
+    lastSaveSeconds: measure(heartbeat?.lastSaveSeconds),
+    lastPreviewSeconds: measure(heartbeat?.lastPreviewSeconds),
+    lastLoadSeconds: measure(heartbeat?.lastLoadSeconds),
+    lastReadSeconds: measure(heartbeat?.lastReadSeconds),
+    lastPreprocessSeconds: measure(heartbeat?.lastPreprocessSeconds),
+    cudaPeakAllocatedMiB: measure(heartbeat?.cudaPeakAllocatedMiB),
+    cudaPeakReservedMiB: measure(heartbeat?.cudaPeakReservedMiB),
+    lastStepSeconds: measure(heartbeat?.lastStepSeconds),
+    lastBackupSeconds: measure(heartbeat?.lastBackupSeconds),
+  };
+}
+
+function matchesCheckpoint(job, checkpoint) {
+  if (typeof checkpoint !== "string") return false;
+  const file = job.commandId === "train.tae" ? "tae.pt" : "me.pt";
+  const name = job.parameters?.forceModelName;
+  if (!name) return path.basename(checkpoint) === file;
+  return path.isAbsolute(checkpoint)
+    && path.relative(path.join(PATHS.workspaceRoot, "model", name, file), checkpoint) === "";
+}
+
+function conflictsWithTrainerPid(supervisor, heartbeat) {
+  // The launcher's PID may differ on Windows. Once the supervisor has
+  // identified the trainer, an older supervisor timestamp cannot change it.
+  return heartbeat != null && supervisor?.trainerPidSource === "heartbeat"
+    && Number.isSafeInteger(supervisor.trainerPid) && supervisor.trainerPid > 0
+    && heartbeat.pid !== supervisor.trainerPid;
+}
+
 function publicHealth(job) {
+  if (job.exitUnconfirmed) return { ...job.health, state: "unknown", reason: job.error };
   if (!job.health || !TERMINAL_STATES.has(job.state)) return job.health ?? null;
   // A final heartbeat is historical evidence, not a live stall after the job
   // has ended. Keep the observation available without changing its stored form.
@@ -167,7 +211,9 @@ function publicJob(job) {
     parameters: job.parameters,
     controls: job.controls,
     locks: job.locks,
+    workspaceAccess: job.workspaceAccess ?? [],
     state: job.state,
+    exitUnconfirmed: Boolean(job.exitUnconfirmed),
     runtimeIndependent: isFaceTrainingCommand(job.commandId) && Boolean(job.meSupervisorToken),
     pid: job.pid,
     exitCode: job.exitCode,
@@ -200,6 +246,7 @@ function metadataFromJob(job) {
     ...publicJob(job),
     health: job.health ?? null,
     meSupervisorToken: job.meSupervisorToken ?? null,
+    pendingProcessIds: job.pendingProcessIds ?? [],
     runnerOutputOffset: job.runnerOutputOffset ?? 0,
   };
 }
@@ -209,25 +256,30 @@ export class JobManager extends EventEmitter {
     runnerFactory = createPtyRunner,
     meRunnerFactory = runnerFactory === createPtyRunner ? createMeDetachedRunner : runnerFactory,
     trainingEvaluationManager = new TrainingEvaluationManager(),
+    runTaeInspection,
     now = () => new Date(),
     eventSegmentBytes = DEFAULT_EVENT_SEGMENT_BYTES,
     eventReadLimit = DEFAULT_EVENT_READ_LIMIT,
     eventReadBytes = DEFAULT_EVENT_READ_BYTES,
     metadataFlushMs = DEFAULT_METADATA_FLUSH_MS,
     metadataWriter = writeJsonAtomic,
+    isProcessAlive = processAlive,
   } = {}) {
     super();
     this.runnerFactory = runnerFactory;
     this.meRunnerFactory = meRunnerFactory;
     this.trainingEvaluationManager = trainingEvaluationManager;
+    this.runTaeInspection = runTaeInspection;
     this.now = now;
     this.eventSegmentBytes = Math.max(Number(eventSegmentBytes) || DEFAULT_EVENT_SEGMENT_BYTES, 1024);
     this.eventReadLimit = Math.max(Number(eventReadLimit) || DEFAULT_EVENT_READ_LIMIT, 1);
     this.eventReadBytes = Math.max(Number(eventReadBytes) || DEFAULT_EVENT_READ_BYTES, 1024);
     this.metadataFlushMs = Math.max(Number(metadataFlushMs) || DEFAULT_METADATA_FLUSH_MS, 10);
     this.metadataWriter = metadataWriter;
+    this.isProcessAlive = isProcessAlive;
     this.jobs = new Map();
     this.locks = new Map();
+    this.pathReservations = new Map();
   }
 
   async initialize() {
@@ -271,10 +323,24 @@ export class JobManager extends EventEmitter {
           evaluationSnapshotIds: new Set(metadata.evaluation?.existingSnapshotIds ?? []),
         };
         this.jobs.set(job.id, job);
+        // A prior restart can have lost the connection without proving the
+        // training process exited. Reacquire the same reservation on restart.
+        if (isFaceTrainingCommand(job.commandId) && job.state === "orphaned"
+          && (job.exitUnconfirmed || (metadata.exitUnconfirmed === undefined && job.meSupervisorToken))) {
+          job.exitUnconfirmed = true;
+          job.state = job.stopReason ? "stopping" : "running";
+        }
         if (ACTIVE_STATES.has(job.state)) {
-          if (isFaceTrainingCommand(job.commandId) && job.meSupervisorToken) {
+          if (isFaceTrainingCommand(job.commandId)) {
             try {
-              this.acquireLocks(job.id, job.locks);
+              if (!job.workspaceAccess?.length) {
+                // Older metadata predates path reservations. Never drop the
+                // model lock if its original inputs can no longer be resolved.
+                job.workspaceAccess = await workspaceAccess(getCommandDefinition(job.commandId), job.parameters)
+                  .catch(() => [{ path: "", mode: "read", direct: false }]);
+              }
+              this.acquireLocks(job.id, job.locks, job.workspaceAccess);
+              if (!job.meSupervisorToken) throw new Error("缺少训练监督进程标识");
               const runner = await this.meRunnerFactory({
                 attach: true,
                 directory: job.directory,
@@ -282,6 +348,11 @@ export class JobManager extends EventEmitter {
                 outputOffset: job.runnerOutputOffset ?? 0,
               });
               job.runner = runner;
+              if (job.exitUnconfirmed) {
+                job.exitUnconfirmed = false;
+                job.pendingProcessIds = [];
+                job.error = null;
+              }
               job.pid = runner.pid ?? job.pid;
               this.updateMeRunnerState(job, runner.state);
               runner.onState?.((state) => this.updateMeRunnerState(job, state));
@@ -313,9 +384,10 @@ export class JobManager extends EventEmitter {
               if (job.runner) {
                 this.emit("warning", { message: "ME 训练已重连，但状态写入失败", error, jobId: job.id });
               } else {
-                this.releaseLocks(job);
-                const failedState = await tokenlessFailedMeState(job);
+                const exited = await this.trainerExitConfirmed(job);
+                const failedState = exited && await tokenlessFailedMeState(job, this.isProcessAlive);
                 if (failedState) {
+                  job.exitUnconfirmed = false;
                   // This is a supervisor failure, never a confirmed save.
                   job.state = job.stopReason ? "cancelled" : "failed";
                   if (job.stopReason === "safe-stop") job.stopReason = "safe-stop-unconfirmed";
@@ -327,10 +399,9 @@ export class JobManager extends EventEmitter {
                     message: "ME 监督进程异常退出；模型保存需独立核对 Trainer close ACK",
                   });
                 } else {
-                  job.state = "orphaned";
-                  job.error = `无法重新连接 ME 训练进程：${error.message}`;
-                  job.endedAt = this.now().toISOString();
+                  this.markTrainerOrphaned(job, exited);
                 }
+                if (exited) this.releaseLocks(job);
                 await this.persist(job, { force: true });
               }
             }
@@ -366,18 +437,79 @@ export class JobManager extends EventEmitter {
     return job;
   }
 
+  async trainerExitConfirmed(job) {
+    // A Windows launcher can exit before its Python child. Keep every observed
+    // process as a veto even if the next read loses the heartbeat or sidecar.
+    const [state, heartbeat] = await Promise.all(["me-runner-state.json", "trainer-heartbeat.json"]
+      .map(name => readJson(path.join(job.directory, name)).catch(() => null)));
+    const trusted = job.meSupervisorToken && state?.token === job.meSupervisorToken;
+    const validPid = pid => Number.isSafeInteger(pid) && pid > 0;
+    // A failed launch handshake can leave metadata without a child PID.
+    // Preserve the first observed child if the heartbeat later disappears.
+    if (!validPid(job.pid)) {
+      if (validPid(heartbeat?.pid)) job.pid = heartbeat.pid;
+      else if (trusted && validPid(state.trainerPid)) job.pid = state.trainerPid;
+    }
+    const pids = new Set([...(job.pendingProcessIds ?? []), job.pid, heartbeat?.pid,
+      state?.supervisorPid, state?.launcherPid, state?.trainerPid].filter(validPid));
+    job.pendingProcessIds = [...pids];
+    if (job.pendingProcessIds.some(pid => this.isProcessAlive(pid))) return false;
+    // A token mismatch must never turn a foreign exit status into evidence of
+    // success. With no recorded child PID, require a matching terminal record.
+    return validPid(job.pid)
+      || Boolean(trusted && ["exited", "failed"].includes(state.status));
+  }
+
+  markTrainerOrphaned(job, exited) {
+    job.state = "orphaned";
+    job.exitUnconfirmed = !exited;
+    job.endedAt = exited ? this.now().toISOString() : null;
+    job.error = exited ? "训练进程已退出，失联期间的模型保存未确认"
+      : "训练进程失联，尚未确认退出。已保留模型写保护，请核对训练进程与日志。";
+    if (exited && job.stopReason === "safe-stop") job.stopReason = "safe-stop-unconfirmed";
+  }
+
+  async refreshTrainerExits() {
+    for (const job of this.jobs.values()) {
+      if (!job.exitUnconfirmed || job.state !== "orphaned") continue;
+      const known = job.pendingProcessIds?.length;
+      const previousPid = job.pid;
+      const exited = await this.trainerExitConfirmed(job);
+      if (!job.exitUnconfirmed) continue;
+      if (!exited) {
+        if (previousPid !== job.pid || known !== job.pendingProcessIds.length) await this.persist(job, { force: true });
+        continue;
+      }
+      this.markTrainerOrphaned(job, true);
+      this.releaseLocks(job);
+      this.record(job, "job.warning", { message: job.error });
+      await this.persist(job, { force: true });
+    }
+  }
+
   async start(commandId, options = {}) {
     if (!getCommandDefinition(commandId)) {
       throw new JobError("不支持的命令", "COMMAND_NOT_ALLOWED", 400);
     }
 
+    await this.refreshTrainerExits();
+    const guarded = [...this.jobs.values()].find(job => job.exitUnconfirmed);
+    if (guarded && getCommandDefinition(commandId).locks.includes("workspace:model")) {
+      throw new JobError(guarded.error, "TRAINER_EXIT_UNCONFIRMED", 409, { jobId: guarded.id });
+    }
+    if (commandId === "train.tae" && options.parameters?.initializeFrom && !options.parameters.initializeSha256) {
+      throw new JobError("请先预检并核对底模，再新建身份模型。", "TAE_PARENT_CONFIRMATION_REQUIRED", 409);
+    }
     const { definition, launchMode, parameters, preflight } = await prepareCommand(commandId, {
       launchMode: options.launchMode,
       parameters: options.parameters,
       trainingEvaluationManager: this.trainingEvaluationManager,
+      runTaeInspection: this.runTaeInspection,
+      checkAccess: this.checkAccess.bind(this),
     });
     const id = createJobId();
-    this.acquireLocks(id, definition.locks);
+    const access = await this.checkAccess(definition, parameters, preflight);
+    this.acquireLocks(id, access.locks, access.paths);
     const directory = jobDirectory(id);
     const context = {
       jobId: id,
@@ -394,7 +526,7 @@ export class JobManager extends EventEmitter {
       await mkdir(directory, { recursive: true });
       ({ launch } = buildCommand(definition, context));
     } catch (error) {
-      this.releaseLocks({ id, locks: definition.locks });
+      this.releaseLocks({ id, locks: access.locks });
       throw error;
     }
 
@@ -411,7 +543,8 @@ export class JobManager extends EventEmitter {
       controls: definition.controls.filter((operation) => (
         operation !== "evaluate" || launch.evaluation?.enabled
       )),
-      locks: [...definition.locks],
+      locks: access.locks,
+      workspaceAccess: access.paths,
       state: "starting",
       pid: null,
       exitCode: null,
@@ -506,15 +639,27 @@ export class JobManager extends EventEmitter {
       await this.persist(job, { force: true });
       return publicJob(job);
     } catch (error) {
-      job.state = "failed";
+      job.state = "stopping";
       job.error = error instanceof Error ? error.message : String(error);
       job.endedAt = this.now().toISOString();
       const runner = job.runner;
       job.runner = null;
-      await runner?.kill?.();
-      this.releaseLocks(job);
-      this.record(job, "job.state", { state: "failed", error: job.error });
+      try { await runner?.kill?.(); }
+      catch (killError) { this.emit("warning", { message: "任务启动异常，停止请求未确认", error: killError, jobId: id }); }
+      runner?.dispose?.();
+      if (job.previewTimer) clearInterval(job.previewTimer);
+      if (job.healthTimer) clearInterval(job.healthTimer);
+      if (isFaceTrainingCommand(commandId) && (runner || error.supervisorPid)) {
+        job.pendingProcessIds = [error.supervisorPid ?? runner?.supervisorPid];
+        if (!(await this.trainerExitConfirmed(job))) this.markTrainerOrphaned(job, false);
+      }
+      if (!job.exitUnconfirmed) {
+        job.state = "failed";
+        this.releaseLocks(job);
+      }
+      this.record(job, "job.state", { state: job.state, error: job.error });
       await this.persist(job, { force: true });
+      if (job.exitUnconfirmed) throw new JobError(job.error, "TRAINER_EXIT_UNCONFIRMED", 409, { jobId: id });
       throw new JobError(`无法启动任务：${job.error}`, "PROCESS_START_FAILED", 500);
     }
   }
@@ -568,26 +713,49 @@ export class JobManager extends EventEmitter {
   }
 
   async handleExit(job, exitCode, signal) {
-    if (TERMINAL_STATES.has(job.state)) return;
+    if (TERMINAL_STATES.has(job.state) || job.finishing) return;
+    job.finishing = true;
+    if (job.stopTimer) clearTimeout(job.stopTimer);
+    job.stopTimer = null;
     job.exitCode = exitCode;
     job.signal = signal;
     job.endedAt = this.now().toISOString();
+    if (isFaceTrainingCommand(job.commandId)) {
+      // The last save often occurs between the final periodic poll and exit.
+      // This is observational only; safe stop still requires the close receipt.
+      const last = await readJson(path.join(job.directory, "trainer-heartbeat.json")).catch(() => null);
+      if (last && !conflictsWithTrainerPid(job.runner?.state, last)
+          && (!job.pid || last.pid === job.pid) && Number.isFinite(Date.parse(last.at))) {
+        job.health = { ...job.health, ...trainerProgress(last), heartbeatAt: last.at,
+          phase: last.phase ?? job.health?.phase, iteration: Number.isSafeInteger(last.iteration)
+            ? last.iteration : job.health?.iteration };
+      }
+    }
     if (isFaceTrainingCommand(job.commandId) && job.stopReason === "safe-stop") {
       let acknowledgement;
       try { acknowledgement = await readJson(job.controlAckFile); } catch {}
-      const saved = exitCode === 0 && !job.error && acknowledgement?.operation === "close"
-        && acknowledgement.status === "completed"
+      const saved = exitCode === 0 && !signal && !job.error
+        && (!job.runner?.state || job.runner.state.status === "exited")
+        && acknowledgement?.operation === "close"
+        && acknowledgement.status === "completed" && !acknowledgement.error
+        && typeof job.stopRequestedAt === "string" && job.stopRequestedAt.length > 0
         && acknowledgement.requestedAt === job.stopRequestedAt
-        && typeof acknowledgement.checkpoint === "string" && acknowledgement.checkpoint.length > 0;
+        && matchesCheckpoint(job, acknowledgement.checkpoint);
       if (!saved) {
         job.stopReason = "safe-stop-unconfirmed";
-        this.record(job, "job.warning", { message: "ME 训练已结束，但没有收到保存完成确认" });
+        this.record(job, "job.warning", { message: "训练已结束，但没有收到保存完成确认" });
       }
     }
     if (exitCode === 0 && !job.error && !job.stopReason) {
       const definition = getCommandDefinition(job.commandId);
       try {
-        await definition?.postflight?.({ parameters: job.parameters, launchMode: job.launchMode, jobId: job.id });
+        const artifact = await definition?.postflight?.({ parameters: job.parameters, launchMode: job.launchMode,
+          jobId: job.id, evaluation: job.evaluation, trainingEvaluationManager: this.trainingEvaluationManager });
+        if (job.commandId === "evaluate.tae") {
+          job.evaluation.manifestId = job.parameters.manifestId = artifact.manifestId;
+          job.latestEvaluationSnapshotId = artifact.snapshotId;
+          this.record(job, "job.artifact", { kind: "training-evaluation", ...artifact });
+        }
       } catch (error) {
         job.error = error instanceof Error ? error.message : String(error);
         this.record(job, "terminal.output", {
@@ -600,11 +768,14 @@ export class JobManager extends EventEmitter {
         });
       }
     }
-    job.state = job.stopReason
-      ? "cancelled"
-      : exitCode === 0 && !job.error
-        ? "succeeded"
-        : "failed";
+    // A failed or stale supervisor may not know the latest Python child PID.
+    // Reconcile its state with the independent Trainer heartbeat before release.
+    if (isFaceTrainingCommand(job.commandId) && job.runner?.state && job.runner.state.status !== "exited"
+        && !(await this.trainerExitConfirmed(job))) {
+      this.markTrainerOrphaned(job, false);
+    } else {
+      job.state = job.stopReason ? "cancelled" : exitCode === 0 && !job.error ? "succeeded" : "failed";
+    }
     try { await recordExport(job); }
     catch (error) {
       this.record(job, "terminal.output", { data: `\r\n[WEB] 导出记录保存失败：${error.message}\r\n` });
@@ -613,11 +784,9 @@ export class JobManager extends EventEmitter {
     job.previewTimer = null;
     if (job.healthTimer) clearInterval(job.healthTimer);
     job.healthTimer = null;
-    if (job.stopTimer) clearTimeout(job.stopTimer);
-    job.stopTimer = null;
     job.runner?.dispose?.();
     job.runner = null;
-    this.releaseLocks(job);
+    if (!job.exitUnconfirmed) this.releaseLocks(job);
     this.record(job, "job.finished", {
       state: job.state,
       exitCode,
@@ -782,7 +951,7 @@ export class JobManager extends EventEmitter {
 
   activeJobs() {
     return [...this.jobs.values()]
-      .filter((job) => ACTIVE_STATES.has(job.state))
+      .filter((job) => ACTIVE_STATES.has(job.state) || job.exitUnconfirmed)
       .map(publicJob);
   }
 
@@ -791,7 +960,8 @@ export class JobManager extends EventEmitter {
   }
 
   async archiveCompleted() {
-    const completed = [...this.jobs.values()].filter((job) => TERMINAL_STATES.has(job.state));
+    await this.refreshTrainerExits();
+    const completed = [...this.jobs.values()].filter((job) => TERMINAL_STATES.has(job.state) && !job.exitUnconfirmed);
     if (!completed.length) return { archived: 0, path: null };
     const archiveDirectory = path.join(
       PATHS.archiveRoot,
@@ -809,10 +979,27 @@ export class JobManager extends EventEmitter {
     return { archived, path: archiveDirectory };
   }
 
-  acquireLocks(jobId, requestedLocks) {
+  async checkAccess(definition, parameters, preflight) {
+    const locks = definition.locks.filter(lock => !(parameters.dryRun === true
+      && /^workspace:data_(src|dst)_aligned$/.test(lock)));
+    let paths;
+    try {
+      paths = await workspaceAccess(definition, parameters, preflight);
+    } catch {
+      throw new JobError("任务素材路径无法解析，请检查当前项目内的输入目录", "PARAMETER_INVALID", 400);
+    }
+    this.assertAvailable(locks, paths);
+    return { locks, paths };
+  }
+
+  assertAvailable(requestedLocks, paths) {
     const conflicts = requestedLocks
       .map((lock) => ({ lock, owner: this.locks.get(lock) }))
       .filter(({ owner }) => owner);
+    for (const [owner, reserved] of this.pathReservations) {
+      const overlap = conflictingAccess(paths, reserved);
+      if (overlap) conflicts.push({ lock: `workspace:${overlap.path}`, owner, mode: overlap.mode });
+    }
     if (conflicts.length) {
       throw new JobError(
         `资源正在被任务 ${conflicts[0].owner} 使用`,
@@ -821,10 +1008,18 @@ export class JobManager extends EventEmitter {
         { conflicts },
       );
     }
+  }
+
+  acquireLocks(jobId, requestedLocks, paths = []) {
+    // Check and reserve synchronously, including when two preflights finish
+    // together. A failed admission must not leave a partial reservation.
+    this.assertAvailable(requestedLocks, paths);
     for (const lock of requestedLocks) this.locks.set(lock, jobId);
+    if (paths.length) this.pathReservations.set(jobId, paths);
   }
 
   releaseLocks(job) {
+    this.pathReservations.delete(job.id);
     for (const lock of job.locks) {
       if (this.locks.get(lock) === job.id) this.locks.delete(lock);
     }
@@ -874,9 +1069,8 @@ export class JobManager extends EventEmitter {
   startMeHealthWatcher(job) {
     if (job.healthTimer) clearInterval(job.healthTimer);
     const check = async () => {
-      if (TERMINAL_STATES.has(job.state)) return;
+      if (job.finishing || TERMINAL_STATES.has(job.state)) return;
       const nowMs = this.now().getTime();
-      const supervisor = job.runner?.state;
       let heartbeat = null;
       try { heartbeat = await readJson(path.join(job.directory, "trainer-heartbeat.json")); }
       catch (error) {
@@ -884,6 +1078,10 @@ export class JobManager extends EventEmitter {
           message: "无法读取 ME 训练心跳", error, jobId: job.id,
         });
       }
+      if (job.finishing || TERMINAL_STATES.has(job.state)) return;
+      const supervisor = job.runner?.state;
+      const pidMismatch = conflictsWithTrainerPid(supervisor, heartbeat);
+      if (pidMismatch) heartbeat = null;
       const heartbeatAt = typeof heartbeat?.at === "string" ? heartbeat.at : null;
       const progressAt = typeof heartbeat?.progressAt === "string" ? heartbeat.progressAt : null;
       const heartbeatAge = heartbeatAt ? nowMs - Date.parse(heartbeatAt) : Infinity;
@@ -900,9 +1098,6 @@ export class JobManager extends EventEmitter {
       const progressAge = progressStart ? nowMs - progressStart : Infinity;
       const supervisorFresh = supervisor && Number.isFinite(supervisorAge)
         && supervisorAge <= ME_HEARTBEAT_STALE_MS;
-      const pidMismatch = supervisorFresh && Number.isInteger(heartbeat?.pid)
-        && supervisor.trainerPidSource === "heartbeat" && supervisor.trainerPid
-        && heartbeat.pid !== supervisor.trainerPid;
       const trainingPhase = /^(training|train|step|train_step|running)$/i.test(phase ?? "");
       const allowedProgressAge = Math.max(ME_PROGRESS_STALE_MS,
         (job.latestMetric?.iterationTimeMs ?? 0) * 8);
@@ -910,10 +1105,7 @@ export class JobManager extends EventEmitter {
       let reason = null;
       if (!Number.isFinite(heartbeatAge)) {
         state = "unknown";
-        reason = "等待训练进程报告心跳";
-      } else if (pidMismatch) {
-        state = "unknown";
-        reason = "训练心跳与监督进程的 PID 不一致";
+        reason = pidMismatch ? "训练心跳与监督进程的 PID 不一致" : "等待训练进程报告心跳";
       } else if (heartbeatAge > ME_HEARTBEAT_STALE_MS) {
         state = "hung";
         reason = "训练心跳超过 30 秒未更新";
@@ -933,13 +1125,13 @@ export class JobManager extends EventEmitter {
       let pidChanged = false;
       if (Number.isSafeInteger(heartbeat?.pid) && heartbeat.pid > 0
         && Number.isFinite(heartbeatAge) && heartbeatAge <= ME_HEARTBEAT_STALE_MS
-        && !pidMismatch
         && job.pid !== heartbeat.pid) {
         job.pid = heartbeat.pid;
         pidChanged = true;
         this.record(job, "job.pid", { pid: job.pid, source: "trainer-heartbeat" });
       }
-      job.health = { state, heartbeatAt, progressAt, phase, phaseSince, iteration, reason };
+      job.health = { state, heartbeatAt, progressAt, phase, phaseSince, iteration, reason,
+        ...trainerProgress(heartbeat) };
       if (previous?.state !== state && state === "hung") {
         this.record(job, "job.warning", { message: reason });
       }

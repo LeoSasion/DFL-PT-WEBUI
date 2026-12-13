@@ -27,7 +27,9 @@ test("terminal bursts leave training panels idle while metrics, previews and con
   const server = await createServer({
     configFile: false, root: webuiRoot, cacheDir: path.join(evidence, "vite-cache"),
     server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false },
-    optimizeDeps: { include: ["react", "react-dom/client"] },
+    // The middleware entry is invisible to Vite's HTML scan. Prebundle its
+    // dependencies so a cold run cannot reload the page midway through a probe.
+    optimizeDeps: { include: ["react", "react-dom/client", "@tabler/icons-react", "recharts", "@xterm/xterm", "@xterm/addon-fit"] },
     plugins: [{
       name: "isolated-training-render-probes", enforce: "pre",
       transform(source, id) {
@@ -172,6 +174,47 @@ test("terminal bursts leave training panels idle while metrics, previews and con
   await page.waitForFunction(() => window.__trainingFixture.controls.length > 0);
   assert.deepEqual(await page.evaluate(() => window.__trainingFixture.controls.at(-1)), { id: "training-b", operation: "save" });
   await page.screenshot({ path: path.join(evidence, "training-overview.png"), fullPage: true });
+
+  await page.evaluate(async () => {
+    const [current, ...others] = window.__trainingFixture.jobs;
+    window.__trainingFixture.replaceJobs([{ ...current, commandId: "train.tae", label: "TAEQI2.1",
+      controls: ["save", "backup", "preview", "close"], sequence: 2, previewVersion: null,
+      health: { state: "healthy", savedAt: "2026-10-24T01:01:00Z", iteration: 156, savedIteration: 150,
+        backupIteration: 140, backupError: "disk full", wallIterationsPerHour: 910,
+        lastReadSeconds: .004, lastPreprocessSeconds: .010, cudaPeakAllocatedMiB: 741, cudaPeakReservedMiB: 841,
+        lastLoadSeconds: .015, lastStepSeconds: .4, lastSaveSeconds: 1.1, lastPreviewSeconds: .05 },
+    }, ...others]);
+    await window.__runtimeProbe.refresh({ quiet: true });
+  });
+  const status = page.locator(".status-panel");
+  await status.getByText("已保存步数", { exact: true }).waitFor({ timeout: 5000 });
+  assert.match(await page.locator(".training-run-progress").innerText(), /当前 156/);
+  assert.match(await status.innerText(), /当前迭代\s*156\b/);
+  assert.match(await status.innerText(), /待保存步数\s*6\b/);
+  assert.match(await status.innerText(), /实际速度\s*910\/h/);
+  assert.match(await status.innerText(), /备份失败/);
+  await status.getByText("最近耗时与统计口径").click();
+  assert.match(await status.innerText(), /加载批次 15 ms/);
+  assert.match(await status.innerText(), /其中读图与解码 4 ms/);
+  assert.match(await status.innerText(), /其中预处理 10 ms/);
+  assert.match(await status.innerText(), /预留峰值 841 MiB/);
+  await status.locator(".status-metric-section.is-training").screenshot({ path: path.join(evidence, "save-state-zh.png") });
+  await page.locator(".training-actions").getByRole("button", { name: "备份", exact: true }).click();
+  await page.waitForFunction(() => window.__trainingFixture.controls.at(-1)?.operation === "backup");
+  assert.equal(await page.evaluate(() => window.__trainingFixture.controls.at(-1).id), "training-b");
+  await page.locator(".training-panel").getByRole("button", { name: "安全停止", exact: true }).waitFor();
+  await page.locator(".toast").getByRole("button", { name: "关闭提示" }).click({ timeout: 3000 });
+  await page.locator(".toast").waitFor({ state: "hidden" });
+  await page.screenshot({ path: path.join(evidence, "tae-backup.png") });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator(".language-switch").getByRole("button", { name: "EN", exact: true }).click();
+  await status.getByText("Unsaved steps", { exact: true }).waitFor({ timeout: 5000 });
+  assert.match(await status.innerText(), /Backup failed/);
+  assert.match(await status.innerText(), /Overall rate\s*910\/h/);
+  assert.equal(await status.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+  await status.locator(".status-metric-section.is-training").screenshot({ path: path.join(evidence, "save-state-en.png") });
+  await page.locator(".language-switch").getByRole("button", { name: "中文", exact: true }).click();
+  await page.setViewportSize({ width: 1440, height: 1000 });
 
   const dialogs = [];
   page.on("dialog", async dialog => { dialogs.push(dialog.message()); await dialog.accept(); });

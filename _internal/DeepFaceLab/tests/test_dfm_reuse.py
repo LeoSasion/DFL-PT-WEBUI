@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dfm_export import exporter, quantization
 from me_backend.config import MEConfig
 from tae.model import LIAEModel
-from me_fixtures import make_aligned
+from tests.me_fixtures import make_aligned
 
 
 class CalibrationNetwork(nn.Module):
@@ -30,28 +30,34 @@ class CalibrationNetwork(nn.Module):
 
 
 @pytest.mark.parametrize('retain', [False, True])
-def test_calibration_retains_at_most_one_owned_cpu_input(monkeypatch, retain):
+def test_calibration_retains_bounded_owned_distinct_inputs_and_references(monkeypatch, retain):
     network = CalibrationNetwork()
     image = torch.full((1, 8, 8, 3), .125)
     first = image.clone()
 
     def inputs(*args):
         for index in range(8):
-            image.fill_(.125 + index / 16)
+            image.fill_(.125 + max(0, index - 1) / 16)
             yield image, {'name': str(index), 'sha256': str(index) * 64}
 
     monkeypatch.setattr(quantization, 'calibration_faces', inputs)
-    maxima, records, sample = quantization._calibrate(network, None, None, 8, 'cpu',
-        {'conv': 'fp8'}, retain_sample=retain)
+    maxima, records, probes = quantization._calibrate(network, None, None, 8, 'cpu',
+        {'conv': 'fp8'}, retain_samples=retain)
     assert network.calls == 8 and len(records) == 8
     assert maxima == {'conv': float(image.max())}
     assert not network.conv._forward_pre_hooks
     assert all(parameter.grad is None for parameter in network.parameters())
     if retain:
-        assert sample.device.type == 'cpu' and sample.data_ptr() != image.data_ptr()
-        torch.testing.assert_close(sample, first, rtol=0, atol=0)
+        assert [probe[0] for probe in probes] == [0, 2, 3, 4]
+        _, sample, reference = probes[0]
+        assert not np.shares_memory(sample, image.numpy())
+        np.testing.assert_array_equal(sample, first.numpy())
+        with torch.no_grad():
+            expected = network(first)
+        for actual, value in zip(reference, expected, strict=True):
+            np.testing.assert_array_equal(actual, value.numpy())
     else:
-        assert sample is None
+        assert not probes
 
 
 def test_calibration_nonfinite_output_removes_observers(monkeypatch):
@@ -61,7 +67,7 @@ def test_calibration_nonfinite_output_removes_observers(monkeypatch):
     monkeypatch.setattr(quantization, 'calibration_faces', lambda *args:
         iter([(torch.ones(1, 8, 8, 3), {'name': 'synthetic'})]))
     with pytest.raises(FloatingPointError, match='Nonfinite FP16 calibration output'):
-        quantization._calibrate(network, None, None, 8, 'cpu', {'conv': 'fp8'}, retain_sample=True)
+        quantization._calibrate(network, None, None, 8, 'cpu', {'conv': 'fp8'}, retain_samples=True)
     assert not network.conv._forward_pre_hooks
 
 
@@ -81,7 +87,7 @@ def test_calibration_invalid_activation_is_reported_before_loading_another_face(
 
     monkeypatch.setattr(quantization, 'calibration_faces', inputs)
     with pytest.raises(FloatingPointError, match='Nonfinite calibration activation: conv'):
-        quantization._calibrate(network, None, None, 8, 'cpu', {'conv': 'fp8'}, retain_sample=True)
+        quantization._calibrate(network, None, None, 8, 'cpu', {'conv': 'fp8'}, retain_samples=True)
     assert loaded == [1]
     assert not network.conv._forward_pre_hooks
 
@@ -91,7 +97,8 @@ class IdentityNetwork(nn.Module):
         return image, image[:, :1], image[:, :1]
 
 
-def test_extreme_smoke_reuses_first_calibrated_snapshot_without_another_scan(tmp_path, monkeypatch):
+@pytest.mark.parametrize('failure', [None, 'one-only', 'flat', 'cross'])
+def test_extreme_smoke_reuses_distinct_calibrated_snapshots_without_another_scan(tmp_path, monkeypatch, failure):
     """Exercise orchestration on CPU; GPU gates remain in the real exporter."""
     directory = tmp_path / 'model'
     directory.mkdir()
@@ -114,10 +121,11 @@ def test_extreme_smoke_reuses_first_calibrated_snapshot_without_another_scan(tmp
 
     def cpu_calibration(module, config, example, graph_path, directory, limit, device,
                         threshold, *, capture_calibration_sample):
-        _, records, sample = quantization._calibrate(module, config, directory, limit,
-            'cpu', {}, retain_sample=True)
-        observed.append(sample.clone())
-        capture_calibration_sample(sample)
+        _, records, probes = quantization._calibrate(module, config, directory, limit,
+            'cpu', {}, retain_samples=True)
+        for probe in probes[:1] if failure == 'one-only' else probes:
+            observed.append(probe[1][0].copy())
+            capture_calibration_sample(probe)
         graph, parameters = exporter.trace_graph(module, example, graph_path)
         sidecars = exporter.attach_weights(graph, parameters, graph_path, threshold=threshold)
         return graph, sidecars, {'recipe': 'test-only-no-acceleration', 'calibration': records}
@@ -139,10 +147,15 @@ def test_extreme_smoke_reuses_first_calibrated_snapshot_without_another_scan(tmp
             pass
 
         def __call__(self, image):
-            np.testing.assert_array_equal(image, np.repeat(observed[0].numpy(), len(image), 0))
+            assert all(any(np.array_equal(row, face) for face in observed) for row in image)
             with torch.no_grad():
-                return [value.numpy() for value in exporter.DFMNetwork(IdentityNetwork())(
+                values = [value.numpy().copy() for value in exporter.DFMNetwork(IdentityNetwork())(
                     torch.from_numpy(image))]
+            if failure == 'flat':
+                values[0].fill(.5)
+            if failure == 'cross' and len(image) > 1 and not np.array_equal(image[0], image[1]):
+                values[2][1] = values[2][0]
+            return values
 
     monkeypatch.setattr(runtime, 'build_engine', build_stub)
     monkeypatch.setattr(runtime, 'TensorRTRunner', SmokeStub)
@@ -152,13 +165,23 @@ def test_extreme_smoke_reuses_first_calibrated_snapshot_without_another_scan(tmp
         import json
         receipt = json.loads(files[-1].read_text(encoding='utf8'))
         assert receipt['precision']['engine_smoke']['max_abs_error'] == [0., 0., 0.]
+        assert receipt['precision']['engine_smoke']['samples'] == len(observed) == 4
         assert receipt['precision']['calibration'][0]['name'] == '000.jpg'
         published.append(receipt)
 
     monkeypatch.setattr(exporter, 'publish_bundle', inspect_without_publishing)
+    if failure:
+        previous = directory / 'model_extreme.dfm'
+        previous.write_bytes(b'previous test file')
+        with pytest.raises((RuntimeError, ValueError), match='distinct|constant|batch'):
+            exporter.export_dfm(directory, mode='extreme', calibration_dir=faces, calibration_samples=8, device='cpu')
+        assert not published and not list(directory.glob('.dfm-export-*'))
+        assert previous.read_bytes() == b'previous test file'
+        assert checkpoint.read_bytes() == b'synthetic checkpoint identity; model loading is mocked'
+        return
     output = exporter.export_dfm(directory, mode='extreme', calibration_dir=faces,
         calibration_samples=8, device='cpu')
-    assert len(scans) == len(observed) == len(published) == 1
+    assert len(scans) == len(published) == 1
     assert checkpoint.read_bytes() == b'synthetic checkpoint identity; model loading is mocked'
     assert not output.exists(), 'mocked engine output must never be published'
 
@@ -187,7 +210,7 @@ class TinyRGBA(nn.Module):
 @pytest.mark.parametrize('failure', ['batch-row', 'shape', 'nonfinite'])
 def test_engine_smoke_rejects_invalid_dynamic_batches(failure):
     calls = []
-    reference = [np.full((1, 4, 4, channels), .3, np.float32) for channels in (1, 3, 1)]
+    reference = [np.linspace(.1, .9, 16 * c, dtype=np.float32).reshape(1, 4, 4, c) for c in (1, 3, 1)]
 
     def runner(image):
         batch = len(image)
@@ -206,7 +229,7 @@ def test_engine_smoke_rejects_invalid_dynamic_batches(failure):
 
 def test_engine_smoke_records_max_batch_and_single_batch_replay():
     calls = []
-    reference = [np.full((1, 4, 4, channels), .3, np.float32) for channels in (1, 3, 1)]
+    reference = [np.linspace(.1, .9, 16 * c, dtype=np.float32).reshape(1, 4, 4, c) for c in (1, 3, 1)]
 
     def runner(image):
         calls.append(len(image))

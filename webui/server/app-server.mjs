@@ -9,6 +9,7 @@ import { releaseVersion } from "../../release/version.mjs";
 import { inspectInstallation } from "../../release/installation.mjs";
 import { prepareFeedback } from "../../release/feedback.mjs";
 import { inspectToolResources } from "./system-readiness.mjs";
+import { checkLocalToolchain } from "./toolchain-check.mjs";
 import { assignRole, listRoleAssignments, restoreRoleAssignment } from "./role-assignment-manager.mjs";
 import {
   auditAlignedAssets,
@@ -42,6 +43,7 @@ import { describeEnvironment } from "./environment.mjs";
 import { DisabledExternalWindowAdapter } from "./external-window-adapter.mjs";
 import { JobManager } from "./job-manager.mjs";
 import { ModelBackupManager } from "./model-backup-manager.mjs";
+import { inspectTaeWeights, localTaeWeightsPath } from "./tae-weights.mjs";
 import { OperationManager } from "./operation-manager.mjs";
 import { assertHelperStopsConfirmed, closeHelperProcesses } from "./helper-process.mjs";
 import { ImageServiceManager } from "./image-service-manager.mjs";
@@ -117,7 +119,7 @@ const TRAIN_CONFIG_KEYS = new Set([...ME_CONFIG_PARAMETERS, ...TAE_CONFIG_PARAME
 // Expose confirmation data explicitly rather than forwarding internal preflight state.
 function trainingPreflightSummary(training) {
   if (!training) return null;
-  const fields = ["initializeFrom", "resumed", "srcFaceset", "dstFaceset", "pretrainingDataDir",
+  const fields = ["initializeFrom", "initialization", "resumed", "srcFaceset", "dstFaceset", "pretrainingDataDir",
     "sourceDirectory", "legacyModelName", "destination", "networkOnly", "newOptimizationStage"];
   return {
     config: Object.fromEntries(Object.entries(training.config ?? {}).filter(([key]) => TRAIN_CONFIG_KEYS.has(key))),
@@ -463,7 +465,7 @@ export class RuntimeServer {
 
   activeJobs() {
     if (typeof this.jobManager.activeJobs === "function") return this.jobManager.activeJobs();
-    return this.jobManager.list().filter((job) => ACTIVE_JOB_STATES.has(job?.state));
+    return this.jobManager.list().filter((job) => ACTIVE_JOB_STATES.has(job?.state) || job?.exitUnconfirmed);
   }
 
   activeOperations() {
@@ -610,8 +612,9 @@ export class RuntimeServer {
   }
 
   async withWorkspaceMutation(operation, callback, { allowActiveJobs = false } = {}) {
+    if (!allowActiveJobs) await this.jobManager.refreshTrainerExits?.();
     this.assertNoWorkspaceMutation();
-    const activeJobs = this.jobManager.list().filter((job) => ACTIVE_JOB_STATES.has(job?.state));
+    const activeJobs = this.jobManager.list().filter((job) => ACTIVE_JOB_STATES.has(job?.state) || job?.exitUnconfirmed);
     if (!allowActiveJobs && activeJobs.length) {
       throw runtimeConflict(
         "运行中的任务会占用工作区；请先安全停止任务再修改素材或数据集",
@@ -625,6 +628,12 @@ export class RuntimeServer {
     } finally {
       this.workspaceMutation = null;
     }
+  }
+
+  submitJob(callback) {
+    // A retry launches a new process and must take the same reservation as a
+    // fresh start. JobManager still decides which active jobs can coexist.
+    return this.withWorkspaceMutation("启动任务", callback, { allowActiveJobs: true });
   }
 
   async readSimilarityReviewState(side) {
@@ -1073,7 +1082,7 @@ export class RuntimeServer {
     if (request.method === "GET" && modelBackupMatch) {
       return sendJson(response, 200, {
         ok: true,
-        data: await this.modelBackupManager.list(decodeURIComponent(modelBackupMatch[1])),
+        data: await this.modelBackupManager.list(decodeURIComponent(modelBackupMatch[1]), url.searchParams.get("family")),
       });
     }
     const modelRestoreMatch = url.pathname.match(/^\/api\/models\/([^/]+)\/backups\/restore$/);
@@ -1081,8 +1090,8 @@ export class RuntimeServer {
       const body = await readJsonBody(request);
       return sendJson(response, 200, {
         ok: true,
-        data: await this.withWorkspaceMutation("恢复 ME 模型", () => this.modelBackupManager.restore(
-          decodeURIComponent(modelRestoreMatch[1]), body.backupId,
+        data: await this.withWorkspaceMutation("恢复模型", () => this.modelBackupManager.restore(
+          decodeURIComponent(modelRestoreMatch[1]), body.backupId, body.family,
         )),
       });
     }
@@ -1095,6 +1104,13 @@ export class RuntimeServer {
     }
     if (request.method === "GET" && url.pathname === "/api/system/diagnostics") {
       return sendJson(response, 200, { ok: true, data: await this.buildSystemDiagnostic() });
+    }
+    if (request.method === "POST" && url.pathname === "/api/system/toolchain") {
+      const body = await readJsonBody(request);
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length) {
+        return sendJson(response, 400, { ok: false, error: { code: "INVALID_PARAMETERS", message: "工具链检查不接受参数" } });
+      }
+      return sendJson(response, 200, { ok: true, data: await checkLocalToolchain() });
     }
     if (request.method === "GET" && url.pathname === "/api/system/release") {
       const [release, readiness] = await Promise.all([inspectInstallation(PATHS.repositoryRoot), inspectToolResources(PATHS.repositoryRoot)]);
@@ -1287,6 +1303,14 @@ export class RuntimeServer {
           limit: url.searchParams.get("limit"),
         }),
       });
+    }
+    if (request.method === "POST" && url.pathname === "/api/tools/tae-weights/verify") {
+      const body = await readJsonBody(request);
+      if (!body || typeof body !== "object" || Array.isArray(body)
+          || (body.path !== undefined && body.path !== "" && !localTaeWeightsPath(body.path))) {
+        throw apiError("请指定本机 .safetensors 文件的绝对路径，或留空核对默认权重。", "TAE_VAE_INVALID");
+      }
+      return sendJson(response, 200, { ok: true, data: await inspectTaeWeights(body.path, { verify: true }) });
     }
     if (request.method === "GET" && url.pathname === "/api/tools/export-preflight") {
       return sendJson(response, 200, { ok: true, data: await inspectExportReadiness() });
@@ -1602,6 +1626,7 @@ export class RuntimeServer {
           launchMode: body.launchMode,
           parameters: body.parameters,
           trainingEvaluationManager: this.trainingEvaluationManager,
+          checkAccess: this.jobManager.checkAccess?.bind(this.jobManager),
         })
       ), { allowActiveJobs: true });
       return sendJson(response, 200, {
@@ -1612,7 +1637,8 @@ export class RuntimeServer {
           parameters: prepared.parameters,
           profile: prepared.definition.profile,
           stage: prepared.definition.stage,
-          locks: prepared.definition.locks,
+          locks: prepared.access?.locks ?? prepared.definition.locks,
+          workspaceAccess: prepared.access?.paths ?? [],
           resources: prepared.preflight?.resources ?? null,
           training: trainingPreflightSummary(prepared.preflight?.training),
           evaluation: prepared.preflight?.evaluation
@@ -1620,6 +1646,11 @@ export class RuntimeServer {
                 enabled: prepared.preflight.evaluation.enabled,
                 modelKey: prepared.preflight.evaluation.modelKey,
                 manifestId: prepared.preflight.evaluation.manifestId,
+                ...(prepared.preflight.evaluation.modelClass === "TAE" ? {
+                  checkpointSha256: prepared.preflight.evaluation.checkpointSha256,
+                  iteration: prepared.preflight.evaluation.iteration,
+                  modelClass: "TAE", mode: prepared.preflight.evaluation.mode,
+                } : {}),
                 reason: prepared.preflight.evaluation.reason,
               }
             : null,
@@ -1627,6 +1658,7 @@ export class RuntimeServer {
       });
     }
     if (request.method === "GET" && url.pathname === "/api/jobs") {
+      await this.jobManager.refreshTrainerExits?.();
       return sendJson(response, 200, { ok: true, data: this.jobManager.list() });
     }
     if (request.method === "POST" && url.pathname === "/api/jobs/archive-completed") {
@@ -1637,14 +1669,14 @@ export class RuntimeServer {
     }
     if (request.method === "POST" && url.pathname === "/api/jobs") {
       const body = await readJsonBody(request);
-      const job = await this.withWorkspaceMutation("启动任务", () => (
+      const job = await this.submitJob(() => (
         this.jobManager.start(body.commandId, {
           cols: body.cols,
           rows: body.rows,
           launchMode: body.launchMode,
           parameters: body.parameters,
         })
-      ), { allowActiveJobs: true });
+      ));
       return sendJson(response, 201, { ok: true, data: job });
     }
 
@@ -1677,10 +1709,10 @@ export class RuntimeServer {
     const retryMatch = url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/retry$/i);
     if (request.method === "POST" && retryMatch) {
       const body = await readJsonBody(request);
-      const job = await this.jobManager.retry(retryMatch[1], {
+      const job = await this.submitJob(() => this.jobManager.retry(retryMatch[1], {
         cols: body.cols,
         rows: body.rows,
-      });
+      }));
       return sendJson(response, 201, { ok: true, data: job });
     }
 

@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / '_internal/DeepFaceLab'))
 
 from core.leras import device as legacy_device
 from me_backend.engine import MEEngine, resolve_devices
+from me_backend.web_bridge import train_web
 from tae.engine import TAEEngine
 
 
@@ -61,6 +62,35 @@ def test_me_bf16_rejects_emulation_before_training_update(native):
             engine.network.train.assert_not_called()
             assert not engine._training_precision_checked
         probe.assert_called_once_with(including_emulation=False)
+
+
+@pytest.mark.parametrize('resume', [False, True])
+def test_me_rejects_emulated_bf16_before_first_save_or_data_access(tmp_path, resume):
+    directory = tmp_path / 'isolated'
+    original = {'me.pt': b'previous weights', 'metadata.json': b'previous metadata',
+                'loss-history.jsonl': b'previous history'} if resume else {}
+    if resume:
+        directory.mkdir()
+        for name, data in original.items():
+            (directory / name).write_bytes(data)
+    engine = object.__new__(MEEngine)
+    engine.device, engine.device_ids = torch.device('cuda:0'), [0]
+    engine.config = SimpleNamespace(use_fp16=False, use_bf16=True)
+    engine._training_precision_checked = False
+    args = SimpleNamespace(model=directory, name='isolated', resume=resume, steps=1,
+                           save_every=1, preview_every=1)
+    with mock.patch('me_backend.web_bridge.load_training_engine', return_value=engine), \
+            mock.patch('torch.cuda.device', return_value=nullcontext()), \
+            mock.patch('torch.cuda.is_bf16_supported', return_value=False) as probe, \
+            mock.patch('me_backend.web_bridge.AlignedDataset') as dataset, \
+            mock.patch.object(MEEngine, 'save') as save:
+        with pytest.raises(ValueError, match='select FP32'):
+            train_web(args)
+        probe.assert_called_once_with(including_emulation=False)
+        dataset.assert_not_called()
+        save.assert_not_called()
+    assert directory.exists() == resume
+    assert {p.name: p.read_bytes() for p in directory.glob('*')} == original
 
 
 def test_fp32_does_not_require_bf16_capability():

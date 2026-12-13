@@ -165,6 +165,46 @@ class TrainingFlowTests(unittest.TestCase):
         self.assertEqual(heartbeat["phase"], "finished")
         self.assertEqual(heartbeat["iteration"], 2)
 
+    def test_periodic_backup_and_save_are_observed_separately(self):
+        from me_backend.checkpoint_backup import list_backups
+        options = ("--save-every", "1")
+        self.run_train(self.arguments(extra=options))
+        folder = self.root / "model"
+        health_path = Path(self.environment["DFL_WEB_HEARTBEAT_FILE"])
+        health = json.loads(health_path.read_text())
+        self.assertEqual(health.get("backupIteration"), 1, health)
+        self.assertEqual(health["savedIteration"], 1)
+        self.assertIsNone(health["backupError"])
+        self.assertGreater(health["wallIterationsPerHour"], 0)
+        for key in ("lastLoadSeconds", "lastStepSeconds", "lastPreviewSeconds", "lastSaveSeconds", "lastBackupSeconds"):
+            self.assertGreaterEqual(health[key], 0)
+        with mock.patch("me_backend.web_bridge.create_backup", side_effect=OSError("disk full")):
+            self.run_train(self.arguments(extra=(*options, "--resume")))
+        health = json.loads(health_path.read_text())
+        self.assertEqual(health["phase"], "finished")
+        self.assertEqual(health["savedIteration"], 2)
+        self.assertEqual(health["backupError"], "disk full")
+        self.assertEqual(InjectedEngine.load(folder / "tae.pt", device="cpu").iteration, 2)
+        self.assertEqual([item["iteration"] for item in list_backups(folder, verify=True, family="TAE")], [1])
+
+    def test_pretraining_generation_includes_matching_manifest(self):
+        from me_backend.checkpoint_backup import list_backups
+        from tae.data import _pretraining_holdout
+        from DFLIMG import DFLJPG
+        self.dst = self.src
+        groups = {held: next(f'g{n}' for n in range(1000)
+                  if _pretraining_holdout('source-id:' + f'g{n}') == held) for held in (False, True)}
+        for index, path in enumerate(sorted(self.src.glob('*.jpg'))):
+            dfl = DFLJPG.load(str(path))
+            dfl.get_dict()['source_id'] = groups[index == 0]
+            dfl.save()
+        self.run_train(self.arguments(extra=("--pretraining", "--save-every", "1")))
+        folder = self.root / "model"
+        backups = list_backups(folder, verify=True, family="TAE")
+        self.assertEqual(len(backups), 1, Path(self.environment["DFL_WEB_HEARTBEAT_FILE"]).read_text())
+        self.assertEqual(set(backups[0]["sha256"]), {"tae.pt", "loss-history.jsonl", "metadata.json",
+                          "pretraining-manifest.jsonl", "pretraining-data.json"})
+
     def test_save_preview_close_controls_ack_before_update_and_resume(self):
         requests = [{"operation": operation, "requestedAt": f"synthetic-{operation}"}
                     for operation in ("save", "preview", "close")]

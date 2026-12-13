@@ -1,3 +1,4 @@
+import { ToolchainPanel } from "./ToolchainPanel.jsx";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   IconAlertTriangle,
@@ -31,7 +32,10 @@ import { LoadingProgress } from "./ProgressFeedback.jsx";
 import { ProjectManagerPanel } from "./ProjectManagerPanel.jsx";
 import { ReleaseFeedbackPanel } from "./ReleaseFeedbackPanel.jsx";
 import { getNextWorkflowStep } from "../domain/workflow-readiness.js";
-import { jobPresentation, isFailedJob } from "../domain/job-presentation.js";
+import { datasetWriteIds, needsDatasetRefresh } from "../domain/workflow-job-state.js";
+import { isReadyFaceModel } from "../domain/training-context.js";
+import { activeJobStates } from "../domain/job-presentation.js";
+import { TaskQueue } from "./TaskQueue.jsx";
 import "./WorkflowGuidance.css";
 
 const categoryLabels = {
@@ -46,7 +50,6 @@ const categoryLabels = {
   video: "视频处理",
 };
 
-const terminalStates = new Set(["succeeded", "failed", "cancelled", "orphaned"]);
 const thumbnailMinWidths = [72, 88, 108, 132];
 const datasetPageSize = 200;
 const emptyDatasetCollection = (side) => ({ side, total: 0, offset: 0, limit: datasetPageSize, items: [] });
@@ -893,6 +896,7 @@ function AssetInspector({
 export function DatasetView({
   side,
   commands,
+  jobs,
   focusItem,
   focusNonce,
   onFocusConsumed,
@@ -921,7 +925,7 @@ export function DatasetView({
   const [loading, setLoading] = useState(true);
   const [datasetAction, setDatasetAction] = useState(null);
   const [maskClipboard, setMaskClipboard] = useState([]);
-  const [maskDirty, setMaskDirty] = useState(false);
+  const [maskDirty, setMaskDirtyState] = useState(false);
   const [thumbnailSizeIndex, setThumbnailSizeIndex] = useState(1);
   const [detailWidth, setDetailWidth] = useState(() => {
     try { const value = Number(localStorage.getItem("dfl.dataset-detail-width")); return Number.isFinite(value) && value >= 280 && value <= 680 ? value : 440; }
@@ -931,8 +935,18 @@ export function DatasetView({
   const collectionOffsetsRef = useRef({ workspace: 0, recovery: 0 });
   const refreshRequestRef = useRef(0);
   const annotationRequestRef = useRef(0);
+  const maskDirtyRef = useRef(false);
+  const writesRef = useRef([]);
+  const scannedRef = useRef(new Set());
   sideRef.current = side;
-  const handleMaskDirty = useCallback((value) => setMaskDirty(value), []);
+  const setMaskDirty = useCallback((value) => {
+    maskDirtyRef.current = value;
+    setMaskDirtyState(value);
+  }, []);
+
+  useEffect(() => {
+    writesRef.current = datasetWriteIds(jobs, commands, side);
+  }, [commands, jobs, side]);
 
   useEffect(() => {
     if (editMasks) onMaskDirtyChange?.(maskDirty);
@@ -952,7 +966,11 @@ export function DatasetView({
   const refresh = useCallback(async ({
     workspaceOffset: requestedWorkspaceOffset = collectionOffsetsRef.current.workspace,
     recoveryOffset: requestedRecoveryOffset = collectionOffsetsRef.current.recovery,
+    automatic = false,
   } = {}) => {
+    // A write completing during this request still needs a subsequent scan.
+    const previousScan = scannedRef.current;
+    scannedRef.current = new Set(writesRef.current);
     const requestId = refreshRequestRef.current + 1;
     refreshRequestRef.current = requestId;
     setLoading(true);
@@ -972,6 +990,10 @@ export function DatasetView({
         nextQuarantine = await runtimeApi.alignedQuarantine(side, { offset: fallbackOffset, limit: datasetPageSize });
       }
       if (requestId !== refreshRequestRef.current || sideRef.current !== side) return false;
+      if (automatic && maskDirtyRef.current) {
+        scannedRef.current = previousScan;
+        return false;
+      }
       resetAnnotation();
       setAssets(nextAssets);
       setQuarantine(nextQuarantine);
@@ -1018,6 +1040,12 @@ export function DatasetView({
       annotationRequestRef.current += 1;
     };
   }, [refresh, resetAnnotation]);
+
+  useEffect(() => {
+    if (needsDatasetRefresh(writesRef.current, scannedRef.current, { loading, datasetAction, maskDirty })) {
+      void refresh({ automatic: true });
+    }
+  }, [commands, jobs, side, loading, datasetAction, maskDirty, refresh]);
 
   useEffect(() => {
     if (!focusItem || !focusNonce || !assets || assets.side !== side) return;
@@ -1438,7 +1466,7 @@ export function DatasetView({
                   onClipboardChange={setMaskClipboard}
                     onNavigate={navigateAsset}
                     onLoadPrevious={loadPreviousAnnotation}
-                    onDirtyChange={handleMaskDirty}
+                    onDirtyChange={setMaskDirty}
                     onError={onError}
                     onSaved={(result) => {
                       onNotice(t("已写入 {count} 个多边形标注", { count: result.polygonCount }));
@@ -1470,7 +1498,7 @@ export function DatasetView({
   );
 }
 
-export function ModelSummaryAside({ workspace }) {
+export function ModelSummaryAside({ workspace, trainingJob, savedModel, onSelectModel }) {
   const { t } = useI18n();
   if (!workspace) {
     return (
@@ -1487,10 +1515,15 @@ export function ModelSummaryAside({ workspace }) {
       </div>
       {workspace?.models?.length ? workspace.models.map((model) => (
         <div className="model-summary-row" key={`${model.type}-${model.name}`}>
-          <span>{model.type}</span>
+          <span>{model.type === "TAE" ? "TAEQI2.1" : model.type}</span>
           <div>
             <strong>{model.name}</strong>
-            <small>{t("{count} 个文件", { count: model.fileCount })} · {t(model.ready === false ? "缺少必要文件" : "已发现，使用前检查")}</small>
+            <small>{t("{count} 个文件", { count: model.fileCount })} · {t(model.restorePending ? "上次恢复未完成，请先在工作区重试恢复。" : model.ready === false ? "缺少必要文件" : "已发现，使用前检查")}</small>
+            {isReadyFaceModel(model) && onSelectModel && <button type="button" className="text-button"
+              disabled={activeJobStates.has(trainingJob?.state) || trainingJob?.exitUnconfirmed}
+              aria-pressed={savedModel === model} onClick={() => onSelectModel(model)}>
+              {t(savedModel === model ? "正在使用" : "使用模型")}
+            </button>}
           </div>
         </div>
       )) : (
@@ -1504,9 +1537,8 @@ export function ModelSummaryAside({ workspace }) {
   );
 }
 
-export function SettingsView({ health, releaseState, focusRequest, jobs, onRetry, onError, onNotice, onSwitchProject }) {
+export function SettingsView({ serviceOnline, onPrepareVision, health, releaseState, focusRequest, jobs, queueProps, onError, onNotice, onSwitchProject }) {
   const { language, t } = useI18n();
-  const [retryBusy, setRetryBusy] = useState(null);
   const [diagnosticBusy, setDiagnosticBusy] = useState(false);
   const [diagnosticMeta, setDiagnosticMeta] = useState(null);
   const releasePanelRef = useRef(null);
@@ -1518,8 +1550,7 @@ export function SettingsView({ health, releaseState, focusRequest, jobs, onRetry
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "start" });
   }, [focusRequest]);
-  const recoverable = jobs.filter((job) => terminalStates.has(job.state));
-  const activeJobCount = jobs.filter((job) => ["queued", "starting", "running", "waiting_input", "stopping"].includes(job.state)).length;
+  const activeJobCount = jobs.filter(job => job.exitUnconfirmed || activeJobStates.has(job.state)).length;
   const exportDiagnostics = async () => {
     setDiagnosticBusy(true);
     try {
@@ -1550,31 +1581,14 @@ export function SettingsView({ health, releaseState, focusRequest, jobs, onRetry
       <header className="operation-header">
         <div>
           <h2>{t("运行时与恢复")}</h2>
-          <p>{t("检查固定执行环境，并从已结束或服务重启后失联的任务重新创建安全副本。")}</p>
+          <p>{t("检查本机工具链，查看任务日志或复用历史参数重新配置。")}</p>
         </div>
         <span className="operation-count">{health?.loopbackOnly ? t("仅本机访问") : t("状态未知")}</span>
       </header>
-      {retryBusy ? <LoadingProgress compact label={t("正在从历史记录创建安全副本…")} detail={retryBusy} operationKey="settings-job-retry"/> : null}
-      <div ref={releasePanelRef} tabIndex={-1}><ReleaseFeedbackPanel releaseState={releaseState} onNotice={onNotice} onError={onError} /></div>
-      <p role="note">{t("缺少 Python 或运行库：停止 WebUI 后，在项目启动器中选择“修复依赖”。缺少 DeepFaceLab 入口：检查项目更新；缺少内置模型：补齐整合包资源。")}</p>
-      <div className="settings-runtime" ref={environmentPanelRef} tabIndex={-1}>
-        {["pytorch", "current"].map((profile) => (
-          <section key={profile}>
-            <span>{profileLabel(profile)}</span>
-            <small>{!health?.runtime ? t("未检测")
-              : !health.runtime.pythonAvailable ? t("缺少 Python，请修复依赖")
-                : !health.runtime[`${profile}Available`] ? t("缺少项目入口，请检查项目更新")
-                  : t("入口文件存在；运行能力需由启动器进一步检查")}</small>
-            <strong>{health?.runtime?.[profile]?.dflRoot ?? t("未检测")}</strong>
-            <code>{health?.runtime?.[profile]?.python ?? t("Python 未检测")}</code>
-          </section>
-        ))}
-        <section>
-          <span>{t("安全边界")}</span>
-          <strong>{t("固定命令注册表 + ConPTY")}</strong>
-          <code>{t("不执行、不解析 BAT；写操作需要本机会话")}</code>
-        </section>
+      <div ref={environmentPanelRef} tabIndex={-1}>
+        <ToolchainPanel online={serviceOnline} onPrepareVision={onPrepareVision} runtime={health?.runtime}/>
       </div>
+      <div ref={releasePanelRef} tabIndex={-1}><ReleaseFeedbackPanel releaseState={releaseState} onNotice={onNotice} onError={onError} /></div>
       <section className="diagnostic-export-strip">
         <span className="diagnostic-export-icon"><IconShieldCheck size={18} /></span>
         <div>
@@ -1599,47 +1613,7 @@ export function SettingsView({ health, releaseState, focusRequest, jobs, onRetry
         </button>
       </section>
       <div ref={projectPanelRef} tabIndex={-1}><ProjectManagerPanel health={health} activeJobCount={activeJobCount} onSwitchProject={onSwitchProject} onNotice={onNotice}/></div>
-      <section className="recovery-section">
-        <header>
-          <div>
-            <IconRestore size={19} />
-            <h3>{t("任务恢复")}</h3>
-          </div>
-          <span>{t("{count} 个可重试记录", { count: recoverable.length })}</span>
-        </header>
-        <div className="recovery-rows">
-          {recoverable.slice(0, 20).map((job) => (
-            <div key={job.id}>
-              <span className={`recovery-state is-${job.state}`}>
-                {isFailedJob(job) || jobPresentation(job).tone === "amber" ? <IconAlertTriangle size={15} /> : <IconCheck size={15} />}
-              </span>
-              <div>
-                <strong>{job.label}</strong>
-                <small>{job.id} · {t(jobPresentation(job).label)}</small>
-              </div>
-              <button
-                className="button secondary"
-                type="button"
-                onClick={async () => {
-                  setRetryBusy(job.id);
-                  try {
-                    const next = await onRetry(job.id);
-                    onNotice(t("已从 {source} 创建新任务 {target}", { source: job.id, target: next.id }));
-                  } catch (error) {
-                    onError(error);
-                  } finally {
-                    setRetryBusy(null);
-                  }
-                }}
-                disabled={Boolean(retryBusy)}
-              >
-                <IconRefresh size={15} />{t("重试")}
-              </button>
-            </div>
-          ))}
-          {!recoverable.length && <div className="operation-empty">{t("没有可恢复的历史任务。")}</div>}
-        </div>
-      </section>
+      <TaskQueue key={health?.runtime?.current?.workspace} {...queueProps}/>
       <section className="deferred-section">
         <IconX size={18} />
         <div>

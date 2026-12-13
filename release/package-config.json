@@ -45,6 +45,10 @@
   ],
   "licenseCopies": [
     {
+      "source": "launcher/vendor/bouncycastle/2.7.0/LICENSE.md",
+      "target": "THIRD-PARTY-LICENSES/BouncyCastle/LICENSE.md"
+    },
+    {
       "source": "launcher/vendor/webview2/1.0.4129.50/LICENSE.txt",
       "target": "THIRD-PARTY-LICENSES/WebView2/LICENSE.txt"
     },

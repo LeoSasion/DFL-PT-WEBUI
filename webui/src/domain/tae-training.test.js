@@ -4,10 +4,12 @@ import { TAE_CONFIG_PARAMETERS } from "../../shared/tae-training-options.mjs";
 import { commandModelFamily, createTaskConfiguration, selectTaskModel, taskModels, taskOutputLocations } from "./task-configuration.js";
 import { getSavedTrainingModelState, resolveSavedTrainingModel, selectTrainingJob } from "./training-context.js";
 import { getNextWorkflowStep, getTrainingSaveStatus } from "./workflow-readiness.js";
-import { trainingModelFamily } from "./tae-training-configuration.js";
+import { confirmedTAEParent, trainingModelFamily } from "./tae-training-configuration.js";
+import { buildTrainingPoseRegression } from "./training-pose-regression.js";
 
 const command = { id: "train.tae", category: "training", parameters: [
   { id: "forceModelName", default: "" }, { id: "silentStart", default: false },
+  { id: "initializeFrom", default: "" }, { id: "initializeSha256", default: "" },
   { id: "vae_weights", default: "" }, { id: "maxMinutes", default: 60 },
   { id: "resetDataState", default: false }, ...TAE_CONFIG_PARAMETERS,
   { id: "pretraining", default: false }, { id: "pretrainingDataDir", default: "" },
@@ -16,6 +18,56 @@ const h3 = { name: "shared-name", type: "TAE", format: "tae-liae-pytorch", files
   config: { resolution: 448, batch_size: 2, random_flip: false, half_resolution_probability: 0 },
   vae_weights: "E:\\models\\TAE-int8.safetensors" };
 const me = { name: "shared-name", type: "ME", format: "me-pytorch", files: ["me.pt"], config: { resolution: 128 } };
+
+test("a pretraining source fixes structure only and never auto-resumes the sole saved model", () => {
+  const parent = { ...h3, ready: true, training_mode: "pretraining", config: { ...h3.config, inter_dims: 384 } };
+  const options = { initializeFrom: parent.name, initializeSha256: "a".repeat(64), resolution: 832, pretraining: true,
+    pretrainingDataDir: "old", silentStart: true, resetDataState: true };
+  const { parameters: p, newModel } = createTaskConfiguration(command, options, [parent]);
+  assert.equal(newModel, true);
+  assert.deepEqual([p.forceModelName, p.silentStart, p.initializeSha256, p.pretraining, p.pretrainingDataDir, p.resetDataState],
+    ["", false, "", false, "", false]);
+  assert.equal(p.resolution, 448);
+  assert.equal(p.inter_dims, 384);
+  assert.equal(p.batchSize, TAE_CONFIG_PARAMETERS.find(item => item.id === "batchSize").default);
+  const init = { kind: "tae-pretraining", model_name: parent.name, iteration: 45, checkpoint_sha256: "b".repeat(64) };
+  assert.equal(confirmedTAEParent(p, { training: { initialization: init } }), init);
+  for (const change of [{ kind: "me" }, { model_name: "other" }, { iteration: -1 }, { checkpoint_sha256: "a" }]) {
+    assert.equal(confirmedTAEParent(p, { training: { initialization: { ...init, ...change } } }), null);
+  }
+  const resumed = selectTaskModel(command, { ...p, initializeSha256: init.checkpoint_sha256 }, parent.name, [parent]);
+  assert.equal(resumed.parameters.silentStart, true);
+  assert.equal(resumed.parameters.initializeFrom, "");
+  assert.equal(resumed.parameters.initializeSha256, "");
+});
+
+test("missing resume targets and interrupted restores are never silently replaced", () => {
+  const missing = createTaskConfiguration(command, { forceModelName: "missing", silentStart: true }, [h3]);
+  assert.equal(missing.newModel, false);
+  assert.equal(missing.parameters.forceModelName, "missing");
+  assert.equal(createTaskConfiguration(command, { forceModelName: "" }, [h3]).parameters.forceModelName, "");
+  const preview = { id: "merge.preview_tae" };
+  assert.deepEqual(taskModels(preview, [me, h3, { ...h3, restorePending: true }]), [h3]);
+  assert.equal(taskOutputLocations(preview).note, "independent-merge-preview");
+});
+
+test("TAE comparison rejects mixed modes, absent metrics and ME history", () => {
+  const report = { comparisonKey: "a".repeat(64), mode: "fixed", nonComparableMetrics: [] };
+  const baseline = { modelSignature: { modelClass: "TAE" }, modelKey: "tae", metricSchemaVersion: 1,
+    manifestId: "b".repeat(24), evaluation: report };
+  const compare = (change, options = {}) => buildTrainingPoseRegression({
+    baseline, current: { ...baseline, ...change }, ...options,
+  }).comparable;
+  assert.equal(compare({}), true);
+  assert.equal(compare({ modelSignature: { modelClass: "ME" } }), false);
+  assert.equal(compare({ evaluation: null }), false);
+  assert.equal(compare({ evaluation: { ...report, comparisonKey: "c".repeat(64) } }), false);
+  assert.equal(compare({ evaluation: { ...report, mode: "pretraining-holdout" } }), false);
+  const partial = { evaluation: { ...report, nonComparableMetrics: ["reconstruction.dst.maskedMse", "masks.swapDice"] } };
+  assert.equal(compare(partial), false);
+  assert.equal(compare(partial, { channel: "swap", metricKey: "maskDice" }), false);
+  assert.equal(compare(partial, { channel: "swap", metricKey: "sharpnessRatio" }), true);
+});
 
 test("TAE model family and checkpoint selection never cross into ME", () => {
   assert.equal(commandModelFamily(command), "TAE");

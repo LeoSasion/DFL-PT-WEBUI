@@ -15,6 +15,31 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def preview_temporal_change(rows, source, output, masks):
+    """Adjacent-frame motion proxy at 256px. Never interpret it as an identity score."""
+    from core.cv2ex import cv2_imread
+    from .temporal_geometry import hard_cut_thumbnail
+    if not 1 <= len(rows) <= 20:
+        raise ValueError('Temporal comparison requires a bounded preview')
+    previous, changes = None, []
+    for row in rows:
+        name = Path(row['file']).stem + '.png'
+        frames = (cv2_imread(source / row['file']), cv2_imread(output / name),
+                  cv2_imread(masks / name, flags=cv2.IMREAD_GRAYSCALE))
+        if any(frame is None for frame in frames):
+            raise ValueError('Unreadable preview frame or mask')
+        current = tuple(cv2.resize(x, (256, 256), interpolation=cv2.INTER_AREA) for x in frames)
+        if (previous is not None and not row.get('supplementalHardCut')
+                and not (row.get('timing') or {}).get('cutBefore')
+                and not hard_cut_thumbnail(previous[0], current[0])):
+            changes.append([float(cv2.absdiff(x, y).mean() / 255) for x, y in zip(previous, current)])
+        previous = current
+    values = np.mean(changes, axis=0).tolist() if changes else [None] * 3
+    return dict(method='adjacent-mae-256-v1', pairs=len(changes), skipped=len(rows)-1-len(changes),
+                timelineVerified=all(bool(row.get('timing')) for row in rows),
+                sourceMae=values[0], mergedMae=values[1], maskMae=values[2])
+
+
 def points_digest(points):
     return hashlib.sha256(json.dumps(np.asarray(points).tolist(), sort_keys=True,
                                     separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8')).hexdigest()

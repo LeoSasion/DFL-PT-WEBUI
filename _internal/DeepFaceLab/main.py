@@ -18,11 +18,13 @@ if __name__ == "__main__":
         def __call__(self, parser, namespace, values, option_string=None):
             setattr(namespace, self.dest, os.path.abspath(os.path.expanduser(values)))
 
-    def initialize_neural_runtime():
+    def initialize_neural_runtime(*, inference=False, cpu_only=False):
         from core.torch_runtime_switch import assert_runtime_available
         assert_runtime_available(Path(__file__).resolve().parents[2])
         from core.leras import nn
-        nn.initialize_main_env()
+        # These short-lived inference commands already load Torch. Their
+        # workers use spawn and inherit the completed device inventory.
+        nn.initialize_main_env(cpu_only=cpu_only, in_process=inference)
 
     exit_code = 0
 
@@ -41,7 +43,7 @@ if __name__ == "__main__":
     p.set_defaults(func=process_qt_selftest)
 
     def process_extract(arguments):
-        initialize_neural_runtime()
+        initialize_neural_runtime(inference=True, cpu_only=arguments.cpu_only)
         osex.set_process_lowest_prio()
         from mainscripts import Extractor
         Extractor.main( detector                = arguments.detector,
@@ -166,6 +168,8 @@ if __name__ == "__main__":
             torch.set_num_threads(arguments.threads)
             name = validate_model_name(arguments.force_model_name or io.input_str('TAE 模型名称', 'TAE'))
             directory = Path(arguments.model_dir) / name
+            if not arguments.resume and directory.exists():
+                raise FileExistsError('TAE model directory exists. Use --resume or choose a new model name.')
             device = 'cpu' if arguments.cpu_only else ('cuda:' + arguments.force_gpu_idxs if arguments.force_gpu_idxs else 'cuda')
             train_web(Namespace(src=arguments.training_data_src_dir, dst=arguments.training_data_dst_dir,
                 model=directory, name=name, config=arguments.config, config_json=arguments.config_json,
@@ -173,7 +177,8 @@ if __name__ == "__main__":
                 vae_weights=arguments.vae_weights, seed=arguments.seed, steps=arguments.steps,
                 max_minutes=arguments.max_minutes, target_iterations=arguments.target_iterations,
                 save_every=arguments.save_every, preview_every=arguments.preview_every,
-                resume=arguments.resume or (directory / 'tae.pt').exists(),
+                backup_every=arguments.backup_every, backup_keep=arguments.backup_keep,
+                resume=arguments.resume,
                 reset_data_state=arguments.reset_data_state, debug_samples=arguments.debug or arguments.debug_samples))
             return
         if arguments.model_name == 'ME':
@@ -239,6 +244,8 @@ if __name__ == "__main__":
 
     from me_backend.cli_options import training_options
     training_options(p)
+    # TAE backs up each periodic save unless a separate interval was requested.
+    p.set_defaults(backup_every=None)
     p.add_argument('--steps', type=int, default=0)
     p.add_argument('--threads', type=int, default=4)
     p.set_defaults (func=process_train)
@@ -282,7 +289,7 @@ if __name__ == "__main__":
     p.set_defaults (func=process_exportdfm)
 
     def process_merge(arguments):
-        initialize_neural_runtime()
+        initialize_neural_runtime(inference=True, cpu_only=arguments.cpu_only)
         osex.set_process_lowest_prio()
         from mainscripts import Merger
         Merger.main ( model_class_name       = arguments.model_name,
@@ -357,15 +364,14 @@ if __name__ == "__main__":
 
     def process_videoed_video_from_sequence(arguments):
         osex.set_process_lowest_prio()
-        from mainscripts import VideoEd
-        VideoEd.video_from_sequence (input_dir      = arguments.input_dir,
-                                     output_file    = arguments.output_file,
-                                     reference_file = arguments.reference_file,
-                                     ext      = arguments.ext,
-                                     fps      = arguments.fps,
-                                     bitrate  = arguments.bitrate,
-                                     include_audio = arguments.include_audio,
-                                     lossless = arguments.lossless)
+        from core.video_delivery import guard_single_output
+        with guard_single_output(arguments.output_file):
+            from mainscripts import VideoEd
+            VideoEd.video_from_sequence(input_dir=arguments.input_dir,
+                                        output_file=arguments.output_file,
+                                        reference_file=arguments.reference_file,
+                                        ext=arguments.ext, fps=arguments.fps, bitrate=arguments.bitrate,
+                                        include_audio=arguments.include_audio, lossless=arguments.lossless)
 
     p = videoed_parser.add_parser( "video-from-sequence", help="由图片序列生成视频")
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir", help="输入目录：图片序列所在目录")
@@ -375,9 +381,30 @@ if __name__ == "__main__":
     p.add_argument('--fps', type=int, dest="fps", default=None, help="无参考时的输出 FPS；有 reference-file 时保留其帧 PTS")
     p.add_argument('--bitrate', type=int, dest="bitrate", default=None, help="输出码率（单位：Mbps）")
     p.add_argument('--include-audio', action="store_true", dest="include_audio", default=False, help="按参考视频时间轴包含原音频")
-    p.add_argument('--lossless', action="store_true", dest="lossless", default=False, help=".nut 生成 RGB 无损母版；MP4 为 CRF 0，仅在 YUV 编码域无损")
+    p.add_argument('--lossless', action="store_true", dest="lossless", default=False, help=".nut 生成 RGB 无损母版。AVI 使用 FFV1 RGB 和 PCM，通常更占空间。MP4 为 CRF 0，仅在 YUV 编码域无损")
 
     p.set_defaults(func=process_videoed_video_from_sequence)
+
+    def process_videoed_deliver(arguments):
+        osex.set_process_lowest_prio()
+        from core.video_delivery import deliver
+        deliver(arguments.workspace, arguments.mode, osex.get_ffmpeg_path(), osex.get_ffprobe_path(),
+                bitrate=arguments.bitrate)
+
+    p = videoed_parser.add_parser("deliver", help="成组校验并发布视频、遮罩及媒体回执")
+    p.add_argument('--workspace', required=True, action=fixPathAction)
+    p.add_argument('--mode', required=True, choices=('standard', 'lossless', 'avi', 'mov-lossless', 'master', 'quality'),
+                   help="avi 使用 FFV1 RGB 和 PCM，通常比 H.264 更占空间，不支持目标码率。时序无法准确表达时请选 master 或 standard。")
+    p.add_argument('--bitrate', type=int, help="播放版码率（单位 Mbps，范围 1–200）")
+    p.set_defaults(func=process_videoed_deliver)
+
+    def process_videoed_recover(arguments):
+        from core.video_delivery import recover_delivery
+        print("已恢复导出前的文件。" if recover_delivery(arguments.workspace) else "没有待恢复的导出。")
+
+    p = videoed_parser.add_parser("recover-delivery", help="从中断的成组导出恢复上一批文件")
+    p.add_argument('--workspace', required=True, action=fixPathAction)
+    p.set_defaults(func=process_videoed_recover)
 
     facesettool_parser = subparsers.add_parser( "facesettool", help="Faceset 工具").add_subparsers()
 
@@ -447,7 +474,7 @@ if __name__ == "__main__":
     p = xseg_parser.add_parser( "apply", help="将训练好的 XSeg 模型应用到已提取的人脸")
 
     def process_xsegapply(arguments):
-        initialize_neural_runtime()
+        initialize_neural_runtime(inference=True)
         osex.set_process_lowest_prio()
         from mainscripts import XSegUtil
         XSegUtil.apply_xseg (Path(arguments.input_dir), Path(arguments.model_dir))

@@ -264,18 +264,27 @@ Describe 'launcher runtime repair routing' {
         $root = Join-Path $TestDrive 'vision'
         New-Item -ItemType Directory -Path (Join-Path $root 'tools') -Force | Out-Null
         [IO.File]::WriteAllText((Join-Path $root 'tools/prepare-vision-runtime.ps1'), @'
-param([string]$ProjectRoot, [switch]$NoNetwork, [switch]$SkipFFmpeg, [switch]$PreserveExisting)
+param([string]$ProjectRoot, [switch]$NoNetwork, [switch]$SkipFFmpeg, [switch]$PreserveExisting,
+    [string]$ResourcePackPath, [string]$VisionCacheRoot, [switch]$IncludeRestoration, [switch]$IncludeScene)
 [IO.File]::WriteAllText((Join-Path $ProjectRoot 'vision-call.json'),
-    (@{noNetwork=[bool]$NoNetwork;skipFFmpeg=[bool]$SkipFFmpeg;preserveExisting=[bool]$PreserveExisting} | ConvertTo-Json))
+    (@{noNetwork=[bool]$NoNetwork;skipFFmpeg=[bool]$SkipFFmpeg;preserveExisting=[bool]$PreserveExisting
+       pack=$ResourcePackPath;cache=$VisionCacheRoot;restoration=[bool]$IncludeRestoration;scene=[bool]$IncludeScene} | ConvertTo-Json))
 '@)
         $SkipVisionAssets = $false
         $SkipWebuiPreparation = $true
         $NoNetwork = $false
+        $ResourcePackPath = Join-Path $root 'fixture-pack'
+        $VisionCacheRoot = Join-Path $root 'fixture-cache'
+        $RuntimeProfile = 'restoration'
         & ([scriptblock]::Create($script:visionPreparationAst.Extent.Text))
         $call = Get-Content -LiteralPath (Join-Path $root 'vision-call.json') -Raw | ConvertFrom-Json
         $call.skipFFmpeg | Should Be $true
         $call.preserveExisting | Should Be $true
         $call.noNetwork | Should Be $false
+        $call.pack | Should Be $ResourcePackPath
+        $call.cache | Should Be $VisionCacheRoot
+        $call.restoration | Should Be $true
+        $call.scene | Should Be $false
     }
 
     It 'retains top-level WebUI junction safety checks when dependency preparation is delegated' {

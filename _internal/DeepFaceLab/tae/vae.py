@@ -106,4 +106,3 @@ class TAEQI21Codec(nn.Module):
                 'encode': 'RGB [0,1] plus opaque alpha; native continuous latents',
                 'decode_training': 'native tanh clamp; unclamped RGB output; independent face mask',
                 'decoder_tail_start': TAIL_START}
-

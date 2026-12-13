@@ -3,49 +3,12 @@
 These are associations, not identity recognition. Ambiguity terminates tracks.
 No landmark point is filtered or overwritten.
 """
-import json
-import re
 from fractions import Fraction
-from pathlib import Path
 
 import cv2
 import numpy as np
 
-from .quality_merge import sha256
-
-
-def bind_timeline(paths):
-    marker = Path(paths[0]).parent / 'frames.timeline.json'
-    if not marker.is_file():
-        return [None] * len(paths), {'status': 'missing-timeline', 'motionDisabled': True}
-    payload = json.loads(marker.read_text(encoding='utf-8'))
-    if payload.get('schemaVersion') != 1 or payload.get('kind') != 'extracted-frames':
-        raise ValueError('Unsupported merge source timeline')
-    source = payload.get('source', {})
-    if not isinstance(source, dict) or not isinstance(source.get('sha256'), str) or not re.fullmatch(r'[0-9a-f]{64}', source['sha256']):
-        raise ValueError('Merge timeline must record its original source SHA256')
-    frames = payload.get('frames', [])
-    if not isinstance(frames, list):
-        raise ValueError('Invalid merge timeline entries')
-    by_name = {frame['file']: frame for frame in frames}
-    if len(by_name) != len(frames):
-        raise ValueError('Duplicate source timeline filenames')
-    bound, previous = [], None
-    for path in paths:
-        path = Path(path)
-        frame = by_name.get(path.name)
-        if not frame or sha256(path) != frame.get('imageSha256'):
-            raise ValueError('Merge source frame differs from its timing manifest: ' + path.name)
-        pts, tb, index = frame.get('pts'), frame.get('timeBase'), frame.get('sourceFrameIndex')
-        if type(pts) is not int or not isinstance(tb, list) or len(tb) != 2 or any(type(x) is not int or x <= 0 for x in tb) or type(index) is not int or index < 0:
-            raise ValueError('Original integer PTS, positive time base and source index required')
-        timestamp = Fraction(pts) * Fraction(*tb)
-        if previous is not None and timestamp <= previous:
-            raise ValueError('Merge source timestamps must strictly increase')
-        previous = timestamp
-        bound.append({**frame, 'seconds': float(timestamp)})
-    return bound, {'status': 'bound', 'path': str(marker), 'sha256': sha256(marker),
-                   'sourceSha256': payload.get('source', {}).get('sha256'), 'motionDisabled': False}
+from core.merge_sequence import bind_timeline
 
 
 def associate_geometry(records):

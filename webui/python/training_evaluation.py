@@ -114,7 +114,8 @@ def snapshot_content_suffix(summary):
     return hashlib.sha256(b"ME-evaluation-snapshot-v1\0" + canonical).hexdigest()[:24]
 
 
-def load_evaluation_manifest(manifest_path, evaluation_root, model_key, dataset_directories):
+def load_evaluation_manifest(manifest_path, evaluation_root, model_key, dataset_directories, *,
+                             model_class="ME", catalog=None):
     if not MODEL_KEY.fullmatch(model_key):
         raise ValueError("evaluation model key is invalid")
     root = Path(evaluation_root).resolve()
@@ -130,7 +131,8 @@ def load_evaluation_manifest(manifest_path, evaluation_root, model_key, dataset_
         or manifest.get("schemaVersion") != 1
         or manifest.get("manifestId") != manifest_path.stem
         or manifest.get("modelKey") != model_key
-        or manifest.get("modelClass") != "ME"
+        or model_class not in ("ME", "TAE")
+        or manifest.get("modelClass") != model_class
     ):
         raise ValueError("evaluation manifest identity is invalid")
 
@@ -141,7 +143,8 @@ def load_evaluation_manifest(manifest_path, evaluation_root, model_key, dataset_
 
     inventories = {}
     for side in ("src", "dst"):
-        kind, fingerprint, images = probe_dataset_inventory(dataset_directories[side])
+        kind, fingerprint, images = (catalog[side] if catalog is not None
+                                     else probe_dataset_inventory(dataset_directories[side]))
         dataset = datasets.get(side, {})
         if fingerprint != dataset.get("fingerprint") or kind != dataset.get("kind", kind):
             raise ValueError(f"{side.upper()} dataset changed after the evaluation manifest was created")
@@ -306,7 +309,7 @@ class AtomicEvaluationSnapshot:
             "variantSha256": {variant: variant_sha256[variant] for variant in sorted(variants)},
         })
 
-    def publish(self):
+    def publish(self, *, evaluation=None):
         summary = {
             "schemaVersion": 1,
             "modelKey": self.model_key,
@@ -319,6 +322,8 @@ class AtomicEvaluationSnapshot:
             "integrityVersion": 1,
             "integrityNonce": self.integrity_nonce,
         }
+        if evaluation is not None:
+            summary["evaluation"] = evaluation
         if self.model_weights_sha256 is not None:
             summary["modelWeightsDigestVersion"] = 1
             summary["modelWeightsSha256"] = self.model_weights_sha256

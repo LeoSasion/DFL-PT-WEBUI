@@ -15,7 +15,8 @@ import {
 import { runtimeApi } from "../runtime/api.js";
 import { useI18n } from "../i18n.jsx";
 import { buildPoseComparison } from "../domain/pose-comparison.js";
-import { CommandRows } from "./OperationsView.jsx";
+import { searchTaskCommands } from "../domain/task-configuration.js";
+import { pairedCommands, toolTabs } from "../domain/tool-search.js";
 import {
   ExportPreflightPanel,
   MergeReviewPanel,
@@ -31,7 +32,11 @@ import { ImageServiceWorkbench, IMAGE_TOOL_MODES } from "./ImageServiceWorkbench
 import { QualityPipelinePanel } from "./QualityPipelinePanel.jsx";
 
 const QUALITY_LABELS = ["< 0.2", "0.2 – 0.4", "0.4 – 0.6", "0.6 – 0.8", "> 0.8"];
-const SIDE_AWARE_TABS = new Set(["audit", "extract", "video", "metadata", "quality"]);
+const tabIcons = {
+  quality: IconCheck, audit: IconFileAnalytics, extract: IconPhoto, merge: IconRoute,
+  video: IconPlayerPlay, metadata: IconArchive, export: IconCode, atlas: IconTool,
+  "image-tools": IconPhoto, migration: IconCheck, commands: IconCode,
+};
 
 const MIGRATION_GROUPS = [
   {
@@ -707,70 +712,80 @@ function normalizeImageToolId(toolId) {
   return IMAGE_TOOL_MODES.some((tool) => tool.id === toolId) ? toolId : "clarity";
 }
 
-export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenCommand, onUseTrainingInput, onError, onNotice, onNavigateDataset, poseFocus, toolFocus }) {
+const catalogGroups = { video: "视频处理", dataset: "数据集工具", sort: "排序清洗", mask: "XSeg 遮罩" };
+
+function ToolCommandCatalog({ commands, online, onOpenCommand }) {
   const { t } = useI18n();
-  const [activeTab, setActiveTab] = useState("audit");
-  const [activeImageTool, setActiveImageTool] = useState("clarity");
-  const [side, setSide] = useState("src");
+  const [query, setQuery] = useState("");
+  const [group, setGroup] = useState("");
+  const [side, setSide] = useState("");
+  const catalog = pairedCommands(commands.filter(command => Object.hasOwn(catalogGroups, command.category)));
+  const matches = searchTaskCommands(catalog, query).filter(command =>
+    (!group || command.category === group) && (!side || command.side === side));
+  const clear = () => { setQuery(""); setGroup(""); setSide(""); };
+  return <section className="tool-command-catalog">
+    <header>
+      <div><h3>{t("命令目录")}</h3><p>{t("选择任务后先配置参数")}</p></div>
+      <span role="status">{t("{count} 个命令", { count: matches.length + " / " + catalog.length })}</span>
+    </header>
+    <div className="catalog-filters">
+      <input type="search" aria-label={t("搜索任务")} placeholder={t("搜索名称、用途或命令 ID")}
+        value={query} onChange={event => setQuery(event.target.value)}/>
+      <select aria-label={t("任务分类")} value={group} onChange={event => setGroup(event.target.value)}>
+        <option value="">{t("全部分类")}</option>
+        {Object.entries(catalogGroups).map(([key, name]) => <option key={key} value={key}>{t(name)}</option>)}
+      </select>
+      <select aria-label={t("数据集")} value={side} onChange={event => setSide(event.target.value)}>
+        <option value="">SRC + DST</option><option value="src">SRC</option><option value="dst">DST</option>
+      </select>
+      <button className="text-button" type="button" disabled={!query && !group && !side} onClick={clear}>{t("重置筛选")}</button>
+    </div>
+    {!online && <p role="status">{t("服务离线，重新连接后可配置任务。")}</p>}
+    <div className="catalog-list">
+      {matches.map(command => <button key={command.id} type="button" disabled={!online} onClick={() => onOpenCommand(command.id)}>
+        <code>{command.side?.toUpperCase()}</code>
+        <span><strong>{command.label}</strong><small>{command.description}</small></span>
+        <IconArrowRight size={16}/>
+      </button>)}
+    </div>
+    {!matches.length && online && <p className="finder-empty">{t("没有匹配项，请重置筛选或更换关键词。")}</p>}
+  </section>;
+}
+
+export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenCommand, onUseTrainingInput, onError, onNotice, onNavigateDataset, serviceOnline, toolFocus: request }) {
+  const { t } = useI18n();
+  const targetTab = request?.tab ?? (request?.toolId ? "image-tools" : "audit");
+  const [activeTab, setActiveTab] = useState(targetTab);
+  const [activeImageTool, setActiveImageTool] = useState(() => normalizeImageToolId(request?.toolId));
+  const [side, setSide] = useState(request?.side ?? "src");
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const toolCommands = commands.filter((command) => (
-    ["video", "dataset", "sort", "mask"].includes(command.category)
-  ));
-
-  useEffect(() => {
-    if (poseFocus?.cellId) setActiveTab("atlas");
-  }, [poseFocus?.cellId, poseFocus?.nonce]);
-
-  useEffect(() => {
-    if (toolFocus?.tab) { setActiveTab(toolFocus.tab); if (["src", "dst"].includes(toolFocus.side)) setSide(toolFocus.side); return; }
-    if (!toolFocus?.toolId) return;
-    setActiveTab("image-tools");
-    setActiveImageTool(normalizeImageToolId(toolFocus.toolId));
-    if (["src", "dst"].includes(toolFocus.side)) setSide(toolFocus.side);
-  }, [toolFocus?.nonce, toolFocus?.side, toolFocus?.toolId, toolFocus?.tab]);
+  const [lastRequest, setLastRequest] = useState(request);
+  // Resolve a new deep link before a child panel can request the previous dataset.
+  if (lastRequest !== request) {
+    setLastRequest(request);
+    setActiveTab(targetTab);
+    if (request?.toolId) setActiveImageTool(normalizeImageToolId(request.toolId));
+    if (["src", "dst"].includes(request?.side)) setSide(request.side);
+  }
+  const toolFocus = activeTab === targetTab && (!request?.side || side === request.side) ? request : null;
 
   return (
     <section className="tool-lab-view">
-      <nav className="tool-lab-tabs" aria-label={t("工具实验室视图") }>
-        <button className={activeTab === "quality" ? "is-active" : ""} type="button" onClick={() => setActiveTab("quality")}>
-          <IconCheck size={16}/>{t("质量方案")}
-        </button>
-        <button className={activeTab === "audit" ? "is-active" : ""} type="button" onClick={() => setActiveTab("audit")}>
-          <IconFileAnalytics size={16} />{t("数据审计")}
-        </button>
-        <button className={activeTab === "extract" ? "is-active" : ""} type="button" onClick={() => setActiveTab("extract")}>
-          <IconPhoto size={16} />{t("提取复核")}
-        </button>
-        <button className={activeTab === "merge" ? "is-active" : ""} type="button" onClick={() => setActiveTab("merge")}>
-          <IconRoute size={16} />{t("合成复核")}
-        </button>
-        <button className={activeTab === "video" ? "is-active" : ""} type="button" onClick={() => setActiveTab("video")}>
-          <IconPlayerPlay size={16} />{t("视频时间线")}
-        </button>
-        <button className={activeTab === "metadata" ? "is-active" : ""} type="button" onClick={() => setActiveTab("metadata")}>
-          <IconArchive size={16} />{t("元数据与打包")}
-        </button>
-        <button className={activeTab === "export" ? "is-active" : ""} type="button" onClick={() => setActiveTab("export")}>
-          <IconCode size={16} />{t("模型导出")}
-        </button>
-        <button className={activeTab === "atlas" ? "is-active" : ""} type="button" onClick={() => setActiveTab("atlas")}>
-          <IconTool size={16} />{t("姿态图谱")}
-        </button>
-        <button className={activeTab === "image-tools" ? "is-active" : ""} type="button" onClick={() => setActiveTab("image-tools")}>
-          <IconPhoto size={16} />{t("图像工具")}
-        </button>
-        <button className={activeTab === "migration" ? "is-active" : ""} type="button" onClick={() => setActiveTab("migration")}>
-          <IconCheck size={16} />{t("覆盖清单")}
-        </button>
-        <button className={activeTab === "commands" ? "is-active" : ""} type="button" onClick={() => setActiveTab("commands")}>
-          <IconCode size={16} />{t("命令目录")}
-        </button>
+      <nav className="tool-lab-tabs" aria-label={t("工具实验室视图")}>
+        <select className="tool-picker" aria-label={t("选择工具")} value={activeTab} onChange={event => setActiveTab(event.target.value)}>
+          {toolTabs.map(({ tab, label }) => <option key={tab} value={tab}>{t(label)}</option>)}
+        </select>
+        {toolTabs.map(({ tab, label }) => {
+          const Icon = tabIcons[tab];
+          return <button key={tab} className={activeTab === tab ? "is-active" : ""} aria-pressed={activeTab === tab}
+            type="button" onClick={() => setActiveTab(tab)}><Icon size={16}/>{t(label)}</button>;
+        })}
         {!["commands", "migration", "image-tools"].includes(activeTab) && (
           <div className="tool-lab-actions">
-            {SIDE_AWARE_TABS.has(activeTab) && (
+            {toolTabs.find(item => item.tab === activeTab)?.sided && (
               <div className="side-switch" role="group" aria-label={t("数据集") }>
                 {["src", "dst"].map((value) => (
-                  <button className={side === value ? "is-active" : ""} key={value} type="button" onClick={() => setSide(value)}>
+                  <button className={side === value ? "is-active" : ""} key={value} aria-pressed={side === value} type="button" onClick={() => setSide(value)}>
                     {value.toUpperCase()}
                   </button>
                 ))}
@@ -788,8 +803,8 @@ export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenC
           <QualityPipelinePanel key={`${workspaceKey}:${side}`} side={side} projectKey={workspaceKey} initialPlanId={toolFocus?.planId} initialPlanRequest={toolFocus?.nonce} initialMode={toolFocus?.mode} initialDraftId={toolFocus?.draftId} refreshVersion={refreshVersion} onError={onError} onNotice={onNotice} onOpenCommand={onOpenCommand} onUseTrainingInput={onUseTrainingInput}/>
         ) : activeTab === "audit" ? (
           <DatasetCleaningPanel
+            key={request?.tab === "audit" && request.mode ? request.nonce : "audit"}
             initialMode={toolFocus?.mode}
-            initialModeRequest={toolFocus?.nonce}
             workspaceKey={workspaceKey}
             onWorkspaceChange={onWorkspaceChange}
             side={side}
@@ -812,8 +827,8 @@ export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenC
         ) : activeTab === "atlas" ? (
           <PoseAtlas
             refreshVersion={refreshVersion}
-            focusCellId={poseFocus?.cellId}
-            focusNonce={poseFocus?.nonce}
+            focusCellId={toolFocus?.cellId}
+            focusNonce={toolFocus?.nonce}
             onError={onError}
             onNotice={onNotice}
             onNavigateDataset={onNavigateDataset}
@@ -833,13 +848,7 @@ export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenC
         ) : activeTab === "migration" ? (
           <MigrationMap />
         ) : (
-          <div className="tool-command-catalog">
-            <header>
-              <div><h3>{t("固定白名单工具")}</h3><p>{t("运行时不会读取 BAT；每个入口都由服务端固定 executable 与参数边界。")}</p></div>
-              <span>{t("{count} 个命令", { count: toolCommands.length })}</span>
-            </header>
-            <CommandRows commands={toolCommands} onOpenCommand={onOpenCommand} />
-          </div>
+          <ToolCommandCatalog commands={commands} online={serviceOnline} onOpenCommand={onOpenCommand}/>
         )}
       </div>
     </section>

@@ -61,7 +61,7 @@ test("ME discovery requires a complete PyTorch checkpoint and matching metadata 
 test("ME close acknowledgement must match the request before a stop is marked saved", async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "me-control-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  for (const scenario of ["matching", "stale", "failed-exit", "missing"]) {
+  for (const scenario of ["matching", "stale", "failed-exit", "missing", "foreign-family", "other-model", "signal", "error"]) {
     const jobDirectory = path.join(directory, scenario);
     await mkdir(jobDirectory);
     const manager = new JobManager({ metadataWriter: async () => {} });
@@ -78,8 +78,10 @@ test("ME close acknowledgement must match the request before a stop is marked sa
     const request = JSON.parse((await readFile(job.controlFile, "utf8")).trim());
     if (scenario !== "missing") await writeFile(job.controlAckFile, JSON.stringify({ operation: "close", status: "completed",
       requestedAt: scenario === "stale" ? "earlier-request" : request.requestedAt,
-      iteration: 2, checkpoint: path.join(PATHS.workspaceRoot, "model", "ack-model", "me.pt") }));
-    await manager.handleExit(job, scenario === "failed-exit" ? 1 : 0, null);
+      error: scenario === "error" ? "checkpoint failed" : null,
+      iteration: 2, checkpoint: path.join(PATHS.workspaceRoot, "model",
+        scenario === "other-model" ? "other-model" : "ack-model", scenario === "foreign-family" ? "tae.pt" : "me.pt") }));
+    await manager.handleExit(job, scenario === "failed-exit" ? 1 : 0, scenario === "signal" ? "SIGTERM" : null);
     assert.equal(job.stopReason, scenario === "matching" ? "safe-stop" : "safe-stop-unconfirmed");
   }
 });

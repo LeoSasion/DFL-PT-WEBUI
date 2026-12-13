@@ -5,15 +5,18 @@ import { runHelperProcess } from "./helper-process.mjs";
 import path from "node:path";
 import { buildDflEnvironment } from "./environment.mjs";
 import { summarizeXSegLabels } from "./asset-manager.mjs";
-import { PATHS, assertWithin, pathExists } from "./paths.mjs";
-import { createTrainingModelKey } from "./training-evaluation-manager.mjs";
+import { PATHS, assertWithin, jobDirectory, pathExists } from "./paths.mjs";
+import { createTrainingModelKey, TrainingEvaluationManager } from "./training-evaluation-manager.mjs";
 import { getGpuTelemetry } from "./telemetry.mjs";
 import { RestorationManager } from "./restoration-manager.mjs";
 import { bestFacesetManager } from "./best-faceset-manager.mjs";
 import { mergePreviewDirectory, assertMergePreviewLocation, inspectMergePreview } from "./merge-preview-manager.mjs";
+import { inspectMergeSequence, pendingVideoDelivery } from "./merge-sequence.mjs";
 import { ME_CONFIG_PARAMETERS, ME_DEFAULT_CONFIG, configFromParameters, validateMeConfig } from "../shared/me-training-options.mjs";
-import { TAE_CONFIG_PARAMETERS, TAE_DEFAULT_CONFIG, configFromTaeParameters, validateTaeConfig } from "../shared/tae-training-options.mjs";
+import { TAE_CONFIG_PARAMETERS, TAE_RESUME_MUTABLE_KEYS, TAE_STRUCTURAL_PARAMETERS,
+  configFromTaeParameters, parametersFromTaeConfig, validateTaeConfig } from "../shared/tae-training-options.mjs";
 import { verifyTaeDependencies } from "./tae-dependencies.mjs";
+import { defaultTaeWeightsPath, inspectTaeWeights, localTaeWeightsPath, TAE_VAE_SHA256 } from "./tae-weights.mjs";
 import { verifyExtremeExport, verifyDfmReceipt } from "./dfm-export.mjs";
 
 const GPU_PARAMETERS = [
@@ -127,6 +130,26 @@ const FACE_PARAMETERS = [
   },
   ...GPU_PARAMETERS,
 ];
+
+const FRAME_FACE_PARAMETERS = [
+  ...FACE_PARAMETERS,
+  {
+    id: "outputDebug", label: "写入调试图片", type: "boolean", default: false, advanced: true,
+    help: "将人脸框和关键点图片写入 aligned_debug。关闭时保留已有调试图片。",
+  },
+];
+
+async function verifyDebugDirectory(side, context) {
+  if (context.launchMode !== "guided" || !context.parameters?.outputDebug) return;
+  const directory = path.join(PATHS.workspaceRoot, `data_${side}`, "aligned_debug");
+  try {
+    if ((await lstat(directory)).isDirectory() && !(await readdir(directory)).length) return;
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  throw new CommandValidationError("请先移走已有的 aligned_debug 目录，或关闭写入调试图片。", "DEBUG_DIRECTORY_OCCUPIED");
+}
 
 async function verifyLandmarkSelection(context = {}) {
   if (context.parameters?.landmarkModel !== "tufa") return;
@@ -291,6 +314,10 @@ const TAE_VAE_PARAMETER = { id: "vae_weights", label: "TAEQI2.1 基础 权重", 
   help: "留空使用本机随附权重；续训沿用检查点路径。文件须匹配已验证的 TAEQI2.1 版本。" };
 const TAE_TRAIN_PARAMETERS = [
   ...TAE_CONFIG_PARAMETERS,
+  { id: "initializeFrom", label: "从预训练底模新建身份模型", group: "workflow", type: "text", default: "",
+    format: "model-name", help: "只读取本项目中已停止的 TAEQI2.1 预训练底模。新模型从第 0 步开始。" },
+  { id: "initializeSha256", label: "已核对的底模 SHA-256", group: "workflow", type: "text", default: "",
+    maxLength: 64, hidden: true },
   { id: "pretraining", label: "通用底模预训练", group: "workflow", type: "boolean", default: false,
     help: "从一个素材池为两路独立采样，自动留出验证样本；继续训练时保留此模式。" },
   ...ME_TRAIN_PARAMETERS.filter(item => ["forceModelName", "silentStart", "srcFaceset", "dstFaceset",
@@ -299,16 +326,29 @@ const TAE_TRAIN_PARAMETERS = [
       ...(item.id === "gpuIndexes" ? { help: "TAE 当前支持单张 CUDA GPU；CPU 模式使用 FP32，耗时和内存较高。" } : {}),
     })),
   TAE_VAE_PARAMETER,
+  { id: "saveIntervalMinutes", label: "定时保存间隔（分钟）", group: "workflow", type: "number", default: "",
+    optional: true, integer: true, min: 1, max: 1440,
+    help: "与按迭代保存二选一。两者都留空时沿用每小时保存。" },
+  { id: "saveEvery", label: "保存间隔（迭代）", group: "workflow", type: "number", default: "",
+    optional: true, integer: true, min: 1, max: Number.MAX_SAFE_INTEGER,
+    help: "按迭代保存时请留空定时保存间隔。" },
+  { id: "backupEvery", label: "自动备份间隔（迭代）", group: "workflow", type: "number", default: "",
+    optional: true, integer: true, min: 1, max: Number.MAX_SAFE_INTEGER,
+    help: "留空时随周期保存创建自动恢复点。" },
+  { id: "backupKeep", label: "保留自动恢复点数量", group: "workflow", type: "number", default: 3,
+    integer: true, min: 2, max: 32, help: "只轮换通过校验的自动恢复点，手动备份单独保留。" },
   { id: "maxMinutes", label: "本次训练时限（分钟）", group: "workflow", type: "number", default: 60,
     min: .01, max: 1440, help: "数据检查完成后开始计时；到达时限后在当前更新结束时保存停止。" },
   { id: "stopAtUtc", label: "固定截止时间（可选，含时区）", group: "workflow", type: "text", default: "",
     help: "续训可沿用原截止时间，素材检查也计入剩余时间；格式示例：2026-10-17T07:47:50+08:00。到时保存停止，与分钟时限取较早者。" },
 ];
 
-const TAE_VAE_SHA256 = "6578b31cc5e336233a2c842eba61b56425bbcac97c7088705f7c7db93291887e";
-async function requireTaeWeights(value) {
-  const selected = value || process.env.TAE_VAE_WEIGHTS || PATHS.taeWeights;
-  if (typeof selected !== "string" || !path.isAbsolute(selected) || !/\.safetensors$/i.test(selected)) {
+async function requireTaeWeights(value, recorded) {
+  // The resume wizard echoes the stored path. After relocation only a
+  // distinct user selection should override the current installation.
+  const selected = value && value !== recorded ? value
+    : localTaeWeightsPath(recorded) && await pathExists(recorded) ? recorded : defaultTaeWeightsPath();
+  if (!localTaeWeightsPath(selected)) {
     throw new CommandValidationError("请选择本机 TAEQI2.1 .safetensors 权重的绝对路径", "TAE_VAE_MISSING");
   }
   const file = path.resolve(selected);
@@ -324,8 +364,22 @@ async function requireTaeRuntime() {
   catch (error) { throw new CommandValidationError(error.message, error.code); }
 }
 
+async function assertRestoreComplete(directory) {
+  for (const family of ["ME", "TAE"]) {
+    const marker = path.join(directory, `.${family.toLowerCase()}-restore.json`);
+    try { await lstat(marker); }
+    catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    const label = family === "TAE" ? "TAEQI2.1" : "ME";
+    throw new CommandValidationError(`${label} 模型上次恢复未完成，请先在备份中重试恢复，再开始训练。`, `${family}_RESTORE_PENDING`);
+  }
+}
+
 async function requireTaeCheckpoint(name) {
   const directory = meModelDirectory(name);
+  await assertRestoreComplete(directory);
   const checkpoint = path.join(directory, "tae.pt");
   await requireFile(checkpoint, "所选 TAE 检查点不存在", "MODEL_MISSING");
   if (!(await stat(checkpoint)).size) throw new CommandValidationError("所选 TAE 检查点为空", "MODEL_INVALID");
@@ -334,7 +388,8 @@ async function requireTaeCheckpoint(name) {
     const file = path.join(directory, "metadata.json");
     if ((await stat(file)).size > 65536) throw new Error("metadata too large");
     metadata = JSON.parse(await readFile(file, "utf8"));
-    if (metadata.format !== "tae-liae-pytorch" || metadata.version !== 1 || !["TAE"].includes(metadata.model_class)
+    if (metadata.format !== "tae-liae-pytorch" || metadata.version !== 1 || metadata.model_class !== "TAE"
+      || (metadata.modelClass !== undefined && metadata.modelClass !== "TAE")
       || metadata.name !== name || metadata.checkpoint !== "tae.pt"
       || !Number.isInteger(metadata.iteration) || metadata.iteration < 0 || metadata.vae_sha256 !== TAE_VAE_SHA256) throw new Error("metadata mismatch");
     metadata.config = validateTaeConfig(metadata.config);
@@ -346,10 +401,69 @@ async function requireTaeCheckpoint(name) {
   return metadata;
 }
 
+async function requireStoppedTaeModel(name) {
+  const directory = meModelDirectory(name);
+  // Do not traverse a junction, including the model root itself, when
+  // resolving an explicitly selected parent from the current project.
+  for (const target of [path.dirname(directory), directory]) {
+    const info = await lstat(target).catch(() => null);
+    if (!info?.isDirectory() || info.isSymbolicLink()) {
+      throw new CommandValidationError("请选择当前项目内的 TAEQI2.1 模型目录", "MODEL_INVALID");
+    }
+  }
+  await assertRestoreComplete(directory);
+  const entries = await readdir(directory, { withFileTypes: true });
+  if (entries.some(entry => ["me.pt", ".pretraining-pending"].includes(entry.name.toLowerCase()))
+      || !["tae.pt", "metadata.json"].every(file => entries.some(entry => entry.name === file && entry.isFile()))) {
+    throw new CommandValidationError("模型文件缺失、包含其他类型的模型或上次写入未完成", "MODEL_INVALID");
+  }
+  return requireTaeCheckpoint(name);
+}
+
+async function taePretrainingParent(name) {
+  const metadata = await requireStoppedTaeModel(name);
+  if (metadata.training_mode !== "pretraining") {
+    throw new CommandValidationError("请选择已停止的 TAEQI2.1 预训练底模", "MODEL_INVALID");
+  }
+  return metadata;
+}
+
+async function verifyTaeParent(parent, weights, expected, run = runHelperProcess) {
+  // The Python inspector holds the same OS lock as training and restore. It
+  // verifies the tensors, VAE and checkpoint digest in one read-only pass.
+  const result = await run(PATHS.python, [PATHS.taeMain, "inspect-pretraining",
+    "--model", meModelDirectory(parent.name), "--vae-weights", weights], {
+    cwd: PATHS.repositoryRoot, env: buildDflEnvironment("pytorch"),
+    timeoutMs: 600_000, maxBytes: 128 * 1024, label: "TAEQI2.1 预训练底模校验",
+  });
+  if (result.code !== 0 && /MODEL_LOCKED|Model in use or unavailable for exclusive writing/.test(result.stderr)) {
+    throw Object.assign(new CommandValidationError("底模仍在使用，请先安全停止训练或等待恢复完成。", "MODEL_LOCKED"), { status: 409 });
+  }
+  let report;
+  if (result.code === 0) {
+    try { report = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)); } catch {}
+  }
+  if (report?.model_name !== parent.name || report.iteration !== parent.iteration
+      || report.vae_sha256 !== TAE_VAE_SHA256 || typeof report.checkpoint_sha256 !== "string"
+      || !/^[a-f0-9]{64}$/.test(report.checkpoint_sha256)
+      || TAE_STRUCTURAL_PARAMETERS.some(({ configKey }) => report.config?.[configKey] !== parent.config[configKey])) {
+    throw new CommandValidationError("预训练底模校验失败，请检查模型结构、检查点及基础权重。", "MODEL_INVALID",
+      { reason: result.stderr?.trim().split(/\r?\n/).at(-1)?.slice(0, 512) });
+  }
+  if (expected && report.checkpoint_sha256 !== expected) {
+    throw Object.assign(new CommandValidationError("底模已变更，请重新预检并核对来源。", "TAE_PARENT_CHANGED"), { status: 409 });
+  }
+  return { kind: "tae-pretraining", model_name: report.model_name, iteration: report.iteration,
+    checkpoint_sha256: report.checkpoint_sha256, vae_sha256: report.vae_sha256 };
+}
+
 async function inspectTaeTrainingIntent(context) {
   if (context.launchMode !== "guided") throw new CommandValidationError("TAE 训练需要使用任务向导", "PARAMETER_INVALID");
   const parameters = context.parameters;
   const directory = meModelDirectory(parameters.forceModelName);
+  if (parameters.initializeFrom) await context.checkAccess?.();
+  const parent = parameters.initializeFrom ? await taePretrainingParent(parameters.initializeFrom) : null;
+  if (!parameters.silentStart) await assertRestoreComplete(directory);
   const metadata = parameters.silentStart ? await requireTaeCheckpoint(parameters.forceModelName) : null;
   if (!metadata) {
     const names = await readdir(path.dirname(directory)).catch(error => { if (error.code === "ENOENT") return []; throw error; });
@@ -362,18 +476,28 @@ async function inspectTaeTrainingIntent(context) {
   if (metadata && (pretraining ? "pretraining" : "identity") !== metadata.training_mode) {
     throw new CommandValidationError("继续训练须保留模型的普通训练／通用预训练模式", "MODEL_CONFIG_INCOMPATIBLE");
   }
-  const config = configFromTaeParameters(explicit, metadata?.config ?? TAE_DEFAULT_CONFIG);
+  const config = configFromTaeParameters(explicit, metadata?.config);
+  if (parent) {
+    for (const { id, configKey: key } of TAE_STRUCTURAL_PARAMETERS) {
+      if (Object.hasOwn(explicit, id) && config[key] !== parent.config[key]) {
+        throw new CommandValidationError(`新身份模型须保持底模的 ${key} 配置`, "MODEL_CONFIG_INCOMPATIBLE");
+      }
+      config[key] = parent.config[key];
+    }
+  }
   try { validateTaeConfig(config); } catch (error) { throw new CommandValidationError(error.message, "PARAMETER_INVALID"); }
   const changes = metadata ? Object.keys(config).filter(key => config[key] !== metadata.config[key]) : [];
-  const incompatible = changes.filter(key => !["decoder_mode", "decoder_lr_multiplier", "precision", "batch_size", "ct_mode", "training_mask_mode", "random_warp", "learning_rate", "eyes_mouth_weight"].includes(key));
+  const incompatible = changes.filter(key => !TAE_RESUME_MUTABLE_KEYS.includes(key));
   if (incompatible.length) throw new CommandValidationError(`TAE 续训须保持检查点配置：${incompatible.join(", ")}`, "MODEL_CONFIG_INCOMPATIBLE");
   if (parameters.stopAtUtc && (!/(Z|[+-]\d{2}:\d{2})$/.test(parameters.stopAtUtc)
     || !Number.isFinite(Date.parse(parameters.stopAtUtc)) || Date.parse(parameters.stopAtUtc) <= Date.now())) {
     throw new CommandValidationError("固定截止时间须为含时区的未来 ISO 时间", "PARAMETER_INVALID");
   }
   if (parameters.gpuIndexes?.includes(",")) throw new CommandValidationError("TAE 当前只支持一张 CUDA GPU", "PARAMETER_INVALID");
-  const vae_weights = await requireTaeWeights(parameters.vae_weights || metadata?.vae_weights);
+  const vae_weights = await requireTaeWeights(parameters.vae_weights, metadata?.vae_weights || parent?.vae_weights);
+  const initialization = parent && await verifyTaeParent(parent, vae_weights, parameters.initializeSha256, context.runTaeInspection);
   return { config, changes, newOptimizationStage: changes.length > 0, resumed: Boolean(metadata), vae_weights,
+    ...(parent && { initializeFrom: meModelDirectory(parent.name), initialization }),
     pretraining, pretrainingDataDir: parameters.pretrainingDataDir || metadata?.pretraining_data || "" };
 }
 
@@ -388,6 +512,7 @@ function meModelDirectory(name) {
 
 async function requireMeCheckpoint(name) {
   const directory = meModelDirectory(name);
+  await assertRestoreComplete(directory);
   await requireFile(path.join(directory, "me.pt"), "所选 ME 检查点不存在，请重新选择模型", "MODEL_MISSING");
   if (!(await stat(path.join(directory, "me.pt"))).size) throw new CommandValidationError("所选 ME 检查点为空", "MODEL_INVALID");
   let metadata;
@@ -417,6 +542,7 @@ async function inspectMeTrainingIntent(context) {
     throw new CommandValidationError("ME PyTorch 训练需要在任务向导中明确选择模型与设备", "PARAMETER_INVALID");
   }
   const directory = meModelDirectory(parameters.forceModelName);
+  if (!parameters.silentStart) await assertRestoreComplete(directory);
   const metadata = parameters.silentStart ? await requireMeCheckpoint(parameters.forceModelName) : null;
   if (!metadata && await pathExists(directory) && !(await isMeDebugDirectory(directory))) {
     throw new CommandValidationError("模型目录已存在，请选择继续所选模型或使用新名称", "MODEL_EXISTS");
@@ -492,7 +618,7 @@ async function requireMeFaceset(value, label) {
       catch { throw new CommandValidationError(`${label}打包文件链接指向当前项目 workspace 外`, "PARAMETER_INVALID"); }
       const archiveInfo = await stat(file);
       if (!archiveInfo.isFile() || !archiveInfo.size) throw new CommandValidationError(`${label}打包文件为空或无效`, "INPUT_EMPTY");
-      return { path: target, packed: true };
+      return { path: target, packed: true, archivePath: file };
     }
   }
   const folders = [target];
@@ -507,6 +633,21 @@ async function requireMeFaceset(value, label) {
   }
   if (!images) throw new CommandValidationError(`${label}没有非空 aligned JPG 或 faceset.pak/zip`, "INPUT_EMPTY");
   return { path: target, packed: false };
+}
+
+async function physicalPath(value) {
+  const resolved = await realpath(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+async function requireDistinctIdentityInputs(src, dst) {
+  // Selecting a directory with a default faceset.pak/zip is equivalent to
+  // selecting that archive directly. Python also checks the individual files.
+  const [left, right] = await Promise.all([src, dst].map(item => physicalPath(item.archivePath ?? item.path)));
+  if (left === right) throw new CommandValidationError(
+    "普通训练的 SRC 与 DST 指向同一人脸集，请分别选择不同素材。共用素材池请明确选择预训练。",
+    "PARAMETER_INVALID",
+  );
 }
 
 async function inspectTrainingResources(parameters = {}) {
@@ -951,6 +1092,7 @@ function buildDatasetUtility({
   id,
   label,
   shortLabel,
+  description,
   side,
   args,
   parameters = [],
@@ -963,7 +1105,7 @@ function buildDatasetUtility({
     id,
     label,
     shortLabel,
-    description: `${side.toUpperCase()} aligned 的固定白名单工具。`,
+    description,
     profile: "current",
     category: "dataset",
     stage: "clean",
@@ -1006,6 +1148,7 @@ function createDatasetUtilityDefinitions() {
       result[id] = buildDatasetUtility({ id, side, ...options });
     };
     add("landmarks_debug", {
+      description: "生成带关键点的 *_debug.jpg，检查人脸对齐位置。",
       label: `${upper} landmarks 检查图`,
       shortLabel: `${upper} 检查图`,
       args: (directory) => [
@@ -1013,11 +1156,13 @@ function createDatasetUtilityDefinitions() {
       ],
     });
     add("faces_resize", {
+      description: "生成 aligned_resized 副本，完成后可选择合并回原人脸集。",
       label: `调整 ${upper} aligned 尺寸`,
       shortLabel: `${upper} 缩放`,
       args: (directory) => ["facesettool", "resize", "--input-dir", directory],
     });
     add("faces_enhance", {
+      description: "增强选中批次并生成独立副本，每批最多 500 张，原图保留。",
       label: `高清修复 ${upper} aligned`,
       shortLabel: `${upper} 修复`,
       interactive: false,
@@ -1040,6 +1185,7 @@ function createDatasetUtilityDefinitions() {
       },
     });
     add("faces_pack", {
+      description: "生成 PAK 或 ZIP。终端询问是否删除原图时，直接回车会删除。输入 n 可保留原图。",
       label: `打包 ${upper} aligned`,
       shortLabel: `${upper} 打包`,
       parameters: PACK_PARAMETERS,
@@ -1053,11 +1199,13 @@ function createDatasetUtilityDefinitions() {
       ],
     });
     add("faces_unpack", {
+      description: "还原归档中的人脸。解包成功后会删除归档文件，请先备份。",
       label: `解包 ${upper} aligned`,
       shortLabel: `${upper} 解包`,
       args: (directory) => ["util", "--input-dir", directory, "--unpack-faceset"],
     });
     add("recover_names", {
+      description: "根据对齐信息恢复原始文件名，可先预览重命名计划。",
       label: `恢复 ${upper} 原始文件名`,
       shortLabel: `${upper} 恢复名`,
       parameters: [{ id: "dryRun", label: "仅预览恢复计划", type: "boolean", default: false }],
@@ -1067,11 +1215,13 @@ function createDatasetUtilityDefinitions() {
       ],
     });
     add("metadata_save", {
+      description: "将人脸元数据保存到 meta.dat，并生成校验清单。",
       label: `保存 ${upper} faceset 元数据`,
       shortLabel: `${upper} 元数据保存`,
       args: (directory) => ["util", "--input-dir", directory, "--save-faceset-metadata"],
     });
     add("metadata_restore", {
+      description: "从 meta.dat 恢复人脸信息，部分图片可能缩放，可先预览。",
       label: `恢复 ${upper} faceset 元数据`,
       shortLabel: `${upper} 元数据恢复`,
       parameters: [{ id: "dryRun", label: "仅预览恢复计划", type: "boolean", default: false }],
@@ -1083,6 +1233,7 @@ function createDatasetUtilityDefinitions() {
       return path.join(datasetDirectory(side) + "_" + parameters.historyKind, parameters.batchId, "receipt.json");
     };
     add("recover_batch", {
+      description: "使用批次回执找回排序或元数据操作前的原件，默认只预览冲突。",
       label: `恢复 ${upper} 排序或元数据批次`, shortLabel: `${upper} 批次恢复`, allowEmpty: true,
       parameters: [
         { id: "historyKind", label: "批次记录位置", type: "select", default: "trash", options: [{ value: "trash", label: "排序归档 aligned_trash" }, { value: "history", label: "恢复历史 aligned_history" }] },
@@ -1107,7 +1258,12 @@ function buildXsegUtility({ id, label, shortLabel, side, action, modelDirectory 
     id,
     label,
     shortLabel,
-    description: `${side.toUpperCase()} aligned 的 XSeg ${label}操作。`,
+    description: {
+      apply: "使用通用 XSeg 模型，将遮罩写入对齐人脸文件。",
+      remove_labels: "从人脸文件中清除手绘多边形标注，操作前请备份。",
+      remove: "从人脸文件中清除已应用的 XSeg 遮罩，保留手绘标注。",
+      fetch: "复制已标注人脸到 aligned_xseg。删除提示中回车会删除原图，输入 n 可保留。",
+    }[action],
     profile: "current",
     category: "mask",
     stage: "mask",
@@ -1209,7 +1365,7 @@ function buildModelExport(model, profile, label) {
       { id: "calibrationSamples", label: "校准样本上限", type: "number", integer: true, min: 8, max: 512, default: 64, advanced: true },
       ...(model === "TAE" ? [TAE_VAE_PARAMETER] : []), ...GPU_PARAMETERS],
     controls: [],
-    locks: ["workspace:model", "workspace:data_dst_aligned", "gpu"],
+    locks: ["workspace:model", "gpu"],
     async preflight(context = {}) {
       await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
       await requireFile(
@@ -1223,7 +1379,7 @@ function buildModelExport(model, profile, label) {
       const result = {};
       if (model === "TAE") {
         await requireTaeRuntime();
-        result.vae_weights = await requireTaeWeights(parameters.vae_weights || metadata.vae_weights);
+        result.vae_weights = await requireTaeWeights(parameters.vae_weights, metadata.vae_weights);
       }
       if (parameters.gpuIndexes?.includes(",")) throw new CommandValidationError("DFM 导出只使用一张 GPU", "PARAMETER_INVALID");
       if (parameters.exportMode === "extreme") {
@@ -1265,6 +1421,23 @@ function buildModelExport(model, profile, label) {
   };
 }
 
+function requireMatchingPreview(result, model, profile, context, alignedPath) {
+  const { preview } = result;
+  const params = context.parameters;
+  if (result.status !== "complete" || result.completeCount !== result.items.length
+      || preview.modelClass !== model || preview.modelName !== params.forceModelName
+      || path.resolve(PATHS.workspaceRoot, preview.alignedPath).toLocaleLowerCase("en-US") !== path.resolve(alignedPath).toLocaleLowerCase("en-US")) {
+    throw new CommandValidationError("小样与本次模型或人脸集不一致，请重新生成小样或清除绑定后检查普通合成", "MERGE_PREVIEW_CONFIG_CHANGED");
+  }
+  const expected = JSON.parse(buildMergeEnvironment(profile, context).DFL_WEB_MERGE_CONFIG);
+  const recorded = preview.requestedParameters;
+  if (!recorded || Object.keys(expected).some(key => recorded[key] !== expected[key])
+      || preview.device?.cpuOnly !== Boolean(params.cpuOnly)
+      || preview.device?.gpuIndexes !== (params.gpuIndexes || "")) {
+    throw new CommandValidationError("本次合成参数已与小样不同，请重新生成小样或清除绑定后检查普通合成", "MERGE_PREVIEW_CONFIG_CHANGED");
+  }
+}
+
 function buildModelMerge(model, profile, label) {
   const id = `merge.${model.toLowerCase()}`;
   return {
@@ -1277,9 +1450,9 @@ function buildModelMerge(model, profile, label) {
     stage: "merge",
     side: "dst",
     interactive: true,
-    parameters: [...MERGE_PARAMETERS, ...(model === "TAE" ? [TAE_VAE_PARAMETER] : [
+    parameters: [...MERGE_PARAMETERS, ...(model === "TAE" ? [TAE_VAE_PARAMETER] : []),
       { id: "previewJobId", label: "已复核小样任务", type: "text", default: "", advanced: true, maxLength: 64,
-        help: "从小样采用参数时自动绑定，预检会再次检查素材、模型和参数一致性；普通合成可留空。" }])],
+        help: "从小样采用参数时自动绑定，预检会再次检查素材、模型和参数一致性；普通合成可留空。" }],
     controls: [],
     locks: ["workspace:model", "workspace:data_dst_merged", "gpu"],
     async preflight(context = {}) {
@@ -1295,20 +1468,13 @@ function buildModelMerge(model, profile, label) {
       const modelMetadata = model === "TAE" ? await requireTaeCheckpoint(context.parameters?.forceModelName)
         : await requireMeCheckpoint(context.parameters?.forceModelName);
       if (model === "TAE") await requireTaeRuntime();
-      const vae_weights = model === "TAE" ? await requireTaeWeights(context.parameters?.vae_weights || modelMetadata.vae_weights) : null;
+      const vae_weights = model === "TAE" ? await requireTaeWeights(context.parameters?.vae_weights, modelMetadata.vae_weights) : null;
       if (model === "TAE" && context.parameters?.gpuIndexes?.includes(",")) throw new CommandValidationError("TAE 当前只支持一张 GPU", "PARAMETER_INVALID");
       if (context.parameters?.previewJobId) {
         const preview = await inspectMergePreview(context.parameters.previewJobId);
-        if (preview.status !== "complete" || preview.completeCount !== preview.items.length
-            || preview.preview.modelName !== context.parameters.forceModelName
-            || path.resolve(PATHS.workspaceRoot, preview.preview.alignedPath).toLocaleLowerCase("en-US") !== path.resolve(faceset.path).toLocaleLowerCase("en-US")) {
-          throw new CommandValidationError("小样与本次模型或人脸集不一致，请重新生成小样或清除绑定后检查普通合成", "MERGE_PREVIEW_CONFIG_CHANGED");
-        }
-        const expected = JSON.parse(buildMergeEnvironment(profile, context).DFL_WEB_MERGE_CONFIG);
-        const recorded = preview.preview.requestedParameters;
-        if (!recorded || Object.keys(expected).some(key => recorded[key] !== expected[key])) {
-          throw new CommandValidationError("本次合成参数已与小样不同，请重新生成小样或清除绑定后检查普通合成", "MERGE_PREVIEW_CONFIG_CHANGED");
-        }
+        requireMatchingPreview(preview, model, profile, context, faceset.path);
+        if (model === "TAE" && (await inspectTaeWeights(vae_weights, { verify: true })).status !== "verified")
+          throw new CommandValidationError("TAEQI2.1 编码器权重与小样不一致，请核对基础权重。", "MERGE_PREVIEW_CONFIG_CHANGED");
       }
       if (Number(context.parameters?.superResolution) > 0) await verifyFaceEnhancement(context.parameters.superResolutionModel);
       return { ...await requireMergeXseg(context), dstFaceset: faceset.path, ...(vae_weights ? { vae_weights } : {}) };
@@ -1342,30 +1508,23 @@ function buildModelMerge(model, profile, label) {
       };
     },
     async postflight() {
-      await requireDirectoryWithFiles(
-        path.join(PATHS.workspaceRoot, "data_dst", "merged"),
-        `${label} 合成结束，但 merged 目录没有图片`,
-      );
-      await requireDirectoryWithFiles(
-        path.join(PATHS.workspaceRoot, "data_dst", "merged_mask"),
-        `${label} 合成结束，但 merged_mask 目录没有图片`,
-      );
+      await requireMergeSequence({ requireAudit: true });
     },
   };
 }
 
-function buildMergePreview() {
-  const merge = buildModelMerge("ME", "current", "ME");
+function buildMergePreview(model, label) {
+  const merge = buildModelMerge(model, "current", label);
   return {
     ...merge,
-    id: "merge.preview_me",
-    label: "生成 ME 合成小样",
-    shortLabel: "合成小样",
+    id: `merge.preview_${model.toLowerCase()}`,
+    label: `生成 ${label} 合成小样`,
+    shortLabel: `${label} 合成小样`,
     description: "使用当前合成参数处理明确范围内的 1–20 帧，保存独立结果与遮罩，供全片合成前复核。",
     parameters: [
       { id: "frameStart", label: "起始帧", type: "number", integer: true, min: 1, max: 100000000, default: 1, help: "按 DST 帧文件名排序，从第 1 帧开始计数。" },
       { id: "frameCount", label: "小样帧数", type: "number", integer: true, min: 1, max: 20, default: 5, help: "最多 20 帧；输出到独立目录，不能直接作为全片导出输入。" },
-      ...MERGE_PARAMETERS,
+      ...merge.parameters.filter(parameter => parameter.id !== "previewJobId"),
     ],
     locks: ["workspace:model", "workspace:data_dst", "workspace:merge-preview", "gpu"],
     async preflight(context = {}) {
@@ -1389,9 +1548,46 @@ function buildMergePreview() {
     },
     async postflight(context) {
       const result = await inspectMergePreview(context.jobId);
-      if (result.status !== "complete" || result.completeCount !== context.parameters.frameCount) throw new CommandValidationError("独立合成小样不完整，请查看任务日志", "MERGE_PREVIEW_INCOMPLETE");
+      if (result.status !== "complete" || result.completeCount !== context.parameters.frameCount
+          || result.preview.frameStart !== context.parameters.frameStart)
+        throw new CommandValidationError("独立合成小样不完整，请查看任务日志", "MERGE_PREVIEW_INCOMPLETE");
+      requireMatchingPreview(result, model, merge.profile, context,
+        resolveWorkspacePath(context.parameters.dstFaceset || "data_dst/aligned", "DST 合成人脸集"));
     },
   };
+}
+
+async function requireMergeSequence(options) {
+  try {
+    return { sequenceVerification: await inspectMergeSequence(options) };
+  } catch (error) {
+    if (error.code !== "MERGE_SEQUENCE_INVALID") throw error;
+    throw new CommandValidationError(`合成序列核对失败：${error.message}`, error.code);
+  }
+}
+
+async function preflightEncode() {
+  await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
+  await requireFile(PATHS.dflMain, "current DeepFaceLab 入口不存在，请检查项目更新", "PROJECT_INCOMPLETE");
+  await requireFile(path.join(PATHS.serverDirectory, "encode-mp4.mjs"), "Web Runtime 编码器入口不存在", "PROJECT_INCOMPLETE");
+  const reference = findWorkspaceVideo("data_dst");
+  if (!reference) {
+    throw new CommandValidationError("未找到 workspace/data_dst.* 参考视频", "INPUT_MISSING",
+      { path: path.join(PATHS.workspaceRoot, "data_dst.*") });
+  }
+  return requireMergeSequence({ reference });
+}
+
+async function requireVideoDelivery(extension) {
+  if (pendingVideoDelivery()) {
+    throw new CommandValidationError("视频发布未完成，请重新执行同一导出以恢复", "VIDEO_DELIVERY_PENDING");
+  }
+  for (const prefix of ["result", "result_mask"]) {
+    for (const suffix of ["", ".media.json"]) {
+      const name = `${prefix}.${extension}${suffix}`;
+      await requireNonEmptyFile(path.join(PATHS.workspaceRoot, name), `编码结束，但 ${name} 不存在或为空`);
+    }
+  }
 }
 
 function buildAdditionalEncode(id, label, mode, extension) {
@@ -1408,21 +1604,7 @@ function buildAdditionalEncode(id, label, mode, extension) {
     parameters: [],
     controls: [],
     locks: ["workspace:data_dst_merged", "workspace:result"],
-    async preflight() {
-      await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
-      await requireFile(PATHS.dflMain, "current DeepFaceLab 入口不存在，请检查项目更新", "PROJECT_INCOMPLETE");
-      if (!(await findWorkspaceVideo("data_dst"))) {
-        throw new CommandValidationError("未找到 workspace/data_dst.* 参考视频", "INPUT_MISSING");
-      }
-      await requireDirectoryWithFiles(
-        path.join(PATHS.workspaceRoot, "data_dst", "merged"),
-        "merged 图片序列不存在或为空",
-      );
-      await requireDirectoryWithFiles(
-        path.join(PATHS.workspaceRoot, "data_dst", "merged_mask"),
-        "merged_mask 图片序列不存在或为空",
-      );
-    },
+    preflight: preflightEncode,
     build() {
       return {
         executable: process.execPath,
@@ -1430,16 +1612,7 @@ function buildAdditionalEncode(id, label, mode, extension) {
         env: buildDflEnvironment("current"),
       };
     },
-    async postflight() {
-      await requireNonEmptyFile(
-        path.join(PATHS.workspaceRoot, `result.${extension}`),
-        `编码结束，但 result.${extension} 不存在或为空`,
-      );
-      await requireNonEmptyFile(
-        path.join(PATHS.workspaceRoot, `result_mask.${extension}`),
-        `编码结束，但 result_mask.${extension} 不存在或为空`,
-      );
-    },
+    postflight: () => requireVideoDelivery(extension),
   };
 }
 
@@ -1609,10 +1782,11 @@ const definitions = Object.freeze({
     stage: "faces",
     side: "src",
     interactive: true,
-    parameters: FACE_PARAMETERS,
+    parameters: FRAME_FACE_PARAMETERS,
     controls: [],
     locks: ["workspace:data_src_aligned", "gpu"],
     async preflight(context = {}) {
+      await verifyDebugDirectory("src", context);
       await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
       await requireFile(PATHS.dflMain, "current DeepFaceLab 入口不存在，请检查项目更新", "PROJECT_INCOMPLETE");
       await verifyDetectorSelection(context);
@@ -1637,6 +1811,7 @@ const definitions = Object.freeze({
       appendValue(args, "--image-size", context.parameters.imageSize);
       appendValue(args, "--max-faces-from-image", context.parameters.maxFaces);
       appendValue(args, "--jpeg-quality", context.parameters.jpegQuality);
+      if (context.launchMode === "guided") args.push(context.parameters.outputDebug ? "--output-debug" : "--no-output-debug");
       appendValue(args, "--force-gpu-idxs", context.parameters.gpuIndexes);
       appendBoolean(args, "--cpu-only", context.parameters.cpuOnly);
       return {
@@ -1712,10 +1887,11 @@ const definitions = Object.freeze({
     stage: "faces",
     side: "dst",
     interactive: true,
-    parameters: FACE_PARAMETERS,
+    parameters: FRAME_FACE_PARAMETERS,
     controls: [],
     locks: ["workspace:data_dst_aligned", "gpu"],
     async preflight(context = {}) {
+      await verifyDebugDirectory("dst", context);
       await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
       await requireFile(PATHS.dflMain, "current DeepFaceLab 入口不存在，请检查项目更新", "PROJECT_INCOMPLETE");
       await verifyDetectorSelection(context);
@@ -1740,6 +1916,7 @@ const definitions = Object.freeze({
       appendValue(args, "--image-size", context.parameters.imageSize);
       appendValue(args, "--max-faces-from-image", context.parameters.maxFaces);
       appendValue(args, "--jpeg-quality", context.parameters.jpegQuality);
+      if (context.launchMode === "guided") args.push(context.parameters.outputDebug ? "--output-debug" : "--no-output-debug");
       appendValue(args, "--force-gpu-idxs", context.parameters.gpuIndexes);
       appendBoolean(args, "--cpu-only", context.parameters.cpuOnly);
       return {
@@ -1759,7 +1936,7 @@ const definitions = Object.freeze({
     id: "train.tae", label: "训练 TAEQI2.1", shortLabel: "TAEQI2.1",
     description: "冻结 Encoder，训练 LIAE Inter；Decoder 支持冻结、末段和全量三档。",
     profile: "pytorch", category: "training", stage: "train", side: "both", interactive: true,
-    parameters: TAE_TRAIN_PARAMETERS, controls: ["save", "preview", "close"], locks: ["workspace:model", "gpu"],
+    parameters: TAE_TRAIN_PARAMETERS, controls: ["save", "backup", "preview", "close"], locks: ["workspace:model", "gpu"],
     async preflight(context = {}) {
       await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
       await requireFile(PATHS.taeMain, "TAE PyTorch 入口不存在，请检查项目更新", "PROJECT_INCOMPLETE");
@@ -1768,9 +1945,11 @@ const definitions = Object.freeze({
       if (training.pretraining && !training.pretrainingDataDir) {
         throw new CommandValidationError("请选择通用预训练人脸集", "PARAMETER_INVALID");
       }
+      await context.checkAccess?.({ training });
       const pool = training.pretraining ? await requireMeFaceset(training.pretrainingDataDir, "预训练人脸集") : null;
       const src = pool ?? await requireMeFaceset(context.parameters.srcFaceset || "data_src/aligned", "SRC 人脸集");
       const dst = pool ?? await requireMeFaceset(context.parameters.dstFaceset || "data_dst/aligned", "DST 人脸集");
+      if (!pool) await requireDistinctIdentityInputs(src, dst);
       Object.assign(training, { srcFaceset: src.path, dstFaceset: dst.path, pretrainingDataDir: pool?.path ?? null });
       const resources = await inspectTrainingResources(context.parameters);
       resources.recommendation = { resolution: training.config.resolution, batchSize: training.config.batch_size };
@@ -1791,7 +1970,19 @@ const definitions = Object.freeze({
         "--device", parameters.cpuOnly ? "cpu" : parameters.gpuIndexes ? `cuda:${parameters.gpuIndexes}` : "cuda",
       ];
       appendValue(args, "--vae-weights", training.vae_weights || parameters.vae_weights || process.env.TAE_VAE_WEIGHTS);
+      if (parameters.initializeFrom) {
+        if (!training.initialization || training.initialization.model_name !== parameters.initializeFrom
+            || training.initialization.checkpoint_sha256 !== parameters.initializeSha256) {
+          throw new CommandValidationError("请重新预检并核对预训练底模。", "TAE_PARENT_CONFIRMATION_REQUIRED");
+        }
+        appendValue(args, "--initialize-from", meModelDirectory(parameters.initializeFrom));
+        appendValue(args, "--initialize-sha256", parameters.initializeSha256);
+      }
       appendValue(args, "--stop-at-utc", parameters.stopAtUtc);
+      appendValue(args, "--save-interval-minutes", parameters.saveIntervalMinutes);
+      appendValue(args, "--save-every", parameters.saveEvery);
+      appendValue(args, "--backup-every", parameters.backupEvery);
+      appendValue(args, "--backup-keep", parameters.backupKeep);
       appendBoolean(args, "--pretraining", training.pretraining);
       appendBoolean(args, "--resume", parameters.silentStart);
       appendBoolean(args, "--reset-data-state", parameters.resetDataState);
@@ -1802,6 +1993,116 @@ const definitions = Object.freeze({
       }), evaluation: { enabled: false, reason: "TAE 暂未接入 ME 姿态评测快照" } };
     },
     async postflight(context) { await requireTaeCheckpoint(context.parameters.forceModelName); },
+  },
+  "tune.tae": {
+    id: "tune.tae", label: "TAEQI2.1 自动性能调优", shortLabel: "Batch 测速",
+    description: "用停训身份模型在内存中短测 8 至 64 六档 Batch。终端显示吞吐、低延迟、均衡建议，不保存训练更新。",
+    profile: "pytorch", category: "evaluation", stage: "train", side: "both", interactive: false,
+    controls: [], locks: ["workspace:model", "gpu"],
+    parameters: [
+      ...TAE_TRAIN_PARAMETERS.filter(item => ["forceModelName", "srcFaceset", "dstFaceset", "gpuIndexes", "vae_weights"].includes(item.id)),
+      { id: "timeoutSeconds", type: "number", integer: true, label: "测速时限（秒）", min: 1, max: 1200, default: 600 },
+    ],
+    async preflight({ parameters: p }) {
+      if (p.gpuIndexes.includes(",")) throw new CommandValidationError("请选择单张显卡", "PARAMETER_INVALID");
+      await requireFile(PATHS.python, "内置 Python 不存在", "RUNTIME_MISSING");
+      await requireFile(PATHS.taeMain, "TAEQI2.1 入口不存在", "PROJECT_INCOMPLETE");
+      const metadata = await requireStoppedTaeModel(p.forceModelName);
+      if (metadata.training_mode !== "identity") throw new CommandValidationError("请先派生并选择停训身份模型", "MODEL_INVALID");
+      await requireTaeRuntime();
+      const weights = await requireTaeWeights(p.vae_weights, metadata.vae_weights);
+      const src = await requireMeFaceset(p.srcFaceset, "SRC 人脸集");
+      const dst = await requireMeFaceset(p.dstFaceset, "DST 人脸集");
+      await requireDistinctIdentityInputs(src, dst);
+      const model = meModelDirectory(p.forceModelName);
+      return { model, weights, src: src.path, dst: dst.path, sha: await sha256File(path.join(model, "tae.pt")) };
+    },
+    build({ parameters, preflight: p }) {
+      const args = [PATHS.taeMain, "tune", "--model", p.model, "--src", p.src, "--dst", p.dst,
+        "--checkpoint-sha256", p.sha, "--vae-weights", p.weights, "--device", "cuda:" + (parameters.gpuIndexes || "0"),
+        "--timeout-seconds", String(parameters.timeoutSeconds)];
+      return { executable: PATHS.python, args, env: buildDflEnvironment("pytorch") };
+    },
+  },
+  "evaluate.tae": {
+    id: "evaluate.tae", label: "评测 TAEQI2.1 固定样本", shortLabel: "TAEQI2.1 评测",
+    description: "读取已停止模型的检查点，对固定样本或预训练留出集生成诊断快照，不执行训练。",
+    profile: "pytorch", category: "evaluation", stage: "train", side: "both", interactive: false,
+    controls: [], locks: ["workspace:model", "gpu"],
+    parameters: [
+      ...ME_TRAIN_PARAMETERS.filter(item => ["forceModelName", "pretrainingDataDir"].includes(item.id)),
+      { id: "evaluationMode", type: "select", label: "评测样本来源", default: "fixed",
+        options: [{ value: "fixed", label: "固定 SRC / DST" }, { value: "pretraining-holdout", label: "预训练留出集" }] },
+      { id: "evaluationSrcFaceset", type: "text", label: "评测 SRC 人脸集", default: "data_src/aligned", maxLength: 1024, format: "workspace-path" },
+      { id: "evaluationDstFaceset", type: "text", label: "评测 DST 人脸集", default: "data_dst/aligned", maxLength: 1024, format: "workspace-path" },
+      { id: "manifestId", type: "text", label: "固定清单 ID", default: "", maxLength: 24, help: "留空按当前样本生成清单，重放时选择同一批素材。" },
+      { id: "checkpointSha256", type: "text", label: "检查点 SHA-256", default: "", maxLength: 64, advanced: true },
+      { id: "deepMetrics", type: "boolean", default: false, label: "评测 LPIPS 和重建特征相似度",
+        help: "需本地已校验的 AlexNet、LPIPS 和 SFace 权重，仅比较输入与重建。" },
+      TAE_VAE_PARAMETER, ...GPU_PARAMETERS.map(item => item.id === "cpuOnly" ? { ...item, default: true } : item),
+      { id: "timeoutSeconds", type: "number", integer: true, label: "推理时限（秒）", min: 1, max: 3600, default: 120 },
+    ],
+    async preflight(context = {}) {
+      if (context.launchMode !== "guided") throw new CommandValidationError("评测需要引导模式核对模型和样本", "LAUNCH_MODE_INVALID");
+      const p = context.parameters;
+      if (p.gpuIndexes.includes(",") || (p.manifestId && !/^[a-f0-9]{24}$/.test(p.manifestId)))
+        throw new CommandValidationError("请选择一张显卡并核对固定清单 ID", "PARAMETER_INVALID");
+      await requireFile(PATHS.python, "内置 Python 不存在", "RUNTIME_MISSING");
+      await requireFile(PATHS.taeMain, "TAEQI2.1 评测入口不存在", "PROJECT_INCOMPLETE");
+      const model = meModelDirectory(p.forceModelName);
+      const mode = p.evaluationMode;
+      const metadata = mode === "pretraining-holdout" ? await taePretrainingParent(p.forceModelName) : await requireStoppedTaeModel(p.forceModelName);
+      const manager = context.trainingEvaluationManager ?? new TrainingEvaluationManager();
+      const modelKey = createTrainingModelKey(p.forceModelName, "TAE");
+      const root = manager.modelDirectory(modelKey);
+      for (const folder of [PATHS.runtimeRoot, manager.root, root, path.join(root, "manifests"), path.join(root, "snapshots")]) {
+        const info = await lstat(folder).catch(error => { if (error.code !== "ENOENT") throw error; });
+        if (info && (!info.isDirectory() || info.isSymbolicLink())) throw new CommandValidationError("评测目录不能使用链接", "PARAMETER_INVALID");
+      }
+      const manifestPath = p.manifestId ? manager.manifestPath(modelKey, p.manifestId) : null;
+      if (manifestPath) {
+        const manifest = await manager.getManifest(modelKey, p.manifestId);
+        if (manifest.modelClass !== "TAE" || manifest.evaluationMode !== mode)
+          throw new CommandValidationError("请选择当前模型和评测模式的固定清单", "MANIFEST_INVALID");
+      }
+      const inputs = {};
+      if (mode === "pretraining-holdout") {
+        inputs.pool = resolveWorkspacePath(p.pretrainingDataDir || metadata.pretraining_data, "预训练留出集");
+        await context.checkAccess?.({ evaluation: inputs });
+        for (const name of ["pretraining-data.json", "pretraining-manifest.jsonl"])
+          await requireNonEmptyFile(path.join(model, name), "已停止底模缺少预训练清单或回执");
+        await requireMeFaceset(inputs.pool, "预训练留出集");
+      } else {
+        const src = await requireMeFaceset(p.evaluationSrcFaceset, "评测 SRC");
+        const dst = await requireMeFaceset(p.evaluationDstFaceset, "评测 DST");
+        await requireDistinctIdentityInputs(src, dst);
+        Object.assign(inputs, { src: src.path, dst: dst.path });
+      }
+      await requireTaeRuntime();
+      const weights = await requireTaeWeights(p.vae_weights, metadata.vae_weights);
+      const checkpointSha256 = await sha256File(path.join(model, "tae.pt"));
+      if (p.checkpointSha256 && p.checkpointSha256.toLowerCase() !== checkpointSha256)
+        throw new CommandValidationError("评测检查点已变化，请重新选择当前模型", "EVALUATION_CHECKPOINT_CHANGED");
+      return { model, root, weights, manifestPath, evaluation: { enabled: true, modelKey, modelClass: "TAE",
+        mode, manifestId: p.manifestId || null, iteration: metadata.iteration, checkpointSha256, vaeSha256: metadata.vae_sha256, ...inputs } };
+    },
+    build({ parameters, preflight, jobId }) {
+      const { model, root, weights, manifestPath, evaluation } = preflight;
+      const args = [PATHS.taeMain, "evaluate", "--model", model, "--model-key", evaluation.modelKey,
+        "--evaluation-root", root, "--result-file", path.join(jobDirectory(jobId), "tae-evaluation.json"),
+        "--checkpoint-sha256", evaluation.checkpointSha256, "--vae-weights", weights,
+        "--timeout-seconds", String(parameters.timeoutSeconds), "--device", parameters.cpuOnly ? "cpu" : "cuda:" + (parameters.gpuIndexes || "0")];
+      if (parameters.deepMetrics) args.push("--deep-metrics");
+      if (manifestPath) args.push("--manifest", manifestPath);
+      else args.push("--create-manifest");
+      if (evaluation.pool) args.push("--pretraining-holdout", "--pool", evaluation.pool);
+      else args.push("--src", evaluation.src, "--dst", evaluation.dst);
+      return { executable: PATHS.python, args, env: buildDflEnvironment("pytorch"), evaluation };
+    },
+    async postflight({ jobId, evaluation, trainingEvaluationManager }) {
+      const receipt = await trainingEvaluationManager.readJsonLimited(path.join(jobDirectory(jobId), "tae-evaluation.json"));
+      return trainingEvaluationManager.registerTaeSnapshot(receipt, evaluation);
+    },
   },
   "train.me": {
     id: "train.me",
@@ -1824,10 +2125,12 @@ const definitions = Object.freeze({
       if (training.config.pretrain && !parameters.pretrainingDataDir) {
         throw new CommandValidationError("预训练阶段必须选择预训练人脸集", "PARAMETER_INVALID");
       }
+      await context.checkAccess?.({ training });
       const pretraining = training.config.pretrain
         ? await requireMeFaceset(parameters.pretrainingDataDir, "预训练人脸集") : null;
       const src = pretraining ?? await requireMeFaceset(parameters.srcFaceset || "data_src/aligned", "SRC 人脸集");
       const dst = pretraining ?? await requireMeFaceset(parameters.dstFaceset || "data_dst/aligned", "DST 人脸集");
+      if (!pretraining) await requireDistinctIdentityInputs(src, dst);
       Object.assign(training, { srcFaceset: src.path, dstFaceset: dst.path, pretrainingDataDir: pretraining?.path ?? null });
       const holdoutRequested = Boolean(parameters.evaluationSrcFaceset || parameters.evaluationDstFaceset);
       if (Boolean(parameters.evaluationSrcFaceset) !== Boolean(parameters.evaluationDstFaceset)) {
@@ -1838,17 +2141,13 @@ const definitions = Object.freeze({
       const evaluationDst = holdoutRequested
         ? await requireMeFaceset(parameters.evaluationDstFaceset, "独立评测 DST 人脸集") : dst;
       if (holdoutRequested) {
-        const physical = async value => {
-          const resolved = await realpath(value);
-          return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-        };
         const overlaps = (left, right) => {
           const relative = path.relative(left, right);
           return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`)
             && !path.isAbsolute(relative));
         };
-        const trainingPaths = await Promise.all([src.path, dst.path].map(physical));
-        const evaluationPaths = await Promise.all([evaluationSrc.path, evaluationDst.path].map(physical));
+        const trainingPaths = await Promise.all([src.path, dst.path].map(physicalPath));
+        const evaluationPaths = await Promise.all([evaluationSrc.path, evaluationDst.path].map(physicalPath));
         if (evaluationPaths.some(evalPath => trainingPaths.some(trainPath =>
           overlaps(trainPath, evalPath) || overlaps(evalPath, trainPath)))) {
           throw new CommandValidationError("独立评测人脸集不能与训练人脸集使用相同或嵌套路径", "PARAMETER_INVALID");
@@ -2292,31 +2591,7 @@ const definitions = Object.freeze({
     ],
     controls: [],
     locks: ["workspace:data_dst_merged", "workspace:result"],
-    async preflight() {
-      await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
-      await requireFile(PATHS.dflMain, "current DeepFaceLab 入口不存在，请检查项目更新", "PROJECT_INCOMPLETE");
-      await requireFile(
-        path.join(PATHS.serverDirectory, "encode-mp4.mjs"),
-        "Web Runtime 编码器入口不存在",
-        "PROJECT_INCOMPLETE",
-      );
-      const targetVideo = await findWorkspaceVideo("data_dst");
-      if (!targetVideo) {
-        throw new CommandValidationError(
-          "未找到 workspace/data_dst.* 参考视频",
-          "INPUT_MISSING",
-          { path: path.join(PATHS.workspaceRoot, "data_dst.*") },
-        );
-      }
-      await requireDirectoryWithFiles(
-        path.join(PATHS.workspaceRoot, "data_dst", "merged"),
-        "merged 图片序列不存在或为空",
-      );
-      await requireDirectoryWithFiles(
-        path.join(PATHS.workspaceRoot, "data_dst", "merged_mask"),
-        "merged_mask 图片序列不存在或为空",
-      );
-    },
+    preflight: preflightEncode,
     build(context) {
       return {
         executable: process.execPath,
@@ -2328,16 +2603,7 @@ const definitions = Object.freeze({
         env: buildDflEnvironment("current"),
       };
     },
-    async postflight() {
-      await requireNonEmptyFile(
-        path.join(PATHS.workspaceRoot, "result.mp4"),
-        "编码已结束，但 result.mp4 不存在或为空",
-      );
-      await requireNonEmptyFile(
-        path.join(PATHS.workspaceRoot, "result_mask.mp4"),
-        "编码已结束，但 result_mask.mp4 不存在或为空",
-      );
-    },
+    postflight: () => requireVideoDelivery("mp4"),
   },
   "encode.mp4_lossless": {
     id: "encode.mp4_lossless",
@@ -2352,9 +2618,7 @@ const definitions = Object.freeze({
     parameters: [],
     controls: [],
     locks: ["workspace:data_dst_merged", "workspace:result"],
-    async preflight() {
-      await definitions["encode.mp4"].preflight();
-    },
+    preflight: preflightEncode,
     build() {
       return {
         executable: process.execPath,
@@ -2417,26 +2681,21 @@ const definitions = Object.freeze({
   "export.dfm_tae": buildModelExport("TAE", "current", "TAEQI2.1"),
   "merge.me": buildModelMerge("ME", "current", "ME"),
   "merge.tae": buildModelMerge("TAE", "current", "TAEQI2.1"),
-  "merge.preview_me": buildMergePreview(),
-  "encode.avi": buildAdditionalEncode("encode.avi", "导出 AVI", "avi", "avi"),
+  "merge.preview_me": buildMergePreview("ME", "ME"),
+  "merge.preview_tae": buildMergePreview("TAE", "TAEQI2.1"),
+  "encode.avi": {
+    ...buildAdditionalEncode("encode.avi", "导出 AVI", "avi", "avi"),
+    description: "导出 FFV1 RGB 视频与遮罩，原音轨转为 PCM。文件较大，时间戳无法准确保留时将停止发布。",
+  },
   "encode.master": {
     ...buildAdditionalEncode("encode.master", "导出 RGB 母版", "master", "nut"),
     description: "生成 FFV1 RGB 母版 result.nut 与 result_mask.nut；回读校验像素、帧时间和音轨，并保存 .media.json。",
-    async postflight() {
-      await buildAdditionalEncode("encode.master", "导出 RGB 母版", "master", "nut").postflight();
-      for (const name of ["result.nut.media.json", "result_mask.nut.media.json"])
-        await requireNonEmptyFile(path.join(PATHS.workspaceRoot, name), `母版缺少媒体校验记录：${name}`);
-    },
   },
   "encode.quality": {
     ...buildAdditionalEncode("encode.quality", "导出母版与播放版", "quality", "mp4"),
     description: "先生成并验证 FFV1 RGB 母版，再生成高质量 MP4 播放版；保留成片、遮罩与媒体记录。",
     async postflight() {
-      for (const extension of ["nut", "mp4"]) {
-        await buildAdditionalEncode("encode.quality", "导出母版与播放版", "quality", extension).postflight();
-        for (const prefix of ["result", "result_mask"])
-          await requireNonEmptyFile(path.join(PATHS.workspaceRoot, `${prefix}.${extension}.media.json`), "导出缺少媒体校验记录");
-      }
+      for (const extension of ["nut", "mp4"]) await requireVideoDelivery(extension);
     },
   },
   "encode.mov_lossless": buildAdditionalEncode(
@@ -2486,7 +2745,9 @@ function validateParameterValue(schema, value) {
   }
 
   if (schema.type === "number") {
-    if (schema.configKey && (typeof value === "boolean" || value === null || value === "")) {
+    if (schema.optional && value === "") return "";
+    if ((schema.configKey || schema.optional || schema.id === "backupKeep")
+        && (typeof value !== "number" && typeof value !== "string" || value === "")) {
       throw new CommandValidationError(`${schema.label} 必须是数字`, "PARAMETER_INVALID");
     }
     const number = typeof value === "number" ? value : Number(value);
@@ -2572,12 +2833,27 @@ export function validateCommandParameters(commandId, rawParameters = {}, launchM
   }
   if (launchMode === "cli") return {};
 
-  return Object.fromEntries(schemas.map((schema) => {
+  const parameters = Object.fromEntries(schemas.map((schema) => {
     const value = Object.hasOwn(rawParameters, schema.id)
       ? rawParameters[schema.id]
       : schema.default;
     return [schema.id, validateParameterValue(schema, value)];
   }));
+  if (commandId === "train.tae" && parameters.saveEvery !== "" && parameters.saveIntervalMinutes !== "") {
+    throw new CommandValidationError("按迭代保存和按分钟保存只能选择一种，请清空另一项。", "PARAMETER_INVALID");
+  }
+  if (commandId === "train.tae" && parameters.initializeSha256) {
+    if (!parameters.initializeFrom || !/^[a-f0-9]{64}$/i.test(parameters.initializeSha256)) {
+      throw new CommandValidationError("请选择预训练底模并核对完整的 SHA-256。", "PARAMETER_INVALID");
+    }
+    parameters.initializeSha256 = parameters.initializeSha256.toLowerCase();
+  }
+  if (commandId === "train.tae" && parameters.initializeFrom && (parameters.pretraining || parameters.silentStart
+      || parameters.resetDataState || !parameters.forceModelName
+      || parameters.initializeFrom.toLowerCase() === parameters.forceModelName.toLowerCase())) {
+    throw new CommandValidationError("从底模新建身份模型须使用新名称，并关闭预训练、续训和重置数据。", "PARAMETER_INVALID");
+  }
+  return parameters;
 }
 
 export async function prepareCommand(commandId, options = {}) {
@@ -2587,13 +2863,34 @@ export async function prepareCommand(commandId, options = {}) {
     options.parameters ?? {},
     launchMode,
   );
-  const { definition, result: preflight } = await preflightCommand(commandId, {
+  const definition = requireDefinition(commandId);
+  // Training restores its actual pretraining pool from the checkpoint. Check
+  // that resolved intent before opening inputs or writing evaluation manifests.
+  let access;
+  const checkAccess = options.checkAccess && (async partial => {
+    access = await options.checkAccess(definition, parameters, partial);
+  });
+  if (!["train.me", "train.tae"].includes(commandId)) await checkAccess?.();
+  const { result: preflight } = await preflightCommand(commandId, {
     launchMode,
     parameters,
+    checkAccess,
     requestedParameterIds: Object.keys(options.parameters ?? {}),
+    runTaeInspection: options.runTaeInspection,
     trainingEvaluationManager: options.trainingEvaluationManager,
   });
-  return { definition, launchMode, parameters, preflight };
+  if (commandId === "train.tae" && (preflight.training.resumed || preflight.training.initialization)) {
+    // Retry submits every persisted parameter as explicit. Keep the resolved
+    // checkpoint settings, including batchSize, instead of omitted-field defaults.
+    const training = preflight.training;
+    Object.assign(parameters, parametersFromTaeConfig(training.config), { pretraining: training.pretraining });
+    if (training.pretraining && !parameters.pretrainingDataDir) {
+      parameters.pretrainingDataDir = path.relative(PATHS.workspaceRoot, training.pretrainingDataDir) || ".";
+    }
+    if (training.initialization) parameters.initializeSha256 = training.initialization.checkpoint_sha256;
+  }
+  if (commandId === "evaluate.tae") parameters.checkpointSha256 = preflight.evaluation.checkpointSha256;
+  return { definition, launchMode, parameters, preflight, access };
 }
 
 export function buildCommand(definition, context) {

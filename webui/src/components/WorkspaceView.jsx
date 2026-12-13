@@ -20,6 +20,8 @@ import { LoadingProgress } from "./ProgressFeedback.jsx";
 import { OutputGallery } from "./OutputGallery.jsx";
 import { useDialogFocus } from "./Overlays.jsx";
 import { useWorkspaceRead } from "../runtime/useWorkspaceRead.js";
+import { matchingArchives, videoSelectionIssue } from "../domain/desk-review.js";
+import { isReadyFaceModel } from "../domain/training-context.js";
 
 function formatBytes(bytes = 0) {
   if (!bytes) return "0 B";
@@ -43,6 +45,7 @@ function formatDuration(seconds) {
 function MaterialSlot({
   side,
   material,
+  hasAlignedFaces,
   busy,
   uploading,
   historyBusy,
@@ -55,21 +58,42 @@ function MaterialSlot({
 }) {
   const { language, t } = useI18n();
   const inputRef = useRef(null);
+  const [dragging, setDragging] = useState(false);
+  const [selectionError, setSelectionError] = useState(null);
+  const choose = files => {
+    if (busy) return;
+    const issue = videoSelectionIssue(files);
+    setSelectionError(issue);
+    if (!issue) onImport(side, files[0], Boolean(material));
+  };
   const label = side === "src" ? t("SRC 源视频") : t("DST 目标视频");
   const materialVersion = encodeURIComponent(`${material?.modifiedAt ?? ""}:${material?.bytes ?? 0}`);
   return (
-    <section className="material-slot">
+    <section className={dragging ? "material-slot is-dragging" : "material-slot"}
+      aria-label={label}
+      onDragOver={event => {
+        event.preventDefault();
+        if (event.dataTransfer.types.includes("Files")) {
+          event.dataTransfer.dropEffect = busy ? "none" : "copy";
+          setDragging(!busy);
+        }
+      }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
+      onDrop={event => {
+        event.preventDefault();
+        setDragging(false);
+        if (event.dataTransfer.files.length) choose(event.dataTransfer.files);
+      }}>
       <input
         ref={inputRef}
         className="visually-hidden"
         type="file"
         disabled={busy}
         aria-label={t("选择 {side} 视频文件", { side: side.toUpperCase() })}
-        accept=".mp4,.mov,.avi,.mkv,.m4v,.webm,video/*"
+        accept=".mp4,.mov,.avi,.mkv,.m4v,.webm"
         onChange={(event) => {
-          const file = event.target.files?.[0];
+          if (event.target.files?.length) choose(event.target.files);
           event.target.value = "";
-          if (file) void onImport(side, file, Boolean(material));
         }}
       />
       <div className="material-slot-heading">
@@ -86,10 +110,11 @@ function MaterialSlot({
           <video
             key={materialVersion}
             className="material-preview"
+            controls
             muted
             playsInline
             preload="metadata"
-            poster={`/api/assets/${side}/poster?v=${materialVersion}`}
+            poster={hasAlignedFaces ? `/api/assets/${side}/poster?v=${materialVersion}` : undefined}
             src={`/api/workspace/materials/${side}?v=${materialVersion}`}
             aria-label={t("{side} 素材预览", { side: side.toUpperCase() })}
           />
@@ -109,6 +134,7 @@ function MaterialSlot({
           <p>{t("导入后会保存为固定的 data_{side}.* 素材。", { side })}</p>
         </div>
       )}
+      {selectionError && <p role="alert" className="material-selection-error">{t(selectionError)}</p>}
       <div className="material-slot-actions">
         <button
           className="button secondary material-import"
@@ -131,6 +157,7 @@ function MaterialSlot({
             : archiveCount == null ? t("查看恢复历史") : t("恢复历史（{count}）", { count: archiveCount })}
         </button>
       </div>
+      {!busy && <p className="drop-hint">{t("也可拖入单个视频，确认后导入 {side}。", { side: side.toUpperCase() })}</p>}
       {uploading ? (
         <LoadingProgress
           compact
@@ -155,6 +182,8 @@ function archiveFormat(archive) {
 function MaterialHistoryDrawer({ side, archives, loading, error, restoring, restoreDisabled, active, onClose, onRestore, onRetry }) {
   const { language, t } = useI18n();
   const { dialogRef, initialFocusRef } = useDialogFocus(active, () => { if (!restoring) onClose(); });
+  const [query, setQuery] = useState("");
+  const matches = matchingArchives(archives, query);
 
   return (
     <div
@@ -187,17 +216,25 @@ function MaterialHistoryDrawer({ side, archives, loading, error, restoring, rest
             <IconX size={17} />
           </button>
         </header>
-        <p>{t("恢复归档前，当前素材会自动移入恢复历史，可继续撤回。")}</p>
-        {error ? (
-          <div className="material-history-state workspace-read-error" role="alert">
+        <div className="history-search">
+          <p>{t("恢复归档前，当前素材会自动移入恢复历史，可继续撤回。")}</p>
+          {archives?.length > 0 && <label>
+            <input type="search" value={query} placeholder={t("搜索文件名、日期或归档编号")}
+              aria-label={t("搜索恢复历史")} onChange={event => setQuery(event.target.value)}/>
+            <span>{matches.length} / {archives.length}</span>
+          </label>}
+          {error && <div className="workspace-read-error" role="alert">
             <strong>{t("恢复历史读取失败")}</strong><p>{t(error.message)}</p>
+            {archives?.length > 0 && <p>{t("当前显示上次结果。")}</p>}
             <button type="button" className="button secondary" onClick={async () => { if (await onRetry()) initialFocusRef.current?.focus(); }} disabled={loading}>{t("重新读取")}</button>
-          </div>
-        ) : loading ? (
+          </div>}
+        </div>
+        {loading && !archives?.length ? (
           <div className="material-history-state" role="status">{t("正在读取恢复历史…")}</div>
         ) : archives?.length ? (
           <div className="material-history-list">
-            {archives.map((archive) => {
+            {!matches.length && <div className="material-history-state">{t("未找到匹配的归档。")}</div>}
+            {matches.map((archive) => {
               const busy = restoring === archive.token;
               return (
                 <article key={archive.token}>
@@ -211,7 +248,7 @@ function MaterialHistoryDrawer({ side, archives, loading, error, restoring, rest
                     className="button secondary"
                     type="button"
                     onClick={() => onRestore(archive)}
-                    disabled={restoreDisabled || Boolean(restoring)}
+                    disabled={restoreDisabled || Boolean(restoring || error || loading)}
                   >
                     <IconRestore size={15} />{busy ? t("恢复中…") : t("恢复")}
                   </button>
@@ -220,7 +257,7 @@ function MaterialHistoryDrawer({ side, archives, loading, error, restoring, rest
             })}
           </div>
         ) : (
-          <div className="material-history-state">{t("还没有可恢复的素材历史")}</div>
+          !error && <div className="material-history-state">{t("还没有可恢复的素材历史")}</div>
         )}
         {restoring ? (
           <LoadingProgress
@@ -241,29 +278,45 @@ function ModelBackupDrawer({ model, backups, loading, error, restoreDisabled, ac
   return <div className="material-history-backdrop" inert={!active} onMouseDown={event => {
     if (event.target === event.currentTarget) onClose();
   }}><aside className="material-history-drawer" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="model-backup-title">
-    <header><div><span>ME</span><h3 id="model-backup-title">{t("模型恢复点 · {name}", { name: model })}</h3></div>
+    <header><div><span>{model.type === "TAE" ? "TAEQI2.1" : "ME"}</span><h3 id="model-backup-title">{t("模型恢复点 · {name}", { name: model.name })}</h3></div>
       <button ref={initialFocusRef} className="icon-button quiet" type="button" aria-label={t("关闭恢复历史")} onClick={onClose}><IconX size={17} /></button></header>
-    <p>{t("自动保留最近三代完整检查点；恢复前会保留当前模型的可撤回备份。训练运行时不能恢复。")}</p>
+    <p>{t("默认保留最近三代自动恢复点。手动备份单独保留。请在训练停止后恢复，当前模型将另存。")}</p>
     {error ? <div className="material-history-state workspace-read-error" role="alert"><p>{t(error.message)}</p>
       <button className="button secondary" type="button" onClick={onRetry} disabled={loading}>{t("重新读取")}</button></div>
       : loading ? <div className="material-history-state" role="status">{t("正在读取恢复点…")}</div>
         : backups?.length ? <div className="material-history-list">{backups.map(backup => <article key={backup.id}>
           <span className="material-history-icon"><IconBoxModel2 size={17} /></span><div>
             <strong>{t("迭代 {count}", { count: backup.iteration })}</strong>
-            <small>{backup.kind === "automatic" ? t("自动备份") : backup.kind === "legacy" ? t("旧版备份") : t("手动备份")} · {new Date(backup.createdAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")}</small>
+            <small className="model-backup-time">{backup.kind === "automatic" ? t("自动备份") : backup.kind === "legacy" ? t("旧版备份") : t("手动备份")}
+              <time dateTime={backup.createdAt}>{new Date(backup.createdAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")}</time>
+            </small>
           </div><button className="button secondary" type="button" disabled={restoreDisabled} onClick={() => onRestore(backup)}>
             <IconRestore size={15}/>{t("恢复")}</button></article>)}</div>
           : <div className="material-history-state">{t("还没有经过校验的模型恢复点")}</div>}
   </aside></div>;
 }
 
-function WorkspaceActionDialog({ action, busy, error, onClose, onConfirm, onRefresh }) {
+function ImportPreview({ file }) {
+  const { t } = useI18n();
+  const [url, setUrl] = useState(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const localUrl = URL.createObjectURL(file);
+    setUrl(localUrl);
+    return () => URL.revokeObjectURL(localUrl);
+  }, [file]);
+  return failed ? <p>{t("浏览器无法预览此视频，导入时仍会检查文件。")}</p>
+    : <video className="import-preview" aria-label={t("待导入视频预览")} controls muted playsInline
+        preload="metadata" src={url ?? undefined} onError={() => setFailed(true)}/>;
+}
+
+function WorkspaceActionDialog({ action, busy, error, onClose, onConfirm, onRefresh, progress }) {
   const { language, t } = useI18n();
   const { dialogRef, initialFocusRef } = useDialogFocus(Boolean(action), () => { if (!busy) onClose(); });
   if (!action) return null;
   const title = action.kind === "import" ? (action.replacing ? t("更换视频素材") : t("导入视频素材"))
     : action.kind === "restore" ? t("恢复视频素材")
-      : action.kind === "restore-model" ? t("恢复 ME 模型") : t("归档已结束任务");
+      : action.kind === "restore-model" ? t("恢复模型") : t("归档已结束任务");
   const uncertain = error && (!error.status || error.status >= 500 || error.status === 408);
   return <div className="modal-backdrop workspace-action-backdrop"><section className="modal-card workspace-action-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-action-title" ref={dialogRef}>
     <header><h2 id="workspace-action-title">{title}</h2></header>
@@ -275,12 +328,20 @@ function WorkspaceActionDialog({ action, busy, error, onClose, onConfirm, onRefr
         <strong>{action.side === "src" ? t("SRC 源视频") : t("DST 目标视频")}</strong>
         <p className="workspace-action-filename">{action.file?.name ?? action.archive?.originalName}</p>
         <small>{formatBytes(action.file?.size ?? action.archive?.bytes)}{action.archive?.archivedAt ? ` · ${new Date(action.archive.archivedAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")}` : ""}</small>
+        {action.file && !busy && <ImportPreview file={action.file}/>}
+        {action.impact && <div className="material-impact">
+          {action.impact.name && <strong>{t("当前视频")} · {action.impact.name} · {formatBytes(action.impact.bytes)}</strong>}
+          <span>{t("已有 {frames} 帧 · {faces} 张对齐人脸", action.impact)}</span>
+        </div>}
         <p>{action.kind === "import" && !action.replacing
           ? t("视频将导入当前项目。导入后请继续提帧、切脸和人物复核。")
           : t("当前视频会先移入可恢复历史。已有视频帧、人脸、模型和成片不会自动更新，请按流程重新处理。")}</p>
       </>}
       {error ? <div className="workspace-read-error" role="alert"><p>{t(error.message)}</p>{uncertain ? <p>{t("操作结果尚未确认。先刷新工作区和恢复历史，再决定下一步。")}</p> : null}</div> : null}
-      {busy ? <LoadingProgress inline compact label={t("正在处理，请稍候…")} rememberDuration={false}/> : null}
+      {busy && progress ? <LoadingProgress inline compact label={progress.percent >= 100
+        ? t("上传完成，正在校验并登记素材") : t("正在上传 {side} 视频", { side: action.side.toUpperCase() })}
+        value={progress.percent < 100 ? progress.percent : undefined} current={progress.loaded} total={progress.total}/>
+        : busy ? <LoadingProgress inline compact label={t("正在处理，请稍候…")} rememberDuration={false}/> : null}
     </div>
     <footer><button ref={initialFocusRef} type="button" className="button secondary" disabled={busy} onClick={onClose}>{t("取消")}</button>
       <button type="button" className="button primary" disabled={busy} onClick={uncertain ? onRefresh : onConfirm}>{uncertain ? t("刷新并核对结果") : busy ? t("处理中…") : t("确认操作")}</button></footer>
@@ -299,7 +360,8 @@ function ReadinessItem({ label, value, ready, optional }) {
   );
 }
 
-export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, onWorkspaceChange, jobs, onOpenJob, onOpenRoles }) {
+export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, onWorkspaceChange, jobs, onOpenJob, onOpenRoles, selectedModel, onSelectModel,
+  recoveryRequest, onRecoveryHandled }) {
   const { language, t } = useI18n();
   const { data: workspace, loading, error: workspaceError, refresh } = useWorkspaceRead(runtimeApi.workspace, onWorkspaceChange);
   const srcHistory = useWorkspaceRead(() => runtimeApi.materialArchives("src"));
@@ -321,16 +383,17 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
   const mutationRef = useRef(false);
   const closeHistory = useCallback(() => setHistorySide(null), []);
   const closeAction = () => { if (!mutationRef.current) { setAction(null); setActionError(null); } };
-  const activeJobCount = (jobs ?? []).filter(job => ["queued","starting","running","waiting_input","stopping"].includes(job.state)).length;
-  const completedJobCount = (jobs ?? []).filter(job => ["succeeded","failed","cancelled","orphaned"].includes(job.state)).length;
-  const materialBusy = actionBusy || activeJobCount > 0;
+  const activeJobCount = (jobs ?? []).filter(job => job.exitUnconfirmed || ["queued","starting","running","waiting_input","stopping"].includes(job.state)).length;
+  const isSelectedModel = model => selectedModel?.name === model.name && selectedModel?.type === model.type;
+  const completedJobCount = (jobs ?? []).filter(job => !job.exitUnconfirmed && ["succeeded","failed","cancelled","orphaned"].includes(job.state)).length;
+  const materialBusy = actionBusy || activeJobCount > 0 || loading || Boolean(workspaceError);
 
-  const readModelBackups = useCallback(async name => {
+  const readModelBackups = useCallback(async model => {
     const requestId = ++backupRequestId.current;
     setBackupLoading(true);
     setBackupError(null);
     try {
-      const result = await runtimeApi.modelBackups(name);
+      const result = await runtimeApi.modelBackups(model.name, { family: model.type });
       if (requestId === backupRequestId.current) setBackupInventory(result.backups);
     } catch (error) {
       if (requestId === backupRequestId.current) setBackupError(error);
@@ -338,11 +401,21 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
       if (requestId === backupRequestId.current) setBackupLoading(false);
     }
   }, []);
-  const openModelBackups = name => {
-    setBackupModel(name);
+  const openModelBackups = useCallback(model => {
+    setBackupModel(model);
     setBackupInventory(null);
-    void readModelBackups(name);
-  };
+    void readModelBackups(model);
+  }, [readModelBackups]);
+  const modelsRef = useRef(null);
+  useEffect(() => {
+    if (!serviceOnline || !recoveryRequest || workspace?.root !== recoveryRequest.root) return;
+    const matches = workspace.models.filter(model => model.restorePending
+      && (!recoveryRequest.family || model.type === recoveryRequest.family)
+      && (!recoveryRequest.name || model.name === recoveryRequest.name));
+    onRecoveryHandled(null);
+    if (matches.length === 1) openModelBackups(matches[0]);
+    else modelsRef.current?.focus();
+  }, [serviceOnline, recoveryRequest, workspace, onRecoveryHandled, openModelBackups]);
   const closeModelBackups = () => { backupRequestId.current += 1; setBackupModel(null); };
 
   const refreshEverything = useCallback(async () => {
@@ -373,7 +446,12 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
   const prepareAction = next => {
     if (mutationRef.current) return;
     setActionError(null);
-    setAction(next);
+    const current = next.side && workspace.materials[next.side];
+    setAction(next.side ? { ...next, impact: {
+      name: current?.name, bytes: current?.bytes,
+      frames: workspace.datasets[next.side + "Frames"]?.count ?? "—",
+      faces: workspace.datasets[next.side + "Faces"]?.count ?? "—",
+    } } : next);
   };
   const handleImport = (side, file, replacing) => {
     if (materialBusy) return;
@@ -388,6 +466,10 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
   };
   const handleConfirm = async () => {
     if (!action || mutationRef.current) return;
+    if (action.side && materialBusy) {
+      setActionError({ message: "工作区状态已变化，请关闭后重新核对。", status: 409 });
+      return;
+    }
     mutationRef.current = true;
     setActionBusy(true);
     setActionError(null);
@@ -406,8 +488,8 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
         onNotice?.(t("{side} 素材已恢复；原素材已保存为可撤回历史。",{side:action.side.toUpperCase()}));
         setHistorySide(null);
       } else if (action.kind === "restore-model") {
-        await runtimeApi.restoreModelBackup(action.model, action.backup.id);
-        onNotice?.(t("ME 模型已恢复到迭代 {count}；恢复前的版本已另存。", { count:action.backup.iteration }));
+        await runtimeApi.restoreModelBackup(action.model, action.backup.id, { family: action.family });
+        onNotice?.(t("模型已恢复到迭代 {count}，恢复前的版本已另存。", { count:action.backup.iteration }));
         closeModelBackups();
       } else {
         setArchiving(true);
@@ -558,6 +640,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
             <MaterialSlot
               side="src"
               material={data.materials.src}
+              hasAlignedFaces={data.datasets.srcFaces?.count > 0}
               busy={materialBusy}
               historyBusy={actionBusy}
               uploading={importing === "src"}
@@ -571,6 +654,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
             <MaterialSlot
               side="dst"
               material={data.materials.dst}
+              hasAlignedFaces={data.datasets.dstFaces?.count > 0}
               busy={materialBusy}
               historyBusy={actionBusy}
               uploading={importing === "dst"}
@@ -597,13 +681,13 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
           </section>
         </div>
 
-        <aside className="workspace-models">
+        <aside className="workspace-models" tabIndex={-1} ref={modelsRef}>
           <div className="workspace-section-heading">
             <h3>{t("模型")}</h3>
             <IconBoxModel2 size={17} />
           </div>
-          {data.models.length ? data.models.map((model, index) => (
-            <div className={`workspace-model ${index === 0 ? "is-primary" : ""}`} key={`${model.type}-${model.name}`}>
+          {data.models.length ? data.models.map(model => (
+            <div className={`workspace-model ${isSelectedModel(model) ? "is-primary" : ""}`} key={`${model.type}-${model.name}`}>
               <div>
                 <span className={`model-type is-${model.type.toLowerCase()}`}>{model.type === "TAE" ? "TAEQI2.1" : model.type}</span>
                 <strong>{model.name}</strong>
@@ -613,7 +697,10 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
                 <div><dt>{t("大小")}</dt><dd>{formatBytes(model.bytes)}</dd></div>
                 <div><dt>{t("更新")}</dt><dd>{new Date(model.modifiedAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")}</dd></div>
               </dl>
-              {model.type === "ME" ? <button className="button secondary" type="button" onClick={() => openModelBackups(model.name)} disabled={actionBusy}>
+              {model.restorePending && <p role="status">{t("上次恢复未完成，请先在工作区重试恢复。")}</p>}
+              {isReadyFaceModel(model) && onSelectModel && <button type="button" className="text-button" disabled={materialBusy}
+                aria-pressed={isSelectedModel(model)} onClick={() => onSelectModel(model)}>{t(isSelectedModel(model) ? "正在使用" : "使用模型")}</button>}
+              {["ME", "TAE"].includes(model.type) ? <button className="button secondary" type="button" onClick={() => openModelBackups(model)} disabled={actionBusy}>
                 <IconHistory size={15}/>{t("查看模型恢复点")}</button> : null}
             </div>
           )) : (
@@ -649,10 +736,10 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, on
         />
       ) : null}
       {backupModel ? <ModelBackupDrawer model={backupModel} backups={backupInventory} loading={backupLoading}
-        error={backupError} restoreDisabled={materialBusy} active={!action}
-        onClose={closeModelBackups} onRestore={backup => prepareAction({ kind:"restore-model", model:backupModel, backup })}
+        error={backupError} restoreDisabled={!serviceOnline || materialBusy} active={!action}
+        onClose={closeModelBackups} onRestore={backup => prepareAction({ kind:"restore-model", model:backupModel.name, family:backupModel.type, backup })}
         onRetry={() => void readModelBackups(backupModel)}/> : null}
-      <WorkspaceActionDialog action={action} busy={actionBusy} error={actionError} onClose={closeAction} onConfirm={() => void handleConfirm()} onRefresh={() => void checkUncertainResult()}/>
+      <WorkspaceActionDialog progress={importProgress} action={action} busy={actionBusy} error={actionError} onClose={closeAction} onConfirm={() => void handleConfirm()} onRefresh={() => void checkUncertainResult()}/>
     </section>
   );
 }

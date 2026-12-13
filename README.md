@@ -1,6 +1,10 @@
 # DFL-PT-WEBUI
 
-Windows 本地工作台：**ME PyTorch 训练 + WebUI + 数据处理、XSeg、合成和视频工具**。
+**第一次使用？** [跟着 24 张实测截图跑通 ME 换脸](docs/tutorials/me-e2e-20261212/README.md)。下载两段 2 秒练习视频，用 CPU 完成提帧、选人、训练和续训，再逐帧核对合成视频与遮罩。
+
+Windows 本地工作台支持 **ME 与 TAEQI2.1 两种 PyTorch 训练架构**，包含素材处理、XSeg、质量诊断、合成与视频导出。
+
+当前开发版的主要流程见[使用指南](docs/USER_GUIDE.md)。中断后先看[保存与恢复](docs/TRAINING_RECOVERY.md)。复用通用底模时，按[新建身份模型](docs/TAE.md)操作。查看[本地开发记录](docs/DEVELOPMENT_PLAN_20261212.md)可区分隔离验证范围与正式发行状态。
 
 2026-10-10 已将 H3 训练器替换为 **TAEQI2.1**：Encoder 始终冻结，Decoder 可选冻结／末段／全部训练，配合新的 PyTorch LIAE 双中间层。ME 保留，TAE 使用独立 `tae.pt` 和 WebUI 训练／恢复／合成入口。用法见 [TAEQI2.1 说明](docs/TAE.md)。当前源码发行包含这套实现；历史便携包保留各自原功能集。
 
