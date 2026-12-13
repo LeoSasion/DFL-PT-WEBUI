@@ -20,7 +20,7 @@
 
 启动器设置单独保存在 `%LocalAppData%/DFL-PT-WEBUI/Launcher`，素材和模型保存在所选 PT 项目的 `workspace` 或 `workspaces`。原版启动器配置不会迁入这里。
 
-从 0.1.8-preview 起，启动器启动时检查 GitHub/Gitee 更新清单，提示下载新版 EXE。下载依次尝试两条线路；大小和 SHA-256 均通过后等待旧进程退出、备份并替换，新界面确认就绪后才清理备份；失败恢复原 EXE。0.1.7-preview 及更早版本未启用此能力，需要先手动下载一次新版。应用源码仍显式升级：点击“升级应用 / 备份与回退”，预览升级说明，再点击“备份并升级”。目标是该启动器内嵌来源记录对应的固定应用版本。运行中的 WebUI、传统终端和项目 Node/Python/FFmpeg 任务会阻止修复或升级；请先保存并结束任务。
+启动器不会在启动时检查、下载或替换 EXE。需要升级时，请点击“下载新版启动器”前往发行页手动下载。如需升级应用源码，请点击“升级应用 / 备份与回退”，预览升级说明，再点击“备份并升级”。目标是该启动器内嵌来源记录对应的固定应用版本。运行中的 WebUI、传统终端和项目 Node/Python/FFmpeg 任务会阻止修复或升级；请先保存并结束任务。
 
 升级前保留所有待替换源码、当前界面构建和 Node 依赖。完成后备份留在 `.launcher-install/upgrade-backup-*`；若应用或构建检查失败，自动恢复原源码、界面构建与依赖；意外中断时使用“恢复未完成的升级”。备份损坏时不会先移动当前可用构建，界面会要求保留缓存。工作区、模型、API 配置、环境变量文件和运行时不会作为升级目标。Git 工作副本不使用 ZIP 覆盖，请自行选择已审查的公开固定提交。
 
@@ -44,10 +44,10 @@
 
 构建与打包会检查 PT 产品标识、Windows x64 格式、版本、内嵌脚本与界面的字节一致性以及公开源码身份。这些检查不会执行训练，也不等于所有全新 Windows 机器上的在线下载安装已实机通过。不同网络、系统和驱动环境下的首次安装结果仍需用户反馈；提交问题时请附安装日志并移除个人 Key。
 
-维护者先完成独立 PT 启动器构建，在代码树与公开安全提交一致且没有待提交源码的目录执行：
+维护者先完成独立 PT 启动器构建。确认当前 `HEAD` 是已审查的公开源码提交且工作区干净后，执行以下命令。脚本默认读取 `release/version.json` 的 `launcherVersion`，也可用 `--version` 显式指定与程序集一致的启动器版本。
 
 ```powershell
-.\.venv\Scripts\python.exe tools\package-launcher.py --source-revision codex/public-preview
+.\.venv\Scripts\python.exe tools\package-launcher.py --source-revision HEAD
 ```
 
 输出默认位于 `release-output/launcher-v0.1.8-preview`。先公开审查后的应用源码提交 P，获取其官方 codeload ZIP 并固定 SHA-256，再将来源记录接到公开提交 Q 并构建启动器。启动器 provenance 记录 Q；实际下载的应用安装记录保持 P。源码/便携构建则记录该归档实际对应的公开提交和代码树。打包脚本只验证并写入新资产，不安装运行时、不启动程序、不发布 GitHub release，也不覆盖已有发行文件。

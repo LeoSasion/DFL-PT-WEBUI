@@ -6,11 +6,11 @@ namespace DflPtWebUi.Launcher
     {
         public const string ProductName = "DFL-PT-WEBUI Launcher";
         // First installation uses the official source ZIP without requiring Git.
-        // Source upgrades remain explicit; the independently pinned EXE can update itself.
+        // Source upgrades and downloading a new EXE both require explicit user action.
         public const string ProjectHomeUrl = "https://github.com/LeoSasion/DFL-PT-WEBUI";
         public static readonly bool OnlineInstallationEnabled = true;
         public static readonly bool OnlineUpdatesEnabled = false;
-        public static readonly bool LauncherSelfUpdatesEnabled = true;
+        public static readonly bool LauncherSelfUpdatesEnabled = false;
         public const string GitRemote = "";
         public const string GitFallbackMirror = "";
         public const string GitBranch = "main";

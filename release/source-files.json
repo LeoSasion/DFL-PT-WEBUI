@@ -1040,7 +1040,7 @@
     },
     {
       "path": "launcher/UPDATE-SIGNING.md",
-      "sha256": "21c1889708952e5ad89d49bc9e2c1a7c6edc3218f7372aff92e1f830c6c35ad6"
+      "sha256": "9c5ad4e3f667ea76df9e86e8b3ea29d3a04dbc749f619d9a3caf8afda371058b"
     },
     {
       "path": "launcher/bootstrap.ps1",
@@ -1088,7 +1088,7 @@
     },
     {
       "path": "launcher/host/LauncherConstants.cs",
-      "sha256": "651dd7830b7c11efef401d2541bad02b5d7f95dabd6944765c43360a83a785ed"
+      "sha256": "5734e13289d5169deb1399e3aa06de536f66f1572d5b3bb950593c1d6f47c760"
     },
     {
       "path": "launcher/host/LauncherInstallation.cs",
@@ -1096,7 +1096,7 @@
     },
     {
       "path": "launcher/host/LauncherSelfUpdater.cs",
-      "sha256": "4a63bee117e55c7205a90666104bfa469bf2551d592a9709462087175bd2cb83"
+      "sha256": "06f8e0d9a667fa241e14f20000b53ad412e997ddc538b638c5f7d1e6eb2595e7"
     },
     {
       "path": "launcher/host/LauncherUpdateFileSystem.cs",
@@ -1280,7 +1280,7 @@
     },
     {
       "path": "launcher/ui/scripts/prepare-sites-build.mjs",
-      "sha256": "b6a6adaa4fab3234676116dd1c9cb6611275ab9d92dd26f5bf402393e3744bf6"
+      "sha256": "104860f3f8a85618f8f67fb07e947b0cf137d95fb05ecaeb58ac6a1f483a8e1c"
     },
     {
       "path": "launcher/ui/src/App.jsx",
@@ -1352,7 +1352,7 @@
     },
     {
       "path": "launcher/update-channel.json",
-      "sha256": "28b3e8bc3ad27f6739a4c38b564e2d261bd44a1b625b7f0edf670ffcbf3afde0"
+      "sha256": "3d3b65564569426ddcd7ce1b5b52e2ee9c7ce20e6c14b424868391f41a29afdc"
     },
     {
       "path": "launcher/update-signing-policy.json",
@@ -1724,7 +1724,7 @@
     },
     {
       "path": "tools/launcher-release.mjs",
-      "sha256": "53109eca2e8ada11da7f9e0d9ac182797d60df639383d8935107637ea784cc38"
+      "sha256": "860456e66cc437b35f6f6135160d95e99810f4b6fabe7feacaa87be2af09f760"
     },
     {
       "path": "tools/licenses/GenericXSeg-DeepFaceLab-GPL-3.0.txt",
@@ -1756,7 +1756,7 @@
     },
     {
       "path": "tools/package-launcher.py",
-      "sha256": "9504fb72349c54b0e288f8f27b36b695d6944e7f5183547e6638ba01f5e43a37"
+      "sha256": "3cfb089c9e7810c117ff1adb2f6e1a3bda2416245d40339a9b4b0b0930968c5a"
     },
     {
       "path": "tools/package_release.ps1",

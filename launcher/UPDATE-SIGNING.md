@@ -1,6 +1,6 @@
 # 启动器更新清单与签名验证
 
-[DFL-PT-WEBUI](https://github.com/LeoSasion/DFL-PT-WEBUI) 的启动器支持独立 EXE 自更新。Git 自动更新保持关闭。用户在启动器中明确选择升级应用，安装器按固定来源下载并保留回退材料。
+[DFL-PT-WEBUI](https://github.com/LeoSasion/DFL-PT-WEBUI) 的启动器关闭了 EXE 和 Git 自动更新。新版 EXE 由用户从发行页手动下载。用户在启动器中明确选择升级应用，安装器按固定来源下载并保留回退材料。
 
 ## 文件用途
 
@@ -8,7 +8,7 @@
 - 候选 `launcher-update.json` 描述 EXE。它使用三段数字版本（例如 `0.1.8`），包含产品名 `DFL-PT-WEBUI Launcher`、字节数、SHA-256 和 1 至 4 项带提供方名称的 PT 仓库发行资产地址。每份清单最大 64 KiB。旧的 `new-update-channel.ps1` 仍停用。
 - `update-signing-policy.json` 定义强制签名起始版本与可信公钥。当前门槛为 `0.3.0`。低于门槛的无签名历史清单可按旧规则通过，输出仍明确标记未经签名验证。若携带签名，必须使用可信公钥并通过 Ed25519 验证。达到门槛后，缺签或没有匹配公钥会失败。
 
-## 自更新与回退
+## 离线验证与回退测试
 
 启动器把策略、公钥和验签组件作为只读资源编入 EXE。清单或下载目录无法替换它们。构建时 `prepare-update-verifier.ps1` 校验 [BouncyCastle.Cryptography 2.7.0](https://www.nuget.org/packages/BouncyCastle.Cryptography/2.7.0) 的 nupkg、net461 程序集和许可证摘要，许可证随载荷分发。离线构建需要预先准备匹配的缓存。打包器复核两项资源及其来源。生产公钥列表目前为空，达到门槛的版本会被拒绝。
 

@@ -15,13 +15,13 @@ export function launcherVersionNumber(version) {
 
 export function checkLauncherChannel(channel, launcherVersion, constants) {
   launcherVersionNumber(launcherVersion);
-  if (channel?.schemaVersion !== 1 || channel.version !== launcherVersion || channel.enabled !== true
+  if (channel?.schemaVersion !== 1 || channel.version !== launcherVersion || channel.enabled !== false
       || !Array.isArray(channel.sources) || channel.sources.length !== 2) {
-    throw new Error("expected the matching launcher version and two enabled PT update endpoints");
+    throw new Error("expected the matching launcher version and a disabled channel with two PT endpoints");
   }
   if (!/^\s*public static readonly bool OnlineUpdatesEnabled\s*=\s*false;/m.test(constants)
-      || !/^\s*public static readonly bool LauncherSelfUpdatesEnabled\s*=\s*true;/m.test(constants)) {
-    throw new Error("expected explicit application upgrades and enabled EXE self-updates");
+      || !/^\s*public static readonly bool LauncherSelfUpdatesEnabled\s*=\s*false;/m.test(constants)) {
+    throw new Error("automatic application and launcher updates must be disabled");
   }
   for (const [name, url] of Object.entries(endpoints)) {
     const match = new RegExp('^\\s*public const string ' + name + '\\s*=\\s*"([^"]+)";', "m").exec(constants);

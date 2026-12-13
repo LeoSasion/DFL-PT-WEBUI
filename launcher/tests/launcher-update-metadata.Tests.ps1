@@ -69,10 +69,10 @@ Describe "launcher self-update metadata" {
             [Version]"0.2.0.0") | Should Be $false
     }
 
-    It "uses independent PT manifest endpoints without enabling source auto-updates" {
+    It "keeps PT manifest endpoints configured with automatic updates disabled" {
         $channelJson = Get-Content -LiteralPath $channelPath -Raw -Encoding UTF8
         $channel = $channelJson | ConvertFrom-Json
-        $channel.enabled | Should Be $true
+        $channel.enabled | Should Be $false
         @($channel.sources).Count | Should Be 2
         foreach($url in $channel.sources){$url | Should Match '/LeoSasion/DFL-PT-WEBUI/'}
         { [DflPtWebUi.Launcher.LauncherUpdateManifest]::Parse($channelJson) } | Should Throw

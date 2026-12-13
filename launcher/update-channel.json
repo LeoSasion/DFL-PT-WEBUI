@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "enabled": true,
+  "enabled": false,
   "version": "0.1.8-preview",
   "sources": [
     "https://raw.githubusercontent.com/LeoSasion/DFL-PT-WEBUI/launcher-updates/launcher-update.json",
     "https://gitee.com/LeoSasion/DFL-PT-WEBUI/raw/launcher-updates/launcher-update.json"
   ],
-  "reason": "Independent PT launcher channel; source upgrades remain explicit and transactional."
+  "reason": "Automatic EXE updates are disabled. Users download a new launcher from the release page."
 }

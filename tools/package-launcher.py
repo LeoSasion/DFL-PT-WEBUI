@@ -455,9 +455,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-revision", required=True,
                         help="Reviewed sanitized public commit whose tree matches this checkout.")
-    parser.add_argument("--version", default="0.1.7-preview")
+    parser.add_argument("--version", help="Launcher version (defaults to launcherVersion in release/version.json).")
     parser.add_argument("--output", type=Path)
     arguments = parser.parse_args()
+    if arguments.version is None:
+        manifest = json.loads((ROOT / "release/version.json").read_text(encoding="utf-8-sig"))
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("launcherVersion"), str):
+            raise PackageError("Missing launcherVersion in release/version.json.")
+        arguments.version = manifest["launcherVersion"]
     output = arguments.output or ROOT / "release-output" / ("launcher-v" + arguments.version)
     provenance = package(ROOT, arguments.source_revision, arguments.version, output)
     print(json.dumps({"product": provenance["product"], "version": provenance["version"],

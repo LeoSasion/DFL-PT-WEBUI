@@ -111,6 +111,34 @@ class PayloadBoundaryTests(unittest.TestCase):
             self.sources[name] = file
         self.inspection = fixture_inspection(self.sources)
 
+    def test_cli_defaults_to_the_independent_launcher_version_and_allows_override(self):
+        manifest = self.root / "release/version.json"
+        manifest.parent.mkdir()
+        launcher = "0.1.2-preview"
+        for override in (False, True):
+            manifest.write_text(json.dumps({
+                "version": "0.1.1-preview",
+                "launcherVersion": "0.1.3-preview" if override else launcher,
+            }), encoding="utf-8")
+            args = ["package-launcher.py", "--source-revision", "HEAD"]
+            if override:
+                args.extend(["--version", launcher])
+            with self.subTest(override=override), patch.object(PACKAGER, "ROOT", self.root), \
+                    patch("sys.argv", args), patch.object(PACKAGER, "package") as package:
+                package.return_value = {"product": PACKAGER.PRODUCT, "version": launcher,
+                                        "source": {"commit": "a"*40}, "launcher": {"sha256": "b"*64}}
+                PACKAGER.main()
+                package.assert_called_once_with(self.root, "HEAD", launcher, self.root / "release-output" / ("launcher-v" + launcher))
+                PACKAGER.verify_payload(self.inspection, self.sources, package.call_args.args[2])
+
+    def test_cli_never_falls_back_to_the_application_version(self):
+        manifest = self.root / "release/version.json"
+        manifest.parent.mkdir()
+        manifest.write_text('{"version":"0.1.2-preview"}', encoding="utf-8")
+        with patch.object(PACKAGER, "ROOT", self.root), patch("sys.argv", ["package-launcher.py", "--source-revision", "HEAD"]), \
+                self.assertRaisesRegex(PACKAGER.PackageError, "launcherVersion"):
+            PACKAGER.main()
+
     def test_valid_payload_requires_current_resource_bytes(self):
         build, entries = PACKAGER.verify_payload(self.inspection, self.sources, "0.1.2-preview")
         self.assertEqual(len(build), 24)

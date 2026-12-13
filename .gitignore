@@ -42,6 +42,7 @@ desktop.ini
 release-output/
 release/installation.json
 webui/.openai/hosting.json
+launcher/ui/.openai/hosting.json
 docs/images/user-interface-guide/
 docs/images/product-*.png
 launcher/design/*.png

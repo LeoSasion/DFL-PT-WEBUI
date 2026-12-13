@@ -18,6 +18,10 @@ Describe 'isolated native launcher replacement and startup rollback' {
             '../host/LauncherUpdateMetadata.cs', '../host/LauncherUpdateSignature.cs',
             '../host/LauncherUpdateFileSystem.cs') | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $_)) }
         $script:updateImage = Join-Path $script:updateTestRoot 'helper.exe'
+        $script:policyImage = Join-Path $script:updateTestRoot 'policy.exe'
+        $constants = Join-Path $PSScriptRoot '../host/LauncherConstants.cs'
+        $compilerOutput = & $compiler /nologo /target:exe /define:PRODUCTION_POLICY ("/out:" + $script:policyImage) @refs @sources $constants 2>&1
+        if ($LASTEXITCODE -ne 0) { throw ('Launcher policy compilation failed: ' + ($compilerOutput -join ' ')) }
         $script:previousImage = Join-Path $script:updateTestRoot 'old.exe'
         foreach ($output in @($script:previousImage, $script:updateImage)) {
             $symbol = if ($output -eq $script:previousImage) { '/define:OLD_BUILD' } else { '/define:NEW_BUILD' }
@@ -121,6 +125,9 @@ Describe 'isolated native launcher replacement and startup rollback' {
         }
     }
 
+    It 'skips checks and refuses replacement with the shipped launcher constants' {
+        Invoke-TestImage $script:policyImage '--check-policy' $script:updateTestRoot 'policy' | Should Be 0
+    }
     It 'replaces once and cleans backup only after the new process reports readiness' {
         $result = Invoke-UpdateCase 'success'
         $result.result | Should Be 'ok'

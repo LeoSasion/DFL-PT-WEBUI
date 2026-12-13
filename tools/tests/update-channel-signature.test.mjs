@@ -36,7 +36,10 @@ test("preview channel matches EXE constants independently of the app and cannot 
   checkLauncherChannel(channel, channel.version, constants);
   assert.equal(launcherVersionNumber("0.1.8-preview"), "0.1.8");
   assert.throws(() => checkLauncherChannel(channel, "9.9.9", constants), /matching launcher version/);
-  assert.throws(() => checkLauncherChannel({ ...channel, enabled: false }, channel.version, constants));
+  assert.equal(channel.enabled, false);
+  assert.throws(() => checkLauncherChannel({ ...channel, enabled: true }, channel.version, constants));
+  assert.throws(() => checkLauncherChannel(channel, channel.version,
+    constants.replace("LauncherSelfUpdatesEnabled = false", "LauncherSelfUpdatesEnabled = true")), /must be disabled/);
   assert.throws(() => checkLauncherChannel(channel, channel.version, constants.replace("OnlineUpdatesEnabled = false", "OnlineUpdatesEnabled = true")));
   assert.throws(() => checkLauncherChannel({ ...channel, sources: [channel.sources[0], channel.sources[0]] }, channel.version, constants), /endpoint/);
   assert.throws(() => signUpdateChannel(channel, null), /executable manifest/);

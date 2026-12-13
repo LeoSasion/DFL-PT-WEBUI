@@ -12,6 +12,7 @@ using System.Threading;
 #endif
 
 namespace DflPtWebUi.Launcher {
+#if !PRODUCTION_POLICY
     internal static class LauncherConstants {
         public const string ProductName = "DFL-PT-WEBUI Launcher";
         public static readonly bool LauncherSelfUpdatesEnabled = true;
@@ -19,6 +20,7 @@ namespace DflPtWebUi.Launcher {
         public const string LauncherUpdateManifestGitHub = "https://raw.githubusercontent.com/LeoSasion/DFL-PT-WEBUI/launcher-updates/launcher-update.json";
         public const string LauncherUpdateManifestGitee = "https://gitee.com/LeoSasion/DFL-PT-WEBUI/raw/launcher-updates/launcher-update.json";
     }
+#endif
     static class UpdateHarness {
         static void Note(string name, string text)
         {
@@ -60,6 +62,14 @@ namespace DflPtWebUi.Launcher {
         {
             try
             {
+                if (args[0] == "--check-policy")
+                {
+                    Environment.SetEnvironmentVariable("DFLSN_LAUNCHER_SKIP_UPDATE", null);
+                    if (LauncherConstants.LauncherSelfUpdatesEnabled ||
+                        !LauncherSelfUpdater.ShouldSkipStartupCheck(new string[0])) return 20;
+                    if (LauncherSelfUpdater.CheckAtStartup()) return 21;
+                    return LauncherSelfUpdater.TryRunApplyUpdate(new[] { "--apply-update", "unused.json" }) == 1 ? 0 : 22;
+                }
                 if (args[0] == "--offline") return Offline(args);
                 // Optional manual download probe. Pester uses only local bytes.
                 if (args[0] == "--download")

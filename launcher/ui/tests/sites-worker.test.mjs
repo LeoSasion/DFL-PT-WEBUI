@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import worker from "../worker/index.js";
 
@@ -65,4 +68,25 @@ test("emits the files required by Sites packaging", async () => {
   await access(new URL("../dist/client/index.html", import.meta.url));
   await access(new URL("../dist/server/index.js", import.meta.url));
   await access(new URL("../dist/.openai/hosting.json", import.meta.url));
+});
+
+test("a public launcher build works without a local binding and never reuses stale bindings", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "launcher-sites-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const folder of ["scripts", "worker", "dist/client", ".openai"]) {
+    await mkdir(path.join(root, folder), { recursive: true });
+  }
+  const script = path.join(root, "scripts/prepare-sites-build.mjs");
+  const source = path.join(root, ".openai/hosting.json");
+  const target = path.join(root, "dist/.openai/hosting.json");
+  await copyFile(new URL("../scripts/prepare-sites-build.mjs", import.meta.url), script);
+  await writeFile(path.join(root, "dist/client/index.html"), "launcher");
+  await writeFile(path.join(root, "worker/index.js"), "export default {}");
+  await writeFile(source, JSON.stringify({ d1: "fixture", r2: null }));
+  execFileSync(process.execPath, [script]);
+  assert.equal(await readFile(target, "utf8"), await readFile(source, "utf8"));
+  await rm(source);
+  execFileSync(process.execPath, [script]);
+  assert.deepEqual(JSON.parse(await readFile(target, "utf8")), { d1: null, r2: null });
+  await assert.rejects(access(source), { code: "ENOENT" });
 });

@@ -50,6 +50,7 @@ namespace DflPtWebUi.Launcher
             {
                 return null;
             }
+            if (!LauncherConstants.LauncherSelfUpdatesEnabled) return 1;
             try
             {
                 ApplyUpdate(requestPath);
@@ -123,6 +124,7 @@ namespace DflPtWebUi.Launcher
 
         public static bool CheckAtStartup()
         {
+            if (!LauncherConstants.LauncherSelfUpdatesEnabled) return false;
             LauncherUpdateBootstrapWindow window = new LauncherUpdateBootstrapWindow();
             window.ShowDialog();
             return window.ShouldRestart;
