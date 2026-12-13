@@ -14,6 +14,29 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def test_legacy_review_paging_checks_pairing_without_reading_pixels(outputs, monkeypatch):
+    from core import merge_sequence
+    reads = []
+    monkeypatch.setattr(merge_sequence, '_sha', lambda path: reads.append(path) or digest(path))
+    for offset in (0, 1):
+        page = review_sequence(outputs, offset, 1)
+        assert len(page['items']) == 1 and page['completeCount'] == 3
+        assert page['sequenceVerification']['provenance'] == 'unverified'
+        assert not page['sequenceVerification'].get('sequenceSha256')
+    assert not reads
+    sequence = validate_merge_sequence(outputs)
+    assert len(reads) == 9 and sequence.verification['sequenceSha256']
+    (outputs / 'merged_mask' / 's002_1.png').rename(outputs / 'merged_mask' / 's002_4.png')
+    assert review_sequence(outputs, 0, 1)['sequenceVerification']['provenance'] == 'invalid'
+    assert len(reads) == 9
+
+
+def test_timeline_without_audit_still_checks_frames_beyond_current_page(outputs, timeline):
+    (outputs / 's002_1.jpg').write_bytes(b'changed')
+    verification = review_sequence(outputs, 0, 1)['sequenceVerification']
+    assert verification['provenance'] == 'invalid' and 'timing manifest' in verification['error']
+
+
 def test_bounded_hash_pass_rechecks_every_frame_and_mask_across_batches(tmp_path):
     folders = [tmp_path, tmp_path / 'merged', tmp_path / 'merged_mask']
     for folder in folders:

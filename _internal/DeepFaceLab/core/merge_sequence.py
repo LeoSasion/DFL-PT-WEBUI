@@ -159,7 +159,7 @@ class MergeSequence:
     hashes: dict
 
 
-def _validate(source, paths, masks, audit_path, *, require_audit=False, reference=None, parallel_hash=False):
+def _check_pairing(source, paths, masks):
     if not source:
         raise ValueError('No original DST frames for merge verification')
     check_order(source)
@@ -174,6 +174,9 @@ def _validate(source, paths, masks, audit_path, *, require_audit=False, referenc
             if original.stem.lower() != result.stem.lower():
                 raise ValueError(f'{label} frame identifier mismatch: {original.name} / {result.name}')
 
+
+def _validate(source, paths, masks, audit_path, *, require_audit=False, reference=None, parallel_hash=False):
+    _check_pairing(source, paths, masks)
     audit = audit_hash = None
     if audit_path.exists() or audit_path.is_symlink():
         audit, audit_hash = _document(audit_path, 'merge-quality-audit')
@@ -239,7 +242,15 @@ def review_sequence(source_dir, offset, limit):
     source, paths, masks = (frame_inventory(directory) for directory in
                             (source_dir, source_dir / 'merged', source_dir / 'merged_mask'))
     try:
-        verification = _validate(source, paths, masks, source_dir / 'merged' / AUDIT_NAME).verification
+        audit = source_dir / 'merged' / AUDIT_NAME
+        if any(marker.exists() or marker.is_symlink() for marker in (audit, source_dir / MANIFEST_NAME)):
+            verification = _validate(source, paths, masks, audit).verification
+        else:
+            # Legacy browsing has no receipt or timeline to compare bytes to.
+            # Still check the entire sequence. Encoding always uses _validate.
+            _check_pairing(source, paths, masks)
+            verification = {'schemaVersion': 1, 'frameCount': len(source), 'provenance': 'unverified',
+                            'sequenceSha256': None, 'auditSha256': None, 'timelineSha256': None}
     except (ValueError, OSError) as error:
         verification = {'schemaVersion': 1, 'frameCount': len(source), 'provenance': 'invalid', 'error': str(error)}
 

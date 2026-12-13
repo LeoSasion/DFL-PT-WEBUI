@@ -472,7 +472,7 @@
     },
     {
       "path": "_internal/DeepFaceLab/core/merge_sequence.py",
-      "sha256": "680307e2b5cbc9c4daf4c3092ff14d6efd31accfd7e321c3d0c609cb65cb4819"
+      "sha256": "4310387c9cac10eb1193ea60f6c5632a77503d8e438f502bff37bd91867e40a8"
     },
     {
       "path": "_internal/DeepFaceLab/core/mplib/MPSharedList.py",
