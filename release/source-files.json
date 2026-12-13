@@ -2136,7 +2136,7 @@
     },
     {
       "path": "webui/server/job-manager.mjs",
-      "sha256": "d362672431a9eabbb958a92c6b0abcec9c7c0d3734adbbb3642fb9d37cc19f0a"
+      "sha256": "2229b7ab2720ca99d25a18eef89355362a683a2e5709d875f7de54201da3af12"
     },
     {
       "path": "webui/server/job-workspace-access.mjs",
@@ -2148,11 +2148,11 @@
     },
     {
       "path": "webui/server/me-detached-runner.mjs",
-      "sha256": "5c79d99769fa8ea54b00c2c814bf763f4d3cfb099759701115e22a419233f49c"
+      "sha256": "908c1aac3a736a47b9d6bacf532b3a06b5c4081ac040a0e7aaa093fb8900d6af"
     },
     {
       "path": "webui/server/me-runner-sidecar.mjs",
-      "sha256": "ee59c528f51d58d6e39bce8eb731fe85e0f619e1325e021f0ade25ce40dd630f"
+      "sha256": "892ef9eecc2b8047798748779615016d6473870f943618ab5b7f8cd70b59cbaa"
     },
     {
       "path": "webui/server/me-supervisor-state.mjs",

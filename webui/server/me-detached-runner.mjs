@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { open, readFile, writeFile, appendFile } from "node:fs/promises";
+import { open, readFile, writeFile, appendFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +31,37 @@ async function readState(target) {
 
 export function createMeSupervisorToken() {
   return randomBytes(16).toString("hex");
+}
+
+// Persist before the first "starting" metadata. The sidecar and recovery
+// race to rename this same file. Only the winner may act on the launch.
+export async function prepareMeLaunch(directory, token, { executable, args, cwd }) {
+  if (await readState(path.join(directory, "me-launch.json"))
+    || await readState(path.join(directory, "me-launch.cancelled.json"))) {
+    throw new Error("ME launch already claimed or cancelled");
+  }
+  const pending = path.join(directory, "me-launch.pending.json");
+  await writeFile(pending, JSON.stringify({ token, executable, args, cwd }) + "\n",
+    { encoding: "utf8", flag: "wx" });
+  return pending;
+}
+
+export async function cancelPendingMeLaunch(directory, token) {
+  if (!token) return false;
+  const pending = path.join(directory, "me-launch.pending.json");
+  const cancelled = path.join(directory, "me-launch.cancelled.json");
+  try {
+    if (await readState(path.join(directory, "me-launch.json"))) return false;
+    const launch = await readState(pending);
+    // A second restart may occur between cancellation and metadata commit.
+    if (!launch) return (await readState(cancelled))?.token === token;
+    if (launch.token !== token) return false;
+    await rename(pending, cancelled);
+    return true;
+  } catch {
+    // Missing, unreadable or already claimed is never proof of cancellation.
+    return false;
+  }
 }
 
 export class MeDetachedRunner {
@@ -157,7 +188,7 @@ export class MeDetachedRunner {
     if (!Number.isSafeInteger(state.supervisorPid) || state.supervisorPid <= 0) return false;
     const children = [state.launcherPid, state.trainerPid]
       .filter((pid) => Number.isSafeInteger(pid) && pid > 0);
-    if (children.length === 0) return false;
+    if (children.length === 0 && state.status !== "starting") return false;
     return [state.supervisorPid, ...children].every((pid) => !this.processAliveImpl(pid));
   }
 
@@ -195,10 +226,7 @@ export async function createMeDetachedRunner(options) {
   }
   if (!attach) {
     if (initialState) throw new Error("ME supervisor already exists for this job");
-    const launchFile = path.join(directory, "me-launch.json");
-    await writeFile(launchFile, `${JSON.stringify({
-      token, executable: options.executable, args: options.args, cwd: options.cwd,
-    })}\n`, { encoding: "utf8", flag: "wx" });
+    const launchFile = options.preparedLaunch ?? await prepareMeLaunch(directory, token, options);
     const child = spawn(process.execPath, [sidecarScript, launchFile], {
       cwd: options.cwd,
       env: options.env,

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { RuntimeServer } from "../server/app-server.mjs";
 import { JobManager } from "../server/job-manager.mjs";
+import { cancelPendingMeLaunch, createMeDetachedRunner, prepareMeLaunch } from "../server/me-detached-runner.mjs";
 import { getCommandDefinition, prepareCommand } from "../server/command-registry.mjs";
 import { jobDirectory, PATHS } from "../server/paths.mjs";
 
@@ -211,6 +213,81 @@ test("backup API sends the selected family and restore ID through the guarded mo
   assert.deepEqual(calls, [["test", "TAE"], ["test", backupId, "TAE"]]);
 });
 
+test("restart cancels an unclaimed launch even if the first metadata write was interrupted",
+  { skip: !isolated }, async t => {
+    let directory, metadata;
+    const trainingEvaluationManager = { initialize: async () => {},
+      createOrReuseManifest: async () => { throw new Error("no evaluation"); } };
+    const before = new JobManager({ trainingEvaluationManager,
+      metadataWriter: async (file, value) => {
+        directory = path.dirname(file);
+        metadata = value;
+        await writeFile(file, JSON.stringify(value));
+        // Never launch a trainer in this test.
+        throw new Error("service interrupted");
+      },
+    });
+    await assert.rejects(before.start("train.me", { launchMode: "guided",
+      parameters: { cpuOnly: true, forceModelName: "interrupted-start" } }), { code: "JOB_PERSIST_FAILED" });
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const descriptor = JSON.parse(await readFile(path.join(directory, "me-launch.pending.json"), "utf8"));
+    assert.equal(descriptor.token, metadata.meSupervisorToken);
+    assert.equal(metadata.state, "starting");
+    for (let restart = 0; restart < 2; restart++) {
+      const manager = new JobManager({ trainingEvaluationManager });
+      await manager.initialize();
+      const job = manager.get(metadata.id);
+      assert.equal(job.state, "failed");
+      assert.equal(job.exitUnconfirmed, false);
+      assert.ok(job.endedAt);
+      assert.equal(manager.locks.has("workspace:model"), false);
+      await manager.flushAll();
+      // Replay a crash after cancellation but before committing terminal metadata.
+      if (!restart) await writeFile(path.join(directory, "metadata.json"), JSON.stringify(metadata));
+    }
+    await assert.rejects(readFile(path.join(directory, "me-launch.pending.json")), { code: "ENOENT" });
+  });
+
+test("a supervisor lost before its first state releases only an unclaimed launch after exit",
+  { skip: !isolated }, async t => {
+    let directory, live = true;
+    const manager = new JobManager({
+      isProcessAlive: pid => live && pid === 811,
+      trainingEvaluationManager: { createOrReuseManifest: async () => { throw new Error("no evaluation"); } },
+      meRunnerFactory: async launch => {
+        directory = launch.directory;
+        await prepareMeLaunch(directory, launch.token, launch);
+        throw Object.assign(new Error("lost supervisor"), { supervisorPid: 811 });
+      },
+    });
+    t.after(async () => {
+      await manager.flushAll();
+      if (directory) await rm(directory, { recursive: true, force: true });
+    });
+    await assert.rejects(manager.start("train.me", { launchMode: "guided",
+      parameters: { cpuOnly: true, forceModelName: "no-first-state" } }), { code: "TRAINER_EXIT_UNCONFIRMED" });
+    await manager.refreshTrainerExits();
+    assert.ok(manager.locks.has("workspace:model"));
+    live = false;
+    await manager.refreshTrainerExits();
+    assert.equal(manager.list()[0].state, "failed");
+    assert.equal(manager.list()[0].exitUnconfirmed, false);
+    assert.equal(manager.locks.has("workspace:model"), false);
+  });
+
+test("an unknown child without a matching pending descriptor stays guarded", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "unconfirmed-child-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = new JobManager({ isProcessAlive: () => false });
+  const job = { directory, meSupervisorToken: "ours", pendingProcessIds: [811] };
+  assert.equal(await manager.trainerExitConfirmed(job), false, "legacy launch with missing files");
+  await prepareMeLaunch(directory, "foreign", { args: [] });
+  assert.equal(await manager.trainerExitConfirmed(job), false, "foreign pending launch");
+  await writeFile(path.join(directory, "me-launch.json"), JSON.stringify({ token: "ours" }));
+  assert.equal(await cancelPendingMeLaunch(directory, "foreign"), false, "already claimed");
+  assert.equal(await manager.trainerExitConfirmed(job), false);
+});
+
 test("failed launch handshake and failed or stale supervisors do not release a running Trainer",
   { skip: !isolated }, async t => {
     for (const scenario of ["handshake", "failed", "stale"]) {
@@ -256,6 +333,91 @@ test("failed launch handshake and failed or stale supervisors do not release a r
       assert.equal(manager.locks.has("workspace:model"), false);
     }
   });
+
+for (const [commandId, restarts, status] of [
+  ["train.me", 1, "running"], ["train.tae", 2, "running"],
+  ["train.tae", 1, "failed"], ["train.me", 2, "exited"],
+]) {
+  test(`${commandId} keeps the Python PID across ${restarts} restart(s) with a stale ${status} supervisor`,
+    { skip: !isolated, timeout: 10_000 }, async t => {
+      const id = `reattach-${Date.now()}`;
+      const directory = jobDirectory(id);
+      await mkdir(directory, { recursive: true });
+      t.after(() => rm(directory, { recursive: true, force: true }));
+      const metadata = path.join(directory, "metadata.json");
+      const state = path.join(directory, "me-runner-state.json");
+      const heartbeat = path.join(directory, "trainer-heartbeat.json");
+      const at = new Date(Date.now() - 60_000).toISOString();
+      const stopping = status === "exited";
+      const live = new Set([302]);
+      const isProcessAlive = pid => live.has(pid);
+      const createManager = () => new JobManager({
+        isProcessAlive, trainingEvaluationManager: { initialize: async () => {} },
+        meRunnerFactory: async options => {
+          assert.equal(options.attach, true);
+          const runner = await createMeDetachedRunner(options);
+          runner.processAliveImpl = isProcessAlive;
+          return runner;
+        },
+      });
+      // A single restart recovers the heartbeat PID from active metadata. On
+      // two restarts only the first recovery ever sees that independent PID.
+      await writeFile(metadata, JSON.stringify({
+        id, commandId, state: stopping ? "stopping" : "running", meSupervisorToken: "ours", pid: restarts === 1 ? 302 : 301,
+        stopReason: stopping ? "safe-stop" : null, stopRequestedAt: stopping ? at : null,
+        createdAt: at, startedAt: at, sequence: 0, parameters: { forceModelName: "model-a" },
+        locks: ["workspace:model", "gpu"], workspaceAccess: [{ path: "data_src/aligned", mode: "read" }],
+      }));
+      if (restarts === 2) {
+        await writeFile(state, "{");
+        await writeFile(heartbeat, JSON.stringify({ pid: 302, at }));
+        const first = createManager();
+        await first.initialize();
+        await first.flushAll();
+        const stored = JSON.parse(await readFile(metadata, "utf8"));
+        assert.equal(stored.exitUnconfirmed, true);
+        assert.ok(stored.pendingProcessIds.includes(302));
+      }
+      await writeFile(heartbeat, "{");
+      if (stopping) {
+        // Even a matching close receipt cannot confirm a save before Python exits.
+        await writeFile(path.join(directory, "control-ack.json"), JSON.stringify({
+          operation: "close", status: "completed", requestedAt: at,
+          checkpoint: path.join(PATHS.workspaceRoot, "model", "model-a", "me.pt"),
+        }));
+      }
+      await writeFile(state, JSON.stringify({
+        token: "ours", supervisorPid: 300, launcherPid: 301, status, updatedAt: at, exitCode: stopping ? 0 : 1,
+      }));
+      const manager = createManager();
+      const finished = new Promise(resolve => manager.on("event", event => {
+        if (event.jobId === id && event.type === "job.finished") resolve();
+      }));
+      await manager.initialize();
+      await finished;
+      await manager.waitForWrites(id);
+      assert.equal(manager.get(id).exitUnconfirmed, true);
+      assert.equal(manager.get(id).state, "orphaned");
+      if (stopping) assert.equal(manager.get(id).stopReason, "safe-stop-unconfirmed");
+      assert.ok(JSON.parse(await readFile(metadata, "utf8")).pendingProcessIds.includes(302));
+      assert.equal(manager.locks.get("workspace:model"), id);
+      assert.equal(manager.locks.get("gpu"), id);
+      const writes = [{ path: "data_src/aligned", mode: "write" }];
+      assert.throws(() => manager.assertAvailable([], writes), { code: "RESOURCE_LOCKED" });
+      const server = new RuntimeServer({ jobManager: manager,
+        modelBackupManager: { restore: () => assert.fail("must protect model") } });
+      assert.equal((await request(server, "/api/models/model-a/backups/restore", {})).status, 409);
+      assert.equal((await request(server, "/api/projects/next/activate", {})).status, 409);
+      live.delete(302);
+      await manager.refreshTrainerExits();
+      assert.equal(manager.get(id).exitUnconfirmed, false);
+      if (stopping) assert.equal(manager.get(id).stopReason, "safe-stop-unconfirmed");
+      assert.equal(manager.locks.has("workspace:model"), false);
+      assert.equal(manager.locks.has("gpu"), false);
+      manager.assertAvailable([], writes);
+      await manager.flushAll();
+    });
+}
 
 for (const [commandId, brokenState] of [
   ["train.me", JSON.stringify({ token: "foreign", status: "exited", exitCode: 0 })],

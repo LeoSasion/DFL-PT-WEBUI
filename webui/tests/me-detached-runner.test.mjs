@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { JobManager } from "../server/job-manager.mjs";
-import { createMeDetachedRunner, createMeSupervisorToken, MeDetachedRunner } from "../server/me-detached-runner.mjs";
+import { cancelPendingMeLaunch, createMeDetachedRunner, createMeSupervisorToken, MeDetachedRunner, prepareMeLaunch } from "../server/me-detached-runner.mjs";
 import { PATHS, jobDirectory } from "../server/paths.mjs";
 
 async function until(check, timeoutMs = 10_000) {
@@ -89,6 +89,43 @@ test("ME runner reports a stale orphan only after supervisor and trainer both ex
   assert.equal(exits.length, 1, "orphan exit must be reported exactly once");
 });
 
+test("a stale starting state is recoverable only before the supervisor claims the launch", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "me-starting-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const token = createMeSupervisorToken();
+  const state = { token, status: "starting", supervisorPid: 101, updatedAt: new Date(Date.now() - 60_000).toISOString() };
+  const stateFile = path.join(directory, "me-runner-state.json");
+  await writeFile(stateFile, JSON.stringify(state));
+  let live = true;
+  const isProcessAlive = pid => live && pid === state.supervisorPid;
+  const runner = new MeDetachedRunner({ directory, token, initialState: state, processAliveImpl: isProcessAlive });
+  assert.equal(runner.isOrphaned(state), false);
+  live = false;
+  assert.equal(runner.isOrphaned(state), true);
+  const manager = new JobManager({ isProcessAlive });
+  const job = { directory, meSupervisorToken: token };
+  assert.equal(await manager.trainerExitConfirmed(job), false, "an old state alone is insufficient");
+  await prepareMeLaunch(directory, token, { executable: process.execPath, args: [], cwd: directory });
+  await writeFile(stateFile, "{");
+  assert.equal(await manager.trainerExitConfirmed(job), false, "an unreadable state is not a missing state");
+  await writeFile(stateFile, JSON.stringify(state));
+  assert.equal(await manager.trainerExitConfirmed(job), true);
+  assert.equal(job.cancelledBeforeSpawn, true);
+});
+
+test("a delayed supervisor cannot launch after recovery claims the pending descriptor", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "revoked-launch-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const token = createMeSupervisorToken();
+  const options = { directory, token, cwd: directory, executable: process.execPath,
+    args: ["-e", "require('fs').writeFileSync('unexpected', 'started')"] };
+  const preparedLaunch = await prepareMeLaunch(directory, token, options);
+  assert.equal(await cancelPendingMeLaunch(directory, token), true);
+  await assert.rejects(createMeDetachedRunner({ ...options, preparedLaunch }), /exited before startup/);
+  await assert.rejects(createMeDetachedRunner(options), /already claimed or cancelled/);
+  await assert.rejects(readFile(path.join(directory, "unexpected")), { code: "ENOENT" });
+});
+
 test("ME supervisor reports a missing fixed executable as a launch failure", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "me-sidecar-start-fail-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -101,6 +138,8 @@ test("ME supervisor reports a missing fixed executable as a launch failure", asy
   const state = JSON.parse(await readFile(path.join(directory, "me-runner-state.json"), "utf8"));
   assert.equal(state.status, "failed");
   assert.equal(state.token, token, "terminal failure must retain its job identity");
+  assert.equal(await cancelPendingMeLaunch(directory, token), false);
+  assert.equal(JSON.parse(await readFile(path.join(directory, "me-launch.json"), "utf8")).token, token);
 });
 
 test("Web restart recovers only a verified tokenless legacy supervisor failure", {

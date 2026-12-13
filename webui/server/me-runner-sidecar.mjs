@@ -2,7 +2,7 @@
 // process may restart while this process keeps the trainer and its exit status.
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { createMeSupervisorStateWriter } from "./me-supervisor-state.mjs";
@@ -125,6 +125,9 @@ async function run() {
     try { child.kill(); } catch {}
   };
   try {
+    // Recovery may already have revoked this launch, even after we read it.
+    // Never spawn unless this supervisor atomically claims the descriptor.
+    await rename(launchFile, path.join(directory, "me-launch.json"));
     child = spawn(launch.executable, launch.args, {
       cwd: launch.cwd,
       env: process.env,

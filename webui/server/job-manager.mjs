@@ -19,7 +19,7 @@ import {
   writeJsonAtomic,
 } from "./paths.mjs";
 import { createPtyRunner } from "./pty-runner.mjs";
-import { createMeDetachedRunner, createMeSupervisorToken } from "./me-detached-runner.mjs";
+import { cancelPendingMeLaunch, createMeDetachedRunner, createMeSupervisorToken, prepareMeLaunch } from "./me-detached-runner.mjs";
 import { TrainingEvaluationManager } from "./training-evaluation-manager.mjs";
 import { workspaceAccess, conflictingAccess } from "./job-workspace-access.mjs";
 
@@ -47,8 +47,16 @@ export const DEFAULT_EVENT_READ_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_METADATA_FLUSH_MS = 500;
 const EVENT_SEGMENT_PATTERN = /^events\.(\d{6})\.ndjson$/;
 
+const validPid = pid => Number.isSafeInteger(pid) && pid > 0;
+
+// The displayed PID can switch between the launcher and Python. Reattaching
+// to an older sidecar record must not erase either process from the exit check.
+function rememberProcessIds(job, ...observed) {
+  job.pendingProcessIds = [...new Set([...(job.pendingProcessIds ?? []), job.pid, ...observed].filter(validPid))];
+}
+
 function processAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (!validPid(pid)) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -348,9 +356,9 @@ export class JobManager extends EventEmitter {
                 outputOffset: job.runnerOutputOffset ?? 0,
               });
               job.runner = runner;
+              rememberProcessIds(job);
               if (job.exitUnconfirmed) {
                 job.exitUnconfirmed = false;
-                job.pendingProcessIds = [];
                 job.error = null;
               }
               job.pid = runner.pid ?? job.pid;
@@ -440,20 +448,30 @@ export class JobManager extends EventEmitter {
   async trainerExitConfirmed(job) {
     // A Windows launcher can exit before its Python child. Keep every observed
     // process as a veto even if the next read loses the heartbeat or sidecar.
+    let unreadable = false;
     const [state, heartbeat] = await Promise.all(["me-runner-state.json", "trainer-heartbeat.json"]
-      .map(name => readJson(path.join(job.directory, name)).catch(() => null)));
+      .map(name => readJson(path.join(job.directory, name)).catch(error => {
+        if (error.code !== "ENOENT") unreadable = true;
+        return null;
+      })));
     const trusted = job.meSupervisorToken && state?.token === job.meSupervisorToken;
-    const validPid = pid => Number.isSafeInteger(pid) && pid > 0;
     // A failed launch handshake can leave metadata without a child PID.
     // Preserve the first observed child if the heartbeat later disappears.
     if (!validPid(job.pid)) {
       if (validPid(heartbeat?.pid)) job.pid = heartbeat.pid;
       else if (trusted && validPid(state.trainerPid)) job.pid = state.trainerPid;
     }
-    const pids = new Set([...(job.pendingProcessIds ?? []), job.pid, heartbeat?.pid,
-      state?.supervisorPid, state?.launcherPid, state?.trainerPid].filter(validPid));
-    job.pendingProcessIds = [...pids];
-    if (job.pendingProcessIds.some(pid => this.isProcessAlive(pid))) return false;
+    rememberProcessIds(job, heartbeat?.pid, state?.supervisorPid, state?.launcherPid, state?.trainerPid);
+    // A clean sidecar publishes "exited" just before it exits itself. That
+    // record covers the supervisor only, never an independently observed child.
+    const finishedSupervisor = job.runner?.state?.status === "exited" ? job.runner.state.supervisorPid : null;
+    if (job.pendingProcessIds.some(pid => pid !== finishedSupervisor && this.isProcessAlive(pid))) return false;
+    if (!unreadable && !validPid(job.pid) && !heartbeat
+      && (!state || (trusted && state.status === "starting" && !state.launcherPid))
+      && await cancelPendingMeLaunch(job.directory, job.meSupervisorToken)) {
+      job.cancelledBeforeSpawn = true;
+      return true;
+    }
     // A token mismatch must never turn a foreign exit status into evidence of
     // success. With no recorded child PID, require a matching terminal record.
     return validPid(job.pid)
@@ -461,6 +479,13 @@ export class JobManager extends EventEmitter {
   }
 
   markTrainerOrphaned(job, exited) {
+    if (exited && job.cancelledBeforeSpawn) {
+      job.state = "failed";
+      job.exitUnconfirmed = false;
+      job.endedAt = this.now().toISOString();
+      job.error = "启动中断，训练进程未启动。请重新配置任务。";
+      return;
+    }
     job.state = "orphaned";
     job.exitUnconfirmed = !exited;
     job.endedAt = exited ? this.now().toISOString() : null;
@@ -593,7 +618,11 @@ export class JobManager extends EventEmitter {
       evaluationSnapshotIds: new Set(launch.evaluation?.existingSnapshotIds ?? []),
     };
     this.jobs.set(id, job);
+    let preparedLaunch;
     try {
+      if (isFaceTrainingCommand(commandId) && this.meRunnerFactory === createMeDetachedRunner) {
+        preparedLaunch = await prepareMeLaunch(directory, job.meSupervisorToken, launch);
+      }
       await this.persist(job, { force: true });
     } catch {
       this.jobs.delete(id);
@@ -611,6 +640,7 @@ export class JobManager extends EventEmitter {
     try {
       const runnerFactory = isFaceTrainingCommand(commandId) ? this.meRunnerFactory : this.runnerFactory;
       const runner = await runnerFactory({
+        preparedLaunch,
         executable: launch.executable,
         args: launch.args,
         cwd: launch.cwd,
@@ -650,7 +680,7 @@ export class JobManager extends EventEmitter {
       if (job.previewTimer) clearInterval(job.previewTimer);
       if (job.healthTimer) clearInterval(job.healthTimer);
       if (isFaceTrainingCommand(commandId) && (runner || error.supervisorPid)) {
-        job.pendingProcessIds = [error.supervisorPid ?? runner?.supervisorPid];
+        rememberProcessIds(job, error.supervisorPid, runner?.supervisorPid);
         if (!(await this.trainerExitConfirmed(job))) this.markTrainerOrphaned(job, false);
       }
       if (!job.exitUnconfirmed) {
@@ -720,10 +750,15 @@ export class JobManager extends EventEmitter {
     job.exitCode = exitCode;
     job.signal = signal;
     job.endedAt = this.now().toISOString();
+    let exited = true;
     if (isFaceTrainingCommand(job.commandId)) {
       // The last save often occurs between the final periodic poll and exit.
       // This is observational only; safe stop still requires the close receipt.
       const last = await readJson(path.join(job.directory, "trainer-heartbeat.json")).catch(() => null);
+      if (job.runner?.state) {
+        rememberProcessIds(job, last?.pid, job.runner.state.launcherPid, job.runner.state.trainerPid);
+        exited = await this.trainerExitConfirmed(job);
+      }
       if (last && !conflictsWithTrainerPid(job.runner?.state, last)
           && (!job.pid || last.pid === job.pid) && Number.isFinite(Date.parse(last.at))) {
         job.health = { ...job.health, ...trainerProgress(last), heartbeatAt: last.at,
@@ -734,7 +769,7 @@ export class JobManager extends EventEmitter {
     if (isFaceTrainingCommand(job.commandId) && job.stopReason === "safe-stop") {
       let acknowledgement;
       try { acknowledgement = await readJson(job.controlAckFile); } catch {}
-      const saved = exitCode === 0 && !signal && !job.error
+      const saved = exited && exitCode === 0 && !signal && !job.error
         && (!job.runner?.state || job.runner.state.status === "exited")
         && acknowledgement?.operation === "close"
         && acknowledgement.status === "completed" && !acknowledgement.error
@@ -746,7 +781,7 @@ export class JobManager extends EventEmitter {
         this.record(job, "job.warning", { message: "训练已结束，但没有收到保存完成确认" });
       }
     }
-    if (exitCode === 0 && !job.error && !job.stopReason) {
+    if (exited && exitCode === 0 && !job.error && !job.stopReason) {
       const definition = getCommandDefinition(job.commandId);
       try {
         const artifact = await definition?.postflight?.({ parameters: job.parameters, launchMode: job.launchMode,
@@ -768,11 +803,8 @@ export class JobManager extends EventEmitter {
         });
       }
     }
-    // A failed or stale supervisor may not know the latest Python child PID.
-    // Reconcile its state with the independent Trainer heartbeat before release.
-    if (isFaceTrainingCommand(job.commandId) && job.runner?.state && job.runner.state.status !== "exited"
-        && !(await this.trainerExitConfirmed(job))) {
-      this.markTrainerOrphaned(job, false);
+    if (!exited || job.cancelledBeforeSpawn) {
+      this.markTrainerOrphaned(job, exited);
     } else {
       job.state = job.stopReason ? "cancelled" : exitCode === 0 && !job.error ? "succeeded" : "failed";
     }
@@ -1049,7 +1081,8 @@ export class JobManager extends EventEmitter {
     if (!state || TERMINAL_STATES.has(job.state)) return;
     const actualPid = state.trainerPid ?? state.launcherPid;
     let changed = false;
-    if (Number.isSafeInteger(actualPid) && actualPid > 0 && actualPid !== job.pid) {
+    if (validPid(actualPid) && actualPid !== job.pid) {
+      rememberProcessIds(job);
       job.pid = actualPid;
       this.record(job, "job.pid", {
         pid: actualPid,
@@ -1123,9 +1156,10 @@ export class JobManager extends EventEmitter {
         reason = phase ? `正在${phase}` : "正在准备训练";
       }
       let pidChanged = false;
-      if (Number.isSafeInteger(heartbeat?.pid) && heartbeat.pid > 0
+      if (validPid(heartbeat?.pid)
         && Number.isFinite(heartbeatAge) && heartbeatAge <= ME_HEARTBEAT_STALE_MS
         && job.pid !== heartbeat.pid) {
+        rememberProcessIds(job);
         job.pid = heartbeat.pid;
         pidChanged = true;
         this.record(job, "job.pid", { pid: job.pid, source: "trainer-heartbeat" });
