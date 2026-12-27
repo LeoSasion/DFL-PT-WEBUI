@@ -15,6 +15,8 @@ import uuid
 import zipfile
 import importlib.util
 
+# Isolated Python ignores PYTHONUTF8. Captured pip output must match the UTF-8 log reader.
+PYTHON_FLAGS=('-I','-B','-X','utf8')
 TOKEN=re.compile(r'^[0-9a-f]{32}$')
 PHASES={'preparing','moving-old','creating','installing','verifying','committed','restoring','rolled-back'}
 BOOTSTRAP={'pyvenv.cfg','.gitignore','runtime-install-owner.json'}|{'Scripts/'+name for name in
@@ -129,10 +131,10 @@ class Installer:
     def pip(self,python,args,state,log,check=True):
         code=("import ensurepip,pathlib,runpy,sys; w=pathlib.Path(ensurepip.__file__).parent/'_bundled'/('pip-'+ensurepip.version()+'-py3-none-any.whl'); "
               "assert w.is_file(),'Bundled pip is missing';sys.path.insert(0,str(w));sys.argv=['pip','--isolated']+sys.argv[1:];runpy.run_module('pip',run_name='__main__')")
-        return self.command([python,'-I','-B','-c',code,*args],state,log,check)
+        return self.command([python,*PYTHON_FLAGS,'-c',code,*args],state,log,check)
 
     def validate(self,state,requirements=None,check=True):
-        args=[self.active/'Scripts/python.exe','-I','-B',self.tool,'validate','--cuda-runtime',state.get('cudaRuntime',self.cuda),
+        args=[self.active/'Scripts/python.exe',*PYTHON_FLAGS,self.tool,'validate','--cuda-runtime',state.get('cudaRuntime',self.cuda),
               '--maintenance-transaction',state['transactionId']]
         if requirements:args+=['--requirements',requirements]
         result=self.command(args,state,'validate.log',check=False)
@@ -335,7 +337,7 @@ class Installer:
                         temporary=session/'configuration.next.tmp';temporary.write_bytes(rewritten);os.replace(temporary,configuration)
             requirements=None;sbom=None
             if install or self.profile!='production':
-                result=self.command([self.base,'-I','-B',self.tool,'resolve','--cuda-runtime',self.cuda,'--profile',self.profile,'--output-dir',session/'locks'],state,'resolve.log')
+                result=self.command([self.base,*PYTHON_FLAGS,self.tool,'resolve','--cuda-runtime',self.cuda,'--profile',self.profile,'--output-dir',session/'locks'],state,'resolve.log')
                 plan=json.loads(result.stdout);state['cudaRuntime']=plan['cudaRuntime']
                 if state['cudaRuntime'] not in {'cu126','cu128'} or plan['indexUrl']!='https://download.pytorch.org/whl/'+state['cudaRuntime']:raise ValueError('Unexpected resolved CUDA index')
                 requirements=self.checked(plan['requirements']);sbom_path=self.checked(plan['sbom'])
@@ -354,7 +356,7 @@ class Installer:
                 state['oldInventory']=self.files(self.active);state['phase']='moving-old';self.save(state);self.active.rename(backup)
             state['phase']='creating';self.save(state);self.active.mkdir()
             self.write(self.active/'runtime-install-owner.json',dict(transactionId=token))
-            self.command([self.base,'-I','-B','-m','venv','--without-pip',self.active],state,'venv.log')
+            self.command([self.base,*PYTHON_FLAGS,'-m','venv','--without-pip',self.active],state,'venv.log')
             state['phase']='installing';self.save(state)
             find_links=sorted({str(path.parent) for _,_,path in wheels});args=['install','--disable-pip-version-check','--no-cache-dir','--no-compile','--no-deps','--only-binary=:all:','--no-index','--require-hashes','-r',requirements]
             for directory in find_links:args+=['--find-links',directory]

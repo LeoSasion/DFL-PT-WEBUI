@@ -1268,7 +1268,7 @@
     },
     {
       "path": "launcher/setup-runtime.ps1",
-      "sha256": "5fd7d76877877519426e21a2a812995d46ca4c4471d00a386221bc7a245acdc2"
+      "sha256": "95daff04a0e2e40ed5b8d4aef80b92840a8fa1a8112e087cccacfdafcb6dfa1d"
     },
     {
       "path": "launcher/ui/.npmrc",
@@ -1860,7 +1860,7 @@
     },
     {
       "path": "tools/runtime-install.py",
-      "sha256": "9ef64af8fd1784a9d6c32b0ef17cd75009e4c6e50dcfe2f8ab89253943a5227a"
+      "sha256": "1be39f1353ee6d681affc13b925e938357597a57390824913850150de67ecdb7"
     },
     {
       "path": "tools/scene-benchmark.py",

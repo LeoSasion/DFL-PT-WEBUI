@@ -80,7 +80,7 @@ try {
         $savedEnvironment[$entry.Key] = [Environment]::GetEnvironmentVariable($entry.Key,'Process')
         [Environment]::SetEnvironmentVariable($entry.Key,$entry.Value,'Process')
     }
-    $arguments = @('-I','-B',$helper,'--project-root',$root,'--source-lock-token',$token,'--profile',$RuntimeProfile,'--cuda-runtime',$CudaRuntime)
+    $arguments = @('-I','-B','-X','utf8',$helper,'--project-root',$root,'--source-lock-token',$token,'--profile',$RuntimeProfile,'--cuda-runtime',$CudaRuntime)
     if ($InstallDependencies) { $arguments += '--install-dependencies' }
     if ($NoNetwork) { $arguments += '--no-network' }
     if ($WheelhousePath) { $arguments += @('--wheelhouse',$WheelhousePath) }

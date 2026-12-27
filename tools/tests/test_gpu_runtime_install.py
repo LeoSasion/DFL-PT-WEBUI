@@ -230,6 +230,9 @@ def test_setup_startup_accepts_existing_legacy_runtime_without_installing(tmp_pa
     result, calls = run_script('setup-runtime.ps1', project, log, env, '-NoNetwork')
     assert result.returncode == 0, result.stdout + result.stderr
     assert not installation(calls) and not any('resolve' in row['args'] for row in calls)
+    for row in calls:
+        if '--source-lock-token' in row['args'] or 'validate' in row['args']:
+            assert row['args'][:4] == ['-I', '-B', '-X', 'utf8']
     validation, = [row for row in calls if 'validate' in row['args']]
     assert validation['args'][validation['args'].index('--cuda-runtime')+1] == 'auto'
 
@@ -496,7 +499,7 @@ def test_real_without_pip_venv_install_matches_the_predeclared_cleanup_inventory
     state=dict(schemaVersion=1,transactionId=token,phase='creating',hadVenv=False,
         backup='.launcher-install/source/venv-backup-'+token,session='.launcher-install/source/python-session-'+token)
     session=project/state['session'];session.mkdir(parents=True)
-    directory=tmp_path/'wheels';directory.mkdir();name='micro_runtime_install';info=name+'-0.0.1.dist-info'
+    directory=tmp_path/'中文 依赖';directory.mkdir();name='micro_runtime_install';info=name+'-0.0.1.dist-info'
     files={name+'.py':b'def main():\n print("micro installer ready")\n',info+'/METADATA':b'Metadata-Version: 2.1\nName: micro-runtime-install\nVersion: 0.0.1\n',
         info+'/WHEEL':b'Wheel-Version: 1.0\nGenerator: isolated-qa\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
         info+'/entry_points.txt':b'[console_scripts]\nmicro-runtime-install = micro_runtime_install:main\n'}
@@ -509,6 +512,7 @@ def test_real_without_pip_venv_install_matches_the_predeclared_cleanup_inventory
     allowed=manager.new_paths([('micro-runtime-install',{'version':'0.0.1'},wheel)],state)
     manager.command([ROOT/'_internal/python_base/python.exe','-I','-B','-m','venv','--without-pip',manager.active],state,'real-venv.log')
     manager.pip(manager.active/'Scripts/python.exe',['install','--no-index','--no-deps','--no-cache-dir','--no-compile','--require-hashes','-r',requirements,'--find-links',directory],state,'real-install.log')
+    assert directory.name in (session/'real-install.log').read_text(encoding='utf-8')
     assert all(row['path'] in allowed for row in manager.files(manager.active))
     assert not (manager.active/'Lib/site-packages/pip').exists()
     result=manager.command([manager.active/'Scripts/python.exe','-I','-B','-c','import micro_runtime_install;micro_runtime_install.main()'],state,'real-import.log')
