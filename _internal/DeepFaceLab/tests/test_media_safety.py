@@ -871,3 +871,33 @@ def test_receipt_retry_refuses_changed_files_and_persistent_failures(tmp_path, m
         assert receipt.read_bytes() == b'externally changed'
     else:
         assert json.loads(receipt.read_text()) == {'state': 'preparing'}
+
+
+@pytest.mark.parametrize('web_confirm', ['1', '0'])
+@pytest.mark.parametrize('args, handler, background', [
+    (('util', '--pack-faceset'), 'samplelib.PackedFaceset.pack', 'delivery'),
+    (('util', '--unpack-faceset'), 'samplelib.PackedFaceset.unpack', 'delivery'),
+    (('xseg', 'remove'), 'mainscripts.XSegUtil.remove_xseg', 'idle'),
+    (('xseg', 'remove_labels'), 'mainscripts.XSegUtil.remove_xseg_labels', 'idle'),
+    (('xseg', 'fetch'), 'mainscripts.XSegUtil.fetch_xseg', 'idle'),
+    (('util', '--save-faceset-metadata'), 'mainscripts.Util.save_faceset_metadata_folder', 'idle'),
+])
+def test_web_media_prompt_priority(tmp_path, monkeypatch, web_confirm, args, handler, background):
+    import multiprocessing
+    import runpy
+    from core import osex
+
+    # Exercise CLI routing without changing the runner's priority or touching media.
+    events = []
+    monkeypatch.setenv('DFL_WEB_CONFIRM', web_confirm)
+    monkeypatch.setattr(multiprocessing, 'set_start_method', lambda *_: None)
+    monkeypatch.setattr(osex, 'set_process_lowest_prio', lambda: events.append('idle'))
+    monkeypatch.setattr(osex, 'set_delivery_priority', lambda: events.append('delivery'))
+    monkeypatch.setattr(handler, lambda *a, **kw: events.append('dispatch'))
+    cli = str(Path(__file__).resolve().parents[1] / 'main.py')
+    monkeypatch.setattr(sys, 'argv', [cli, *args, '--input-dir', str(tmp_path)])
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(cli, run_name='__main__')
+    assert result.value.code == 0
+    keep_inherited = sys.platform == 'win32' and web_confirm == '1' and args[-1] != '--save-faceset-metadata'
+    assert events == (['dispatch'] if keep_inherited else [background, 'dispatch'])

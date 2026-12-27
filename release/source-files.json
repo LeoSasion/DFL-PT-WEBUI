@@ -628,7 +628,7 @@
     },
     {
       "path": "_internal/DeepFaceLab/main.py",
-      "sha256": "6b71ada340a94e08f7a32b204b47434695bd4003a3b49feac02d45ec14b7d403"
+      "sha256": "9808935bd9475909541219a6d7471ee9f5382a80a62e4eb00a3c980baf8d133e"
     },
     {
       "path": "_internal/DeepFaceLab/mainscripts/ExportDFM.py",

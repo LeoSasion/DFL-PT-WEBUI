@@ -101,6 +101,13 @@ if __name__ == "__main__":
     p.add_argument("--limit", type=int, default=500, help="质量覆盖筛选本批最多500张；批次外保留原件")
     p.set_defaults (func=process_sort)
 
+    def set_media_prompt_priority(background_priority):
+        # On a saturated Windows host, lowering the priority before Python loads
+        # the media tools can starve the terminal's confirmation prompt. Inherit
+        # the caller's priority for these WebUI commands, never raise it.
+        if sys.platform != 'win32' or os.environ.get('DFL_WEB_CONFIRM') != '1':
+            background_priority()
+
     def process_util(arguments):
         # A receipt check or rollback needs only the filesystem transaction.
         if arguments.recover_receipt:
@@ -114,10 +121,8 @@ if __name__ == "__main__":
                              ensure_ascii=False))
             return
 
-        # Packing and unpacking ask for a decision in the terminal. An idle
-        # process can stall before the prompt under sustained Windows CPU load.
         if arguments.pack_faceset or arguments.unpack_faceset:
-            osex.set_delivery_priority()
+            set_media_prompt_priority(osex.set_delivery_priority)
         else:
             osex.set_process_lowest_prio()
         from mainscripts import Util
@@ -564,7 +569,7 @@ if __name__ == "__main__":
 
     p = xseg_parser.add_parser( "remove", help="移除已应用的 XSeg mask")
     def process_xsegremove(arguments):
-        osex.set_process_lowest_prio()
+        set_media_prompt_priority(osex.set_process_lowest_prio)
         from mainscripts import XSegUtil
         return XSegUtil.remove_xseg(Path(arguments.input_dir))
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
@@ -573,7 +578,7 @@ if __name__ == "__main__":
 
     p = xseg_parser.add_parser( "remove_labels", help="移除 XSeg 标签")
     def process_xsegremovelabels(arguments):
-        osex.set_process_lowest_prio()
+        set_media_prompt_priority(osex.set_process_lowest_prio)
         from mainscripts import XSegUtil
         return XSegUtil.remove_xseg_labels(Path(arguments.input_dir))
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
@@ -583,7 +588,7 @@ if __name__ == "__main__":
     p = xseg_parser.add_parser( "fetch", help="将包含 XSeg 多边形标注的人脸复制到 <input_dir>_xseg 目录")
 
     def process_xsegfetch(arguments):
-        osex.set_process_lowest_prio()
+        set_media_prompt_priority(osex.set_process_lowest_prio)
         from mainscripts import XSegUtil
         return XSegUtil.fetch_xseg(Path(arguments.input_dir))
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
