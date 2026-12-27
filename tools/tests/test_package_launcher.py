@@ -218,6 +218,37 @@ class PayloadBoundaryTests(unittest.TestCase):
                 PACKAGER.verify_pe(executable)
 
 
+class ApplicationPinTests(unittest.TestCase):
+    def test_launcher_packaging_rechecks_reviewed_version_tree_and_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "release").mkdir()
+            base = {"schemaVersion": 1, "product": "DFL-PT-WEBUI"}
+            commit = "a" * 40
+            version = {**base, "version": "0.1.7-preview"}
+            inventory = {**base, "files": [{"path": "a", "sha256": "c" * 64}]}
+            pin = {**base, "applicationVersion": version["version"], "sourceCommit": commit, "sourceTree": "b" * 40,
+                   "archiveRoot": base["product"] + "-" + commit, "archiveSha256": "c" * 64}
+            def write(name, value):
+                (root / "release" / (name + ".json")).write_text(json.dumps(value), "utf-8")
+            def read_git(_root, command, ref):
+                return {("rev-parse", commit + "^{tree}"): pin["sourceTree"],
+                        ("show", commit + ":release/version.json"): json.dumps(version),
+                        ("show", commit + ":release/source-files.json"): json.dumps(inventory)}[(command, ref)]
+            with patch.object(PACKAGER, "git", side_effect=read_git):
+                write("version", version)
+                write("source-pin", pin)
+                write("source-files", inventory)
+                self.assertEqual(PACKAGER.verified_application_pin(root), pin)
+                for name, original, change in [("source-pin", pin, {"sourceTree": "d" * 40}),
+                                                ("version", version, {"version": "0.1.8-preview"}),
+                                                ("source-files", inventory, {"files": []})]:
+                    write(name, {**original, **change})
+                    with self.assertRaises(PACKAGER.PackageError):
+                        PACKAGER.verified_application_pin(root)
+                    write(name, original)
+
+
 class SourceAndPublicationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -276,6 +307,7 @@ class SourceAndPublicationTests(unittest.TestCase):
         inspection = fixture_inspection(payload)
         output = self.root / "release-output/launcher-v0.1.2-preview"
         with patch.object(PACKAGER, "inspect_assembly", return_value=inspection), \
+                patch.object(PACKAGER, "verified_application_pin", return_value={"sourceCommit": "a"*40}), \
                 patch.object(PACKAGER, "verify_update_resources", return_value=(inspection, [])), \
                 patch.object(PACKAGER, "payload_sources", return_value=payload), \
                 patch.object(PACKAGER, "verify_build_receipt", return_value=[]), \
@@ -302,6 +334,7 @@ class CompilerReceiptTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         for relative in ["launcher/host/Program.cs", "launcher/host/AssemblyInfo.cs", "release/version.json",
+                         "release/source-pin.json",
                          "launcher/prepare-update-verifier.ps1", "launcher/update-signing-policy.json",
                          "launcher/host/app.manifest", "launcher/build-host.ps1",
                          "launcher/ui/package.json", "launcher/ui/package-lock.json",
@@ -336,6 +369,11 @@ class CompilerReceiptTests(unittest.TestCase):
         self.assertEqual({item["path"] for item in checked}, set(PACKAGER.build_source_paths(self.root)))
         (self.root / "release/version.json").write_text("changed")
         with self.assertRaises(PACKAGER.PackageError):
+            PACKAGER.verify_build_receipt(self.root, self.executable, self.build_id)
+
+    def test_changed_package_notes_target_requires_rebuild(self):
+        (self.root / "release/source-pin.json").write_text("changed")
+        with self.assertRaisesRegex(PACKAGER.PackageError, "stale"):
             PACKAGER.verify_build_receipt(self.root, self.executable, self.build_id)
 
     def test_omitted_host_file_does_not_certify_executable(self):

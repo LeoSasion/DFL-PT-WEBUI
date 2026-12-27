@@ -1,3 +1,4 @@
+import hashlib
 import json
 import multiprocessing
 import os
@@ -15,6 +16,7 @@ import numpy.linalg as npla
 from core.qtex.qt_compat import *
 
 from core import imagelib, pathex
+from core.faceset_transaction import execute_plan, sha256
 from core.interact import interact as io
 from core.safe_pickle import load_file as load_data_pickle_file, validate_session_mapping, preserve_rejected_file
 from core.cv2ex import *
@@ -1244,7 +1246,7 @@ class MainWindow(QXMainWindow):
         super().__init__()
 
         self.input_dirpath = input_dirpath
-        self.trash_dirpath = input_dirpath.parent / (input_dirpath.name + '_trash')
+        self.current_path = None
         self.cfg_root_path = cfg_root_path
 
         self.cfg_path = cfg_root_path / 'MainWindow_cfg.dat'
@@ -1299,8 +1301,23 @@ class MainWindow(QXMainWindow):
         self.process_next_image(first_initialization=True)
 
     def closeEvent(self, ev):
+        if self.canvas.op.is_initialized() and self._dirty():
+            choice = QMessageBox.question(
+                self, 'XSeg', f'{self.current_path.name} 有未保存的标注。是否保存后关闭？',
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
+            if choice != QMessageBox.Discard and (choice != QMessageBox.Save or
+                    not self.canvas_finalize(self.current_path)):
+                ev.ignore()
+                return
+            if choice == QMessageBox.Discard:
+                self.canvas.op.finalize()
+                self.current_path = self.current_bytes = None
         self.cfg_dict['geometry'] = self.saveGeometry().data()
-        self.cfg_path.write_bytes( pickle.dumps(self.cfg_dict) )
+        try:
+            self.cfg_path.write_bytes(pickle.dumps(self.cfg_dict))
+        except OSError as error:
+            io.log_err(f'无法保存窗口配置：{error}')
+        ev.accept()
 
 
     def update_cached_images (self, count=5):
@@ -1316,19 +1333,6 @@ class MainWindow(QXMainWindow):
                 if img is not None:
                     d[image_path] = img
 
-    def load_image(self, image_path):
-        try:
-            img = self.cached_images.get(image_path, None)
-            if img is None:
-                img = cv2_imread(image_path)
-                self.cached_images[image_path] = img
-            if img is None:
-                io.log_err(f'Unable to load {image_path}')
-        except:
-            img = None
-
-        return img
-
     def update_preview_bar(self):
         count = self.image_bar.get_preview_images_count()
         d = self.cached_images
@@ -1341,52 +1345,99 @@ class MainWindow(QXMainWindow):
         if only_has_polys and not self.image_paths_has_ie_polys[image_path]:
             return False
 
-        dflimg = DFLIMG.load(image_path)
-        if not dflimg or not dflimg.has_data():
+        # Preview cache entries may predate another editor's changes. Decode
+        # pixels and metadata from a single snapshot of the displayed file.
+        try:
+            if image_path.resolve() != image_path.absolute() or not image_path.is_file():
+                return False
+            with image_path.open('rb') as stream:
+                identity = os.fstat(stream.fileno())
+                raw = stream.read()
+            dflimg = DFLIMG.load(image_path, loader_func=lambda _: raw)
+            if not dflimg or not dflimg.has_data():
+                return False
+            img = cv2_imread(image_path, cv2.IMREAD_COLOR, loader_func=lambda _: raw)
+            if img is None:
+                return False
+            polys = dflimg.get_seg_ie_polys()
+            sidecar = image_path.with_name(image_path.name + '.landmarks.json')
+            if sidecar.is_symlink() or sidecar.resolve() != sidecar.absolute():
+                raise ValueError('标志点文件不是普通文件。')
+            self.sidecar = sidecar
+            self.sidecar_stat = sidecar.stat() if sidecar.exists() else None
+            self.sidecar_digest = sha256(sidecar) if self.sidecar_stat else None
+            self.canvas.op.initialize(img, ie_polys=polys, xseg_mask=dflimg.get_xseg_mask())
+        except (OSError, ValueError, TypeError, KeyError, cv2.error) as error:
+            io.log_err(f'无法载入 {image_path.name}：{error}')
             return False
 
-        ie_polys = dflimg.get_seg_ie_polys()
-        xseg_mask = dflimg.get_xseg_mask()
-        img = self.load_image(image_path)
-        if img is None:
-            return False
-
-        self.canvas.op.initialize ( img,  ie_polys=ie_polys, xseg_mask=xseg_mask )
-
+        self.current_path = image_path
+        self.current_stat = identity
+        self.current_bytes = raw
+        self.original_polys = SegIEPolys.load(polys.dump())
+        self.cached_images[image_path] = img
         self.filename_label.setText(f"{image_path.name}")
 
         return True
 
-    def canvas_finalize(self, image_path):
+    def _dirty(self):
+        polys = self.canvas.op.get_ie_polys()
+        return (not polys.identical(self.original_polys)
+                or any(a.type != b.type for a, b in zip(polys, self.original_polys)))
+
+    def canvas_finalize(self, image_path, *, trash=False):
+        if not self.canvas.op.is_initialized() or image_path != self.current_path:
+            return False
+        polys = self.canvas.op.get_ie_polys()
+        dirty = self._dirty()
+        if dirty or trash:
+            change = dict(source=image_path.name, target=image_path.name,
+                          location='discarded' if trash else 'input', source_stat=self.current_stat,
+                          source_sha256=hashlib.sha256(self.current_bytes).hexdigest())
+            try:
+                if dirty:
+                    if any(poly.get_pts_count() < 3 for poly in polys):
+                        raise ValueError('请先完成或取消未画完的轮廓。')
+                    image = DFLIMG.load(image_path, loader_func=lambda _: self.current_bytes)
+                    image.set_seg_ie_polys(polys)
+                    payload = image.dump()
+                    if (DFLIMG.load(image_path, loader_func=lambda _: payload) is None or
+                            cv2_imread(image_path, loader_func=lambda _: payload) is None):
+                        raise ValueError('新图片校验失败。')
+                    change['payload'] = payload
+                changes = [change]
+                if self.sidecar_stat:
+                    # The old landmark audit refers to the original JPEG SHA.
+                    changes.append(dict(source=self.sidecar.name, source_stat=self.sidecar_stat,
+                                        source_sha256=self.sidecar_digest, location='discarded',
+                                        target=self.sidecar.name if trash else None))
+                elif self.sidecar.exists() or self.sidecar.is_symlink():
+                    raise ValueError('标志点文件已变化。')
+                receipt = execute_plan(image_path.parent, changes,
+                                       operation='xseg_editor_trash' if trash else 'xseg_editor_save')
+            except Exception as error:
+                QMessageBox.warning(self, 'XSeg', f'{image_path.name} 操作未完成，已保留画布。'
+                                    f'请核对原图、任务占用和恢复记录。\n{error}')
+                return False
+            io.log_info('XSeg 恢复回执 ' + receipt['receipt_path'])
+            was_labeled = self.image_paths_has_ie_polys[image_path]
+            labeled = not trash and polys.has_polys()
+            self.image_paths_has_ie_polys[image_path] = labeled
+            self.set_has_ie_polys_count(self.get_has_ie_polys_count() + int(labeled) - int(was_labeled))
         self.canvas.op.finalize()
-
-        if image_path.exists():
-            dflimg = DFLIMG.load(image_path)
-            ie_polys = dflimg.get_seg_ie_polys()
-            new_ie_polys = self.canvas.op.get_ie_polys()
-
-            if not new_ie_polys.identical(ie_polys):
-                prev_has_polys = self.image_paths_has_ie_polys[image_path]
-                self.image_paths_has_ie_polys[image_path] = new_ie_polys.has_polys()
-                new_has_polys = self.image_paths_has_ie_polys[image_path]
-
-                if not prev_has_polys and new_has_polys:
-                    self.set_has_ie_polys_count ( self.get_has_ie_polys_count() +1)
-                elif prev_has_polys and not new_has_polys:
-                    self.set_has_ie_polys_count ( self.get_has_ie_polys_count() -1)
-
-                dflimg.set_seg_ie_polys( new_ie_polys )
-                dflimg.save()
-
-        self.filename_label.setText(f"")
+        self.current_path = self.current_bytes = None
+        self.filename_label.clear()
+        return True
 
     def process_prev_image(self):
+        if self.loading_frame is not None:
+            return False
         key_mods = QApplication.keyboardModifiers()
         step = 5 if key_mods == Qt.ShiftModifier else 1
         only_has_polys = key_mods == Qt.ControlModifier
 
-        if self.canvas.op.is_initialized():
-            self.canvas_finalize(self.image_paths[0])
+        if self.canvas.op.is_initialized() and not self.canvas_finalize(self.image_paths[0]):
+            return False
 
         while True:
             for _ in range(step):
@@ -1406,13 +1457,15 @@ class MainWindow(QXMainWindow):
         self.update_preview_bar()
 
     def process_next_image(self, first_initialization=False):
+        if self.loading_frame is not None:
+            return False
         key_mods = QApplication.keyboardModifiers()
 
         step = 0 if first_initialization else 5 if key_mods == Qt.ShiftModifier else 1
         only_has_polys = False if first_initialization else key_mods == Qt.ControlModifier
 
-        if self.canvas.op.is_initialized():
-            self.canvas_finalize(self.image_paths[0])
+        if self.canvas.op.is_initialized() and not self.canvas_finalize(self.image_paths[0]):
+            return False
 
         while True:
             for _ in range(step):
@@ -1424,20 +1477,22 @@ class MainWindow(QXMainWindow):
                 break
             if self.canvas_initialize(self.image_paths[0], only_has_polys):
                 break
+            step = 1  # Even the first candidate may have become unreadable.
 
         self.update_cached_images()
         self.update_preview_bar()
 
     def trash_current_image(self):
-        self.process_next_image()
-
-        img_path = self.image_paths_done.pop(-1)
-        img_path = Path(img_path)
-        self.trash_dirpath.mkdir(parents=True, exist_ok=True)
-        img_path.rename( self.trash_dirpath / img_path.name )
-
-        self.update_cached_images()
-        self.update_preview_bar()
+        if not self.canvas.op.is_initialized() or not self.image_paths:
+            return False
+        image_path = self.image_paths[0]
+        if not self.canvas_finalize(image_path, trash=True):
+            return False
+        self.image_paths.pop(0)
+        self.cached_images.pop(image_path, None)
+        self.image_paths_has_ie_polys.pop(image_path)
+        self.process_next_image(first_initialization=True)
+        return False  # Never auto-repeat a move while X is held down.
 
     def initialize_ui(self):
 

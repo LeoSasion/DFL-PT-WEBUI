@@ -1,0 +1,18 @@
+.annotation-editor .annotation-actions.annotation-review {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 1.2;
+}
+.annotation-editor .annotation-review .button {
+  padding-inline: 8px;
+}
+.annotation-editor .annotation-tool-summary:has(.is-dirty) {
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+}
+.annotation-editor .annotation-tool-summary .is-dirty {
+  max-width: 100%;
+}

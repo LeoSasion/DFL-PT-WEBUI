@@ -7,7 +7,7 @@ import { UX_EN } from "../webui/src/ux-translations.mjs";
 const toolsRoot = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(toolsRoot, "..");
 const sourceRoot = path.join(repositoryRoot, "webui", "src");
-const catalogPath = path.join(sourceRoot, "i18n.jsx");
+const catalogPath = path.join(sourceRoot, "english-catalog.mjs");
 const baselinePath = path.join(toolsRoot, "i18n-baseline.json");
 
 async function walk(directory) {

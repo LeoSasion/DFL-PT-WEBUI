@@ -509,7 +509,13 @@ def build(plan: Plan, output: Path, version: dict, config_sha: str, max_part_byt
     if any(output.glob(name + ".*")):
         raise ReleaseError(f"Release files already exist for {name}; use a fresh output directory")
     records = []
+    inventory = plan.entries.get("release/source-files.json")
+    if inventory is None:
+        raise ReleaseError("An installation receipt requires release/source-files.json")
+    with inventory.content() as stream:
+        inventory_sha = hashlib.file_digest(stream, "sha256").hexdigest()
     installation = encoded({"schemaVersion": 1, "product": version["product"],
+                            "manifestSha256": inventory_sha,
                             "applicationVersion": version["version"], "launcherVersion": version.get("launcherVersion", "unknown"),
                             "installationSource": plan.kind, "sourceCommit": source_commit, "sourceTree": source_tree,
                             "installedAt": datetime.now(timezone.utc).isoformat()})

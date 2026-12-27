@@ -17,7 +17,7 @@ from similarity_review import consistent_groups, same_scale_ssim, ssim_features
 
 class SimilarityContract(unittest.TestCase):
     def inspect(self, count=503, **options):
-        files = [Path(f"{index:04d}.png") for index in range(count)]
+        files = [f"{index:04d}.png" for index in range(count)]
         read = []
 
         def image(target, _flags):
@@ -30,7 +30,7 @@ class SimilarityContract(unittest.TestCase):
             # descriptors are checked separately with real, temporary PNG files.
             return np.array([1, 0], dtype=np.float32)
 
-        with patch.object(tools, "iter_images", return_value=files), \
+        with patch.object(tools, "image_names", return_value=files), \
                 patch.object(tools.cv2, "imread", side_effect=image), \
                 patch.object(tools, "similarity_descriptor", side_effect=descriptor), \
                 patch.object(tools, "same_scale_ssim", return_value=1.0), \
@@ -92,8 +92,8 @@ class SimilarityContract(unittest.TestCase):
                 self.inspect(**options)
 
     def test_only_groups_with_both_windows_are_returned_in_paired_mode(self):
-        files = [Path(f"{index:04d}.png") for index in range(4)]
-        with patch.object(tools, "iter_images", return_value=files), \
+        files = [f"{index:04d}.png" for index in range(4)]
+        with patch.object(tools, "image_names", return_value=files), \
                 patch.object(tools.cv2, "imread", side_effect=lambda name, flags:
                              np.full((2, 2, 3), int(Path(name).stem), dtype=np.uint8)), \
                 patch.object(tools, "similarity_descriptor", side_effect=lambda image:

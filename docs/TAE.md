@@ -112,11 +112,19 @@ Encoder 参数 7,644,416，任何模式都不更新。所有模式的检查点�
 
 ## 命令行
 
-从项目根目录执行，数据几何应与 `face_type` 一致：
+以下是新建独立模型的示例。先核对项目路径、两个独立人脸集、基础权重和未使用的模型名。命令中的 `workspace` 指默认项目，不随 WebUI 项目切换。使用其他项目时请同时替换三个路径。示例使用 256 像素、全脸、FP32 和冻结 Decoder。
 
-```powershell
-.\.venv\Scripts\python.exe _internal\DeepFaceLab\tae.py web-train --src workspace\data_src\aligned --dst workspace\data_dst\aligned --model workspace\model\tae_demo --name tae_demo --config-json '{"resolution":256,"face_type":"f","decoder_mode":"frozen"}' --max-minutes 60
-```
+为避免 Windows PowerShell 5.1 传递内联 JSON 时丢失双引号，将下面的内容保存为仓库根目录的 `tae-demo.json`。
+
+~~~json
+{"resolution":256,"face_type":"f","decoder_mode":"frozen","precision":"fp32"}
+~~~
+
+从仓库根目录运行。
+
+~~~powershell
+.\.venv\Scripts\python.exe _internal\DeepFaceLab\tae.py web-train --src workspace\data_src\aligned --dst workspace\data_dst\aligned --model workspace\model\tae_demo --name tae_demo --config .\tae-demo.json --max-minutes 10
+~~~
 
 同一命令添加 `--resume` 可继续；改变 `decoder_mode` 为 `tail` 或 `full` 会开始新阶段。`--steps` 限制本次更新，`--target-iterations` 限制总迭代。检查数据可使用 `tae.py validate-data`；查看配置可使用 `tae.py inspect <tae.pt>`。`main.py train --model TAE` 和 `main.py merge --model TAE` 同样受支持。
 

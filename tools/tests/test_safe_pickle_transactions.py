@@ -414,8 +414,7 @@ def test_second_metadata_save_retains_first_unique_backup(tmp_path):
     Util.save_faceset_metadata_folder(directory)
     before = (directory / 'meta.dat').read_bytes()
     dfl = DFLJPG.load(directory / 'face-0.jpg'); dfl.set_source_filename('new.png'); dfl.save()
-    Util.save_faceset_metadata_folder(directory)
-    receipt = next((tmp_path / 'aligned_history').glob('faceset-*/receipt.json'))
+    receipt = Path(Util.save_faceset_metadata_folder(directory)['receipt_path'])
     backups = json.loads(receipt.read_text())['entries']
     entry = next(entry for entry in backups if entry['source'] == 'meta.dat')
     assert (receipt.parent / entry['backup']).read_bytes() == before

@@ -33,7 +33,13 @@ class FixtureSocket {
     this.listeners = {};
     this.readyState = 0;
     sockets.push(this);
-    queueMicrotask(() => { if (this.readyState !== 3) { this.readyState = 1; this.listeners.open?.(); } });
+    queueMicrotask(async () => {
+      if (this.readyState === 3) return;
+      this.readyState = 1;
+      this.listeners.open?.();
+      const payload = (await runtimeApi.jobs()).find(job => job.id === this.jobId);
+      if (this.readyState === 1 && payload) this.listeners.message?.({ data:JSON.stringify({type:"terminal.ready",payload}) });
+    });
   }
   addEventListener(type, listener) { this.listeners[type] = listener; }
   close() { this.readyState = 3; this.listeners.close?.(); }
@@ -53,6 +59,11 @@ Object.assign(runtimeApi, {
   health: async () => ({ project: { id: "render-fixture", name: "Render fixture" }, runtime: { current: { workspace: projectRoot }, pythonAvailable: true, currentAvailable: true, pytorchAvailable: true } }),
   commands: async () => [{ id: "train.me", label: "ME 训练", category: "training", controls: ["save", "preview", "close"] }],
   jobs: async () => structuredClone(jobs),
+  pendingReview: async () => ({
+    projectId: "render-fixture", roles: [], edits: [], media: [], jobs: [],
+    deliveries: [], issues: [], materials: [], frames: [],
+  }),
+  reviewProgress: async () => ({ revision: "render-fixture", rows: [] }),
   events: async (id, after) => structuredClone((events.get(id) ?? []).filter(event => event.sequence > after)),
   telemetry: async () => ({ available: true, gpus: [{ index: 0, name: "Fixture GPU", memoryUsedMiB: 1000, memoryTotalMiB: 24000, utilizationPercent: 10, temperatureC: 40 }] }),
   workspace: async () => ({ root: projectRoot, models: [{ name: "fixture-me", type: "ME", ready: true }], datasets: {}, materials: {}, readiness: { me: true }, roles: {} }),

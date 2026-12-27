@@ -43,7 +43,8 @@ if not defined UI_LANG set "UI_LANG=en"
 
 :initialize
 set "DFL_UI_LANG=%UI_LANG%"
-call "%~dp0_internal\setenv.bat"
+rem Status, stop and project recovery must work before the venv or registry is usable.
+call "%~dp0_internal\setenv.bat" --webui
 if errorlevel 1 exit /b %errorlevel%
 
 call :find_node

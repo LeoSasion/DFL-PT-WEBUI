@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from me_backend.model_lock import protect_pretrained_parent
-from me_backend.web_bridge import _publish_tae
+from me_backend.checkpoint_publication import generation, publish_checkpoint
 from merger.progress import MergeProgress
 from tae import tuning
 
@@ -27,12 +27,9 @@ def test_metadata_failure_rolls_back_weights(tmp_path, existing):
     checkpoint = tmp_path / "tae.pt"
     if existing:
         checkpoint.write_bytes(b"one")
-    def replace():
-        temp = tmp_path / "new"
-        temp.write_bytes(b"two")
-        temp.replace(checkpoint)
-    with patch("me_backend.web_bridge.atomic_json", side_effect=OSError("full")), pytest.raises(OSError):
-        _publish_tae(checkpoint, replace, {"iteration": 2})
+    metadata = dict(iteration=2, checkpoint="tae.pt", model_class="TAE", stage_history=[{"index": 0}])
+    with patch("me_backend.checkpoint_publication._write", side_effect=OSError("full")), pytest.raises(OSError):
+        publish_checkpoint(checkpoint, lambda path: path.write_bytes(b"two"), metadata, generation(checkpoint))
     assert checkpoint.exists() == existing
     if existing:
         assert checkpoint.read_bytes() == b"one"

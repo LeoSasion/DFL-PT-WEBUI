@@ -128,10 +128,12 @@
 .wizard-summary .file-change, .wizard-summary .file-change p { color: var(--amber); }
 .wizard-summary .file-change svg { flex: none; }
 @media (min-width: 1021px) {
-  .main-surface.is-tools .global-feedback-stack:has(> .toast) { bottom: 86px; }
+  .main-surface.is-tools .global-feedback-stack:has(> .toast),
+  .main-surface.is-tools:has(.audit-action-dock) .global-feedback-stack { bottom: 86px; }
 }
-.global-feedback-stack > .toast { pointer-events: none; }
-.global-feedback-stack > .toast button { pointer-events: auto; }
+@media (min-width: 1021px) and (max-width: 1120px) {
+  .main-surface.is-tools:has(.audit-action-dock) .global-feedback-stack { bottom: 118px; }
+}
 .toolchain { container: checks / inline-size; margin: 16px 0; border: 1px solid var(--border-strong); background: var(--surface); padding: 16px; border-radius: 8px; }
 .toolchain header { justify-content: space-between; }
 .toolchain h3 { margin: 0; font-size: 16px; }

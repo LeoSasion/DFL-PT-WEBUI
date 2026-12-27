@@ -3,7 +3,6 @@ import numpy as np
 import os
 import sys
 from typing import Optional
-from PIL import Image, ImageDraw, ImageFont
 
 pil_fonts = {}
 _last_font_source = None
@@ -12,6 +11,7 @@ def get_last_font_source():
     return _last_font_source
 
 def _get_pil_font (font, size):
+    from PIL import ImageFont
     global pil_fonts
     global _last_font_source
 
@@ -78,6 +78,7 @@ def _get_pil_font (font, size):
         return ImageFont.load_default()
 
 def get_text_image( shape, text, color=(1,1,1), border=0.2, font=None):
+    from PIL import Image, ImageDraw
     h,w,c = shape
     try:
         pil_font = _get_pil_font( localization.get_default_ttf_font_name() , h-2)

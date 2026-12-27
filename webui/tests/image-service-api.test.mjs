@@ -18,6 +18,7 @@ async function call(server, method, url, { body, headers = {}, session = true } 
   Object.assign(request, {
     method, url, headers: {
       host: "127.0.0.1:4174",
+      "x-dfl-project":"default", "x-dfl-instance":server.instanceId,
       ...(session ? { cookie: `dfl_web_session=${server.sessionToken}` } : {}),
       ...headers,
     },

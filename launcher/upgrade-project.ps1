@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$ProjectRoot, [ValidateSet('apply','rollback','complete','guard','status')][string]$Action='apply',
+param([string]$ProjectRoot, [ValidateSet('apply','rollback','complete','finish','guard','status')][string]$Action='apply',
     [string]$SourcePinPath='', [string]$SourceArchivePath='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -71,6 +71,45 @@ function Get-ProjectNumericVersion([string]$Value) {
     }
     return $null
 }
+function Assert-UpgradeDirection([string]$Root,[object]$Pin) {
+    $version=Get-Content -LiteralPath (Resolve-ProjectInstallChild $Root 'release/version.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $current=Get-ProjectNumericVersion ([string]$version.version)
+    $target=Get-ProjectNumericVersion ([string]$Pin.applicationVersion)
+    if(-not $current -or -not $target){throw '应用版本未知，无法确认升级方向。'}
+    if($target -lt $current){throw '目标应用版本旧于当前版本，请使用匹配的新版启动器；不会执行源码降级。'}
+    if($target -gt $current){return}
+
+    # A commit hash has no chronological order. Trust only explicit edges in
+    # the launcher's pinned target, never a pin supplied by the installed tree.
+    $receiptPath=Resolve-ProjectInstallChild $Root 'release/installation.json'
+    if(-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)){throw '同版本升级缺少当前安装回执，无法确认升级方向。'}
+    $receipt=Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $manifest=Resolve-ProjectInstallChild $Root 'release/source-files.json'
+    if($receipt.schemaVersion -ne 1 -or $receipt.product -cne 'DFL-PT-WEBUI' -or
+        $receipt.applicationVersion -cne $version.version -or $receipt.sourceCommit -cnotmatch '^[0-9a-f]{40}$' -or
+        $receipt.installationSource -cnotin @('official-source','source','portable') -or
+        ($receipt.installationSource -ceq 'official-source' -and $receipt.archiveSha256 -cnotmatch '^[0-9a-f]{64}$') -or
+        ($receipt.installationSource -cne 'official-source' -and $receipt.sourceTree -cnotmatch '^[0-9a-f]{40}$') -or
+        $receipt.manifestSha256 -cne (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()){
+        throw '同版本升级的安装回执与源码清单不符，已阻止覆盖。'
+    }
+    if($receipt.sourceCommit -ceq $Pin.sourceCommit){throw '当前已是目标提交，无需升级。'}
+    if($Pin.PSObject.Properties.Name -notcontains 'upgradeFrom' -or $Pin.upgradeFrom -isnot [array] -or
+       $Pin.upgradeFrom -cnotcontains $receipt.sourceCommit){
+        throw '同版本目标未声明可从当前提交升级，已阻止反向或未知方向覆盖。'
+    }
+    $inventory=Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    if($inventory.schemaVersion -ne 1 -or $inventory.product -cne 'DFL-PT-WEBUI' -or
+       $inventory.files -isnot [array] -or $inventory.files.Count -lt 1 -or $inventory.files.Count -gt 50000){throw '当前源码清单无效。'}
+    $seen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach($record in $inventory.files){
+        $relative=[string]$record.path
+        if((Test-ProtectedUpgradePath $relative) -or -not $seen.Add($relative) -or
+            -not (Test-ProjectSourceContentHash (Resolve-ProjectInstallChild $Root $relative) $record.sha256)){
+            throw '当前源码已变化，无法核对同版本升级方向。'
+        }
+    }
+}
 function Set-UpgradeProperty([object]$Value,[string]$Name,$Content) {
     if($Value -is [Collections.IDictionary]){$Value[$Name]=$Content}
     else{$Value | Add-Member -MemberType NoteProperty -Name $Name -Value $Content -Force}
@@ -101,6 +140,10 @@ function Read-ProjectUpgradeJournal([string]$Root,[string]$Transaction) {
             Set-UpgradeProperty $file 'newSha256' $(if(Test-Path -LiteralPath $staged -PathType Leaf){(Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()}else{$null})
         }
         if($file.newSha256 -and $file.newSha256 -cnotmatch '^[0-9a-f]{64}$'){throw '升级发布校验记录不正确。'}
+        if($file.PSObject.Properties.Name -contains 'retire' -and
+            ($file.retire -isnot [bool] -or ($file.retire -and (-not $file.existed -or $file.newSha256 -or $relative -like 'webui/dist/*')))){
+            throw '旧源码移存记录不正确。'
+        }
     }
     return $journal
 }
@@ -126,34 +169,62 @@ function Read-ProjectUpgradePreparation([string]$Transaction) {
     if($record.schemaVersion -ne 1 -or $record.product -cne 'DFL-PT-WEBUI' -or $record.sourceCommit -cnotmatch '^[0-9a-f]{40}$' -or $record.archiveSha256 -cnotmatch '^[0-9a-f]{64}$'){throw '升级准备记录不正确。'}
     return $record
 }
-function Publish-ProjectUpgradeFile([string]$Source,[string]$Destination,[string]$Transaction,[string]$Relative) {
+function Get-UpgradeCapturePath([string]$Transaction,[string]$Relative) {
+    $capture=Resolve-ProjectInstallChild $Transaction ('displaced/'+$Relative)
+    New-Item -ItemType Directory -Path (Split-Path -Parent $capture) -Force | Out-Null
+    # A retry must never reuse the backup slot from an interrupted operation.
+    if(Test-Path -LiteralPath $capture){$capture=Resolve-ProjectInstallChild $Transaction ('displaced-'+[Guid]::NewGuid().ToString('N')+'/'+$Relative)
+        New-Item -ItemType Directory -Path (Split-Path -Parent $capture) -Force | Out-Null}
+    return $capture
+}
+function Publish-ProjectUpgradeFile([string]$Source,[string]$Destination,[string]$Transaction,[string]$Relative,
+    [string]$ExpectedCurrent,[string]$ExpectedSource) {
     $temporary=Resolve-ProjectInstallChild $Transaction ('publish/'+$Relative)
     New-Item -ItemType Directory -Path (Split-Path -Parent $temporary) -Force | Out-Null
-    $digest=(Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash
-    if(Test-Path -LiteralPath $temporary){
-        if(-not (Test-Path -LiteralPath $temporary -PathType Leaf) -or (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -cne $digest){throw '升级临时文件已变化，已保留供检查。'}
-    }else{Copy-Item -LiteralPath $Source -Destination $temporary}
+    if(-not (Test-Path -LiteralPath $temporary)){[IO.File]::Copy($Source,$temporary,$false)}
+    if(-not (Test-Path -LiteralPath $temporary -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSource){throw '升级临时文件已变化，已保留供检查。'}
     New-Item -ItemType Directory -Path (Split-Path -Parent $Destination) -Force | Out-Null
     Assert-ProjectInstallPlainPath $Destination | Out-Null
-    if(Test-Path -LiteralPath $Destination -PathType Leaf){[IO.File]::Replace($temporary,$Destination,[System.Management.Automation.Language.NullString]::Value)}
-    else{[IO.File]::Move($temporary,$Destination)}
+    if(-not $ExpectedCurrent){
+        # The original observation, never a second existence test, decides
+        # whether replacement is permitted. Move refuses a late arrival.
+        Move-ProjectInstallEntry $temporary $Destination
+        return
+    }
+    $capture=Get-UpgradeCapturePath $Transaction $Relative
+    [IO.File]::Replace($temporary,$Destination,$capture)
+    if((Get-FileHash -LiteralPath $capture -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedCurrent){
+        throw "替换时文件已被修改，实际换下的版本已保留在安装缓存 displaced 目录中：$Relative"
+    }
+}
+function Assert-RetiredSource([string]$Transaction,[object]$File) {
+    $retired=Resolve-ProjectInstallChild $Transaction ('retired/'+$File.path)
+    if(-not (Test-Path -LiteralPath $retired -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $retired -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -cne $File.sha256){
+        throw '移存的旧源码与备份不一致，升级已停止，回退将保留修改。'
+    }
 }
 function Restore-ProjectUpgrade([string]$Root,[string]$State,[string]$Transaction,[object]$Journal) {
     $journalPath=Resolve-ProjectInstallChild $Transaction 'journal.json'
+    $observed=@{}
     # New files may be removed only while they still match our publication.
     # Changed pre-existing source is retained separately before restoring it.
     foreach($file in $Journal.files){
         if($file.path -like 'webui/dist/*'){continue}
         $destination=Resolve-ProjectInstallChild $Root $file.path
         if(Test-Path -LiteralPath $destination -PathType Container){throw '当前源码路径已变为目录，回退已停止。'}
+        if(Get-UpgradeProperty $file 'retire' $false){continue}
         if(Test-Path -LiteralPath $destination -PathType Leaf){
             $current=(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+            $observed[$file.path]=$current
             if(-not $file.existed -and (-not $file.newSha256 -or $current -cne $file.newSha256)){throw '新源码已被修改，回退不会删除这些文件；请先保留修改并检查。'}
             if($file.existed -and $current -cne $file.sha256 -and $current -cne $file.newSha256){
                 $retained=Resolve-ProjectInstallChild $Transaction ('failed-source/'+$file.path)
                 New-Item -ItemType Directory -Path (Split-Path -Parent $retained) -Force | Out-Null
                 if(Test-Path -LiteralPath $retained){if((Get-FileHash -LiteralPath $retained -Algorithm SHA256).Hash.ToLowerInvariant() -cne $current){throw '回退保留文件已存在且不同，当前修改未覆盖。'}}
-                else{Copy-Item -LiteralPath $destination -Destination $retained}
+                else{[IO.File]::Copy($destination,$retained,$false)
+                    if((Get-FileHash -LiteralPath $retained -Algorithm SHA256).Hash.ToLowerInvariant() -cne $current){throw '回退保留文件与原件不一致，已停止。'}}
             }
         }
     }
@@ -186,11 +257,31 @@ function Restore-ProjectUpgrade([string]$Root,[string]$State,[string]$Transactio
     }
     foreach($file in $Journal.files){
         $destination=Resolve-ProjectInstallChild $Root $file.path
-        if($file.existed){Publish-ProjectUpgradeFile (Resolve-ProjectInstallChild $Transaction ('backup/'+$file.path)) $destination $Transaction ('rollback/'+$file.path)}
-        elseif(Test-Path -LiteralPath $destination -PathType Leaf){
-            if((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $file.newSha256){throw '新源码已变化，回退未删除。'}
-            Remove-Item -LiteralPath $destination -Force
+        if(Get-UpgradeProperty $file 'retire' $false){
+            # A rename is the durable state transition. If interrupted before
+            # retirement or after restoration, leave the live file in place.
+            $retired=Resolve-ProjectInstallChild $Transaction ('retired/'+$file.path)
+            if(-not (Test-Path -LiteralPath $destination)){
+                if(-not (Test-Path -LiteralPath $retired -PathType Leaf)){throw '旧源码和移存件都不存在，已保留备份，请检查安装缓存。'}
+                Move-ProjectInstallEntry $retired $destination
+            }
         }
+        elseif($file.existed){
+            if($observed[$file.path] -cne $file.sha256){
+                Publish-ProjectUpgradeFile (Resolve-ProjectInstallChild $Transaction ('backup/'+$file.path)) $destination $Transaction ('rollback/'+$file.path) $observed[$file.path] $file.sha256
+            }
+            if((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $file.sha256){throw '回退期间源码再次变化，已停止。'}
+        }
+        elseif($observed.ContainsKey($file.path)){
+            $removed=Get-UpgradeCapturePath $Transaction ('removed/'+$file.path)
+            Move-ProjectInstallEntry $destination $removed
+            if((Get-FileHash -LiteralPath $removed -Algorithm SHA256).Hash.ToLowerInvariant() -cne $file.newSha256){
+                if(-not (Test-Path -LiteralPath $destination)){Move-ProjectInstallEntry $removed $destination}
+                throw '回退移存时新源码已变化，已保留修改。'
+            }
+            if(Test-Path -LiteralPath $destination){throw '回退移存后出现同名文件，已保留修改。'}
+        }
+        elseif(Test-Path -LiteralPath $destination){throw '回退期间出现同名文件，已保留修改。'}
     }
     Assert-ProjectInstallIdentity $Root
     $Journal.status='rolled-back';Write-ProjectInstallJson $journalPath $Journal
@@ -206,6 +297,7 @@ function Complete-ProjectUpgrade([string]$Root,[string]$State,[string]$Transacti
     foreach($file in $Journal.files){
         if($file.path -like 'webui/dist/*'){continue}
         $publishedUpgradePath=Resolve-ProjectInstallChild $Root $file.path
+        if(Get-UpgradeProperty $file 'retire' $false){Assert-RetiredSource $Transaction $file}
         if($file.newSha256){
             if(-not (Test-Path -LiteralPath $publishedUpgradePath -PathType Leaf) -or
                 (Get-FileHash -LiteralPath $publishedUpgradePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $file.newSha256){
@@ -272,14 +364,18 @@ function Invoke-ProjectUpgrade {
             try{$lifecycleLocks.Add([IO.File]::Open($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None))}
             catch{throw '运行环境安装或 WebUI 准备正在进行，请等待完成后再升级或回退。'}
         }
-        if ($Action -eq 'complete') {
+        if ($Action -in @('complete','finish')) {
             $transaction=Get-ProjectUpgradeTransaction $state
             if(-not $transaction){
                 $last=Resolve-ProjectInstallChild $state 'upgrade-last.json'
                 if((Test-Path -LiteralPath $last) -and (Get-Content -LiteralPath $last -Raw | ConvertFrom-Json).status -eq 'complete'){return}
                 throw '没有待完成的升级事务。'
             }
-            Complete-ProjectUpgrade $Root $state $transaction (Read-ProjectUpgradeJournal $Root $transaction)
+            $journal=Read-ProjectUpgradeJournal $Root $transaction
+            # Only the host's health-checked upgrade may enter 'completing'.
+            # A cold start can finish that archive but never skip a build or health check.
+            if($Action -eq 'finish' -and $journal.status -notin @('completing','completed')){throw '升级尚未通过应用检查，不能继续归档。'}
+            Complete-ProjectUpgrade $Root $state $transaction $journal
             return
         }
         if ($Action -eq 'rollback') {
@@ -293,15 +389,11 @@ function Invoke-ProjectUpgrade {
             return
         }
         if(Get-ProjectUpgradeTransaction $state){throw '存在未完成的升级，先完成或回退恢复。'}
+        $pin = Read-ProjectSourcePin $PinPath
+        Assert-UpgradeDirection $Root $pin
         if (Test-Path -LiteralPath $transaction) {
             Read-ProjectUpgradePreparation $transaction | Out-Null
             Move-ProjectInstallEntry $transaction (Resolve-ProjectInstallChild $state ('upgrade-rejected-'+[Guid]::NewGuid().ToString('N')))
-        }
-        $pin = Read-ProjectSourcePin $PinPath
-        $currentVersion=Get-ProjectNumericVersion ([string](Get-Content -LiteralPath (Join-Path $Root 'release/version.json') -Raw -Encoding UTF8|ConvertFrom-Json).version)
-        $targetVersion=Get-ProjectNumericVersion ([string]$pin.applicationVersion)
-        if($currentVersion -and $targetVersion -and $targetVersion -lt $currentVersion){
-            throw '目标应用版本旧于当前版本，请使用匹配的新版启动器；不会执行源码降级。'
         }
         New-Item -ItemType Directory -Path $transaction | Out-Null
         Write-ProjectInstallJson (Resolve-ProjectInstallChild $transaction 'preparation.json') @{schemaVersion=1;product='DFL-PT-WEBUI';sourceCommit=$pin.sourceCommit;archiveSha256=$pin.archiveSha256}
@@ -314,7 +406,7 @@ function Invoke-ProjectUpgrade {
         foreach ($relative in $newFiles) { if (Test-ProtectedUpgradePath $relative) { throw '升级包包含受保护的本地数据或运行环境。' } }
         $allFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         foreach ($relative in $newFiles) { $allFiles.Add($relative) | Out-Null }
-        $obsolete = @()
+        $obsolete = @{}
         $oldInventory = Resolve-ProjectInstallChild $Root 'release/source-files.json'
         if (Test-Path -LiteralPath $oldInventory -PathType Leaf) {
             $inventory = Get-Content -LiteralPath $oldInventory -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -326,7 +418,7 @@ function Invoke-ProjectUpgrade {
                 if (-not $allFiles.Contains($relative) -and (Test-Path -LiteralPath $oldFile -PathType Leaf)) {
                     if(-not (Test-ProjectSourceContentHash $oldFile $record.sha256)){throw '旧源码文件已被修改，升级不会删除这些文件。'}
                     $allFiles.Add($relative) | Out-Null
-                    $obsolete += $relative
+                    $obsolete[$relative] = $record.sha256
                 }
             }
         }
@@ -347,12 +439,18 @@ function Invoke-ProjectUpgrade {
                 New-Item -ItemType Directory -Path (Split-Path -Parent $backup) -Force | Out-Null
                 Copy-Item -LiteralPath $destination -Destination $backup
                 $digest = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash.ToLowerInvariant()
+                if($obsolete.ContainsKey($relative) -and -not (Test-ProjectSourceContentHash $backup $obsolete[$relative])){
+                    throw '旧源码在备份时已变化，升级已停止。'
+                }
             }
+            elseif($obsolete.ContainsKey($relative)){throw '旧源码在备份前消失，升级已停止。'}
             $newPath=Resolve-ProjectInstallChild $staging $relative
             $newDigest=if(Test-Path -LiteralPath $newPath -PathType Leaf){(Get-FileHash -LiteralPath $newPath -Algorithm SHA256).Hash.ToLowerInvariant()}else{$null}
             $record=@{path=$relative;existed=$exists;sha256=$digest;newSha256=$newDigest}
+            if($obsolete.ContainsKey($relative)){$record.retire=$true}
             $records.Add($record);$recordByPath.Add($relative,$record)
         }
+        Assert-UpgradeDirection $Root $pin
         $journal = @{schemaVersion=1;product='DFL-PT-WEBUI';status='prepared';sourceCommit=$pin.sourceCommit;files=$records.ToArray();dependenciesMoved=$false;dependenciesExisted=[bool](Test-Path -LiteralPath (Resolve-ProjectInstallChild $Root 'webui/node_modules'))}
         Write-ProjectInstallJson $journalPath $journal
         $ownsJournal=$true
@@ -367,9 +465,16 @@ function Invoke-ProjectUpgrade {
             $record=$recordByPath[$relative]
             if($record.existed){if((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.sha256){throw '备份后源码已被修改，升级未覆盖该修改。'}}
             elseif(Test-Path -LiteralPath $destination){throw '发布期间出现未知同名文件，升级未覆盖。'}
-            Publish-ProjectUpgradeFile $source $destination $transaction $relative
+            Publish-ProjectUpgradeFile $source $destination $transaction $relative $record.sha256 $record.newSha256
         }
-        foreach ($relative in $obsolete) { Remove-Item -LiteralPath (Resolve-ProjectInstallChild $Root $relative) -Force }
+        foreach ($relative in $obsolete.Keys) {
+            $current=Resolve-ProjectInstallChild $Root $relative
+            $retired=Resolve-ProjectInstallChild $transaction ('retired/'+$relative)
+            if(-not (Test-Path -LiteralPath $current -PathType Leaf)){throw '待移存的旧源码路径已变化，升级已停止。'}
+            New-Item -ItemType Directory -Path (Split-Path -Parent $retired) -Force | Out-Null
+            Move-ProjectInstallEntry $current $retired
+            Assert-RetiredSource $transaction $recordByPath[$relative]
+        }
         $journal.status = 'applied'
         Write-ProjectInstallJson $journalPath $journal
         Write-ProjectInstallEvent 'upgrade' 'complete' 80 '固定版本源码已应用；正在等待构建与健康检查。'

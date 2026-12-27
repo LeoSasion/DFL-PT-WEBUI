@@ -5,7 +5,7 @@ from pathlib import Path
 import random
 import torch
 from core.file_hash import file_sha256
-from core.torch_checkpoint import load_weights_checkpoint
+from me_backend.checkpoint_publication import read_model_checkpoint
 
 FORMAT = "tae-liae-pytorch"
 VERSION = 1
@@ -42,7 +42,7 @@ def atomic_save(payload, path):
 def read_checkpoint(path, *, mmap=False):
     # Inference can leave unused Adam storage on disk. Training retains writable
     # CPU optimizer state and must not pin the file it will later replace on Windows.
-    payload = load_weights_checkpoint(path, mmap=mmap)
+    payload = read_model_checkpoint(path, mmap=mmap)
     if not isinstance(payload, dict) or payload.get("format") != FORMAT or payload.get("version") != VERSION:
         raise ValueError("Not an TAE v1 checkpoint; DFL/SAEHD/ME weights cannot be loaded")
     return payload

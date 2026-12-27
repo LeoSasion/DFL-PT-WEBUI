@@ -85,9 +85,9 @@ class QStringDB():
                                             'zh' : '保存并转到下一张图片\n按住SHIFT : 加快\n按住CTRL : 跳过未标记的\n',
                                            }[lang]
 
-        QStringDB.btn_delete_image_tip = {  'en' : 'Move to _trash and Next image\n',
-                                            'ru' : 'Переместить в _trash и следующее изображение\n',
-                                            'zh' : '移至_trash，转到下一张图片 ',
+        QStringDB.btn_delete_image_tip = {  'en' : 'Move current image to a recoverable _history batch\n',
+                                            'ru' : 'Переместить текущее изображение в архив _history\n',
+                                            'zh' : '移走当前图片，可在 WebUI「空间与恢复」按批次还原 ',
                                            }[lang]
 
         QStringDB.loading_tip = {'en' : 'Loading',

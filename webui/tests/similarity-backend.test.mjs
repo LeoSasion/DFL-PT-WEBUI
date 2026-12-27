@@ -36,9 +36,7 @@ async function fixture(run) {
     await originalFs.mkdir(server, { recursive: true });
     await originalFs.cp(path.join(sourceWebui, "shared"), path.join(root, "webui", "shared"), { recursive: true });
     await originalFs.mkdir(aligned, { recursive: true });
-    for (const name of ["paths.mjs", "atomic-json.mjs", "progress-reader.mjs", "environment.mjs", "helper-process.mjs", "process-tree.mjs", "directory-files.mjs", "hash-file.mjs", "asset-manager.mjs"]) {
-      await originalFs.copyFile(path.join(sourceWebui, "server", name), path.join(server, name));
-    }
+    await originalFs.cp(path.join(sourceWebui,"server"),server,{recursive:true});
     await originalFs.cp(path.join(sourceWebui, "python"), path.join(root, "webui", "python"), {
       recursive: true, filter: candidate => path.basename(candidate) !== "__pycache__",
     });
@@ -148,7 +146,8 @@ test("reviewed candidates share one recovery token and restore without losing th
   assert.equal(quarantined.count, 3);
   assert.deepEqual(await originalFs.readdir(aligned), [group.representativeName]);
   for (const name of names) {
-    const restored = await manager.restoreAlignedImage("src", quarantined.token, encodeURIComponent(name));
+    const reviewed = await manager.previewAlignedRestore("src",quarantined.token,encodeURIComponent(name));
+    const restored = await manager.restoreAlignedImage("src", quarantined.token, encodeURIComponent(name),reviewed);
     assert.equal(restored.restored, true);
     assert.deepEqual(await originalFs.readFile(path.join(aligned, name)), original.get(name));
   }
@@ -310,7 +309,10 @@ test("audit isolation binds the reviewed page, workspace and selected bytes befo
   assert.deepEqual(receipt.names, names);
   assert.equal(receipt.recoverable, true);
   await assert.rejects(move(names), { code: "AUDIT_REVIEW_INVALID" });
-  for (const name of names) await manager.restoreAlignedImage("src", receipt.token, encodeURIComponent(name));
+  for (const name of names) {
+    const reviewed = await manager.previewAlignedRestore("src",receipt.token,encodeURIComponent(name));
+    await manager.restoreAlignedImage("src",receipt.token,encodeURIComponent(name),reviewed);
+  }
   assert.deepEqual(await originalFs.readFile(second), bytes);
   assert.equal((await originalFs.readdir(aligned)).length, 4);
 }));

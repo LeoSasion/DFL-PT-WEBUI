@@ -10,7 +10,7 @@ using Forms = System.Windows.Forms;
 
 namespace DflPtWebUi.Launcher
 {
-    internal sealed class HostController : IDisposable
+    internal sealed partial class HostController : IDisposable
     {
         private readonly SettingsStore settings;
         private readonly LogBuffer logs;
@@ -40,7 +40,7 @@ namespace DflPtWebUi.Launcher
             cudaRuntime = new CudaRuntimeService(runner, delegate(object value) {
                 Action<object> handler = CudaRuntimeChanged;
                 if (handler != null) handler(value);
-            });
+            }, delegate { return DownloadSources.NormalizeMode(settings.Current.Mirror); });
         }
 
         public LogBuffer Logs
@@ -49,6 +49,7 @@ namespace DflPtWebUi.Launcher
         }
 
         public Task<object> GetStateAsync() { return ReadStateAsync(false); }
+        public Task<object> InspectEnvironmentAsync() { return ReadStateAsync(false); }
 
         private async Task<object> ReadStateAsync(bool allowPendingUpgrade)
         {
@@ -90,30 +91,23 @@ namespace DflPtWebUi.Launcher
                 pending["runtimeRepairPending"] = true;
                 return pending;
             }
-            if (projectReady)
-            {
-                try
-                {
-                    IList<string> createdWorkspaceDirectories = WorkspaceTemplate.Ensure(projectRoot);
-                    if (createdWorkspaceDirectories.Count > 0)
-                    {
-                        logs.Add(
-                            "workspace",
-                            "已补建工作区模板目录：" + String.Join("、", createdWorkspaceDirectories) + "。",
-                            "success");
-                    }
-                }
-                catch (Exception error)
-                {
-                    logs.Add("workspace", "工作区模板补建未完成：" + error.Message, "warning");
-                }
-            }
+            // The server validates the registry before initializing a first workspace.
             string runtimeRoot = projectReady ? projectRoot : PreparedRuntimeStore.GetRoot(projectRoot);
             Dictionary<string, object> cudaStatus = projectReady
                 ? await cudaRuntime.GetStatusAsync(projectRoot, false)
                 : CudaRuntimeService.Unavailable("等待项目运行环境就绪。");
             if (cudaRuntime.IsChanging || CudaRuntimeNeedsRecovery(cudaStatus))
                 return RuntimeTransitionState(projectRoot, projectReady, snapshot, cudaStatus);
+
+            if (projectReady && LocalReadiness.NeedsRelocation(projectRoot)) {
+                var pending = (Dictionary<string, object>)RuntimeTransitionState(projectRoot, true, snapshot, cudaStatus);
+                pending["mode"] = "install";
+                pending["environmentStatus"] = "incomplete";
+                pending["relocationPending"] = true;
+                pending["runtimeItems"] = new object[] { RuntimeItem("python", "Python / PyTorch", false,
+                    "项目位置已更改，需离线修正 Python 路径并重新校验。", projectRoot, "本地运行环境", null) };
+                return pending;
+            }
 
             RuntimeBootstrapResources bootstrapResources = RuntimeBootstrapLocator.Resolve(
                 projectReady ? projectRoot : null,
@@ -129,19 +123,28 @@ namespace DflPtWebUi.Launcher
             RuntimeComponentValidation ffmpegRuntime = runtimeValidation.Get("ffmpeg");
 
             string webuiBuild = Path.Combine(projectRoot, "webui", "dist", "client", "index.html");
-            WebUiDependencyHealth webUiHealth = projectReady && nodeRuntime.Ready
-                ? await Task.Run(delegate { return WebUiDependencies.Inspect(projectRoot, null); })
-                : new WebUiDependencyHealth { Ready = false, Detail = "等待项目与 Node.js 就绪。" };
-            bool buildReady = File.Exists(webuiBuild);
-            bool webUiServicesOnline = await AreWebUiServicesOnlineAsync(projectRoot);
-            bool webuiRunning = webUiServicesOnline;
+            // Independent local probes share one project snapshot. Drain all
+            // of them before releasing the maintenance/inspection gate.
+            Task<WebUiDependencyHealth> healthTask = projectReady && nodeRuntime.Ready
+                ? Task.Run(delegate { return WebUiDependencies.Inspect(projectRoot, null); })
+                : Task.FromResult(new WebUiDependencyHealth { Ready = false, Detail = "等待项目与 Node.js 就绪。" });
+            Task<string> extractionTask = projectReady
+                ? Task.Run(delegate { return LocalReadiness.ExtractionIssue(projectRoot); })
+                : Task.FromResult("等待项目安装。");
+            Task<bool> servicesTask = AreWebUiServicesOnlineAsync(projectRoot);
+            Task<object> releaseTask = GetReleaseIdentityAsync(projectRoot);
+            bool gitWorkingCopy = ProjectLocator.IsGitRepository(projectRoot);
+            Task<GitStatus> gitTask = gitWorkingCopy ? git.InspectAsync(projectRoot, false) : Task.FromResult(new GitStatus());
+            await Task.WhenAll(healthTask, servicesTask, releaseTask, gitTask, extractionTask);
+            WebUiDependencyHealth webUiHealth = healthTask.Result;
+            Dictionary<string, object> identity = releaseTask.Result as Dictionary<string, object>;
+            bool buildReady = identity != null && CudaRuntimeService.Flag(identity, "buildVerified");
+            bool webuiRunning = servicesTask.Result;
             int? webUiPid = webuiRunning ? TryReadManagedWebUiPid(projectRoot) : null;
-            GitStatus gitStatus = ProjectLocator.IsGitRepository(projectRoot)
-                ? await git.InspectAsync(projectRoot, false)
-                : new GitStatus();
+            GitStatus gitStatus = gitTask.Result;
             gitStatus.UpdateAvailable = LauncherConstants.OnlineUpdatesEnabled && gitStatus.UpdateAvailable;
 
-            string mirrorLabel = "官方固定来源";
+            string mirrorLabel = GetMirrorLabel(snapshot.Mirror);
             List<object> runtimeItems = new List<object>();
             runtimeItems.Add(RuntimeItem("project", "PT 项目源码", projectReady, projectReady ? "ME PyTorch 源码已就绪" : "开始安装以获取官方 PT 源码，或选择已有 PT 项目", projectRoot, "官方 GitHub / 本地项目", null));
             runtimeItems.Add(RuntimeItem("node", "Node.js", nodeRuntime.Ready, RuntimeDetail(nodeRuntime), nodeRuntime.TargetPath, mirrorLabel, null));
@@ -149,8 +152,12 @@ namespace DflPtWebUi.Launcher
             runtimeItems.Add(RuntimeItem("ffmpeg", "FFmpeg", ffmpegRuntime.Ready, RuntimeDetail(ffmpegRuntime), ffmpegRuntime.TargetPath, "项目运行环境", null));
             runtimeItems.Add(RuntimeItem("webui-dependencies", "WebUI 依赖", webUiHealth.Ready, webUiHealth.Detail,
                 Path.Combine(projectRoot, "webui", "node_modules"), "本地检查", null));
-            runtimeItems.Add(RuntimeItem("webui", "WebUI build", buildReady, buildReady ? "已构建" : "尚未构建", webuiBuild, "本地构建", null));
+            runtimeItems.Add(RuntimeItem("webui", "WebUI build", buildReady, buildReady ? "来源与构建文件核对通过" : "构建缺失、已变化或无法核对，请修复依赖", webuiBuild, "本地构建", null));
 
+            string issue = extractionTask.Result;
+            runtimeItems.Add(RuntimeItem("extraction", "默认提取资源", issue == null,
+                issue == null ? "YOLO26s-face 和 TUFA 文件已核验" : issue + "。可通过修复依赖补齐，或在 WebUI 选择已有的兼容方案。",
+                projectRoot, "本地清单", null));
             bool runtimesReady = runtimeValidation.RequiredComponentsReady;
             Dictionary<string, object> resourcePreparation = null;
             string resourceReport = ProjectLocator.AssertWritableChildPath(projectRoot, ".launcher-install/vision/resources.json");
@@ -170,7 +177,7 @@ namespace DflPtWebUi.Launcher
                 } catch { resourcePreparation = new Dictionary<string, object> { { "complete", false }, { "message", "辅助资源记录无法读取，请重试准备资源。" } }; }
             }
             bool resourcesReady = resourcePreparation == null || CudaRuntimeService.Flag(resourcePreparation, "complete");
-            bool dependenciesReady = runtimesReady && webUiHealth.Ready && buildReady && resourcesReady;
+            bool dependenciesReady = runtimesReady && webUiHealth.Ready && buildReady;
             bool environmentReady = projectReady && dependenciesReady;
             List<object> steps = new List<object>();
             steps.Add(Step("environment", "环境检测", "complete"));
@@ -179,7 +186,10 @@ namespace DflPtWebUi.Launcher
             steps.Add(Step("finish", "准备完成", environmentReady ? "complete" : "upcoming"));
 
             Dictionary<string, object> result = new Dictionary<string, object>();
-            result["mode"] = environmentReady ? "ready" : "install";
+            result["mode"] = environmentReady && resourcesReady ? "ready" : "install";
+            result["webuiReady"] = environmentReady;
+            result["extractionReady"] = issue == null;
+            result["relocationPending"] = false;
             result["environmentStatus"] = environmentReady ? "ready" : "incomplete";
             result["installPath"] = projectRoot;
             result["mirror"] = snapshot.Mirror;
@@ -205,9 +215,11 @@ namespace DflPtWebUi.Launcher
             result["settingsPath"] = settings.SettingsPath;
             result["logs"] = GetUiLogs();
             result["git"] = gitStatus;
+            result["gitWorkingCopy"] = gitWorkingCopy;
             result["updateAvailable"] = gitStatus.UpdateAvailable;
-            result["release"] = await GetReleaseIdentityAsync(projectRoot);
+            result["release"] = releaseTask.Result;
             result["upgradeTarget"] = ReleaseIdentity.UpgradeTarget();
+            result["runtimeRepairPending"] = false;
             result["upgradePending"] = SourceUpgradePending(projectRoot);
             lock (stateGate) { lastCompleteState = new Dictionary<string, object>(result); }
             return result;
@@ -216,9 +228,13 @@ namespace DflPtWebUi.Launcher
         public async Task<object> CheckCudaRuntimeAsync(bool force)
         {
             string root = ProjectLocator.Resolve(settings.Current);
-            Dictionary<string, object> state = ProjectLocator.IsProject(root)
-                ? await cudaRuntime.GetStatusAsync(root, force)
-                : CudaRuntimeService.Unavailable("等待项目运行环境就绪。");
+            // Never probe the interpreter while its files or the source tree
+            // may be in the middle of replacement, even on a manual refresh.
+            Dictionary<string, object> state = maintenanceInProgress || SourceUpgradePending(root) || PythonRepairPending(root)
+                ? CudaRuntimeService.Unavailable("请先完成或恢复项目维护，再检查 GPU 运行环境。")
+                : ProjectLocator.IsProject(root)
+                    ? await cudaRuntime.GetStatusAsync(root, force)
+                    : CudaRuntimeService.Unavailable("等待项目运行环境就绪。");
             return new Dictionary<string, object> { { "projectDir", root }, { "cudaRuntime", state } };
         }
 
@@ -282,7 +298,7 @@ namespace DflPtWebUi.Launcher
         {
             if (String.IsNullOrWhiteSpace(expectedRoot) || !Path.IsPathRooted(expectedRoot)
                 || !String.Equals(Path.GetFullPath(selectedRoot).TrimEnd('\\', '/'), Path.GetFullPath(expectedRoot).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("项目已经变化，请在当前项目重新检测后再处理 GPU 环境。");
+                throw new InvalidOperationException("项目已经变化，请在当前项目重新检测后再操作。");
         }
 
         private async Task AssertCudaRuntimeUsableAsync(string root)
@@ -384,6 +400,8 @@ namespace DflPtWebUi.Launcher
             result["upgradePending"] = true;
             result["upgradeCanRollback"] = CudaRuntimeService.Flag(status, "canRollback");
             result["upgradeStatus"] = status != null && status.ContainsKey("status") ? status["status"] : "error";
+            string phase = Convert.ToString(result["upgradeStatus"]);
+            result["upgradeCanFinish"] = (phase == "completed" || phase == "completing") && CudaRuntimeService.Flag(status, "canComplete");
             result["upgradeMessage"] = status != null && status.ContainsKey("message") ? status["message"] : "无法验证升级记录，请保留安装缓存并检查日志。";
             return result;
         }
@@ -412,7 +430,7 @@ namespace DflPtWebUi.Launcher
             result["projectReady"] = projectReady;
             result["cudaRuntime"] = cudaStatus;
             result["mirror"] = snapshot.Mirror;
-            result["mirrorLabel"] = "官方固定来源";
+            result["mirrorLabel"] = GetMirrorLabel(snapshot.Mirror);
             result["gitProxyMode"] = snapshot.GitProxyMode;
             result["gitProxy"] = snapshot.GitProxy ?? String.Empty;
             result["gitMirror"] = snapshot.GitMirror ?? String.Empty;
@@ -433,6 +451,11 @@ namespace DflPtWebUi.Launcher
             result["logs"] = GetUiLogs();
             if (!result.ContainsKey("release")) result["release"] = ReleaseIdentity.Get(root);
             result["upgradeTarget"] = ReleaseIdentity.UpgradeTarget();
+            result["runtimeRepairPending"] = false;
+            result["relocationPending"] = false;
+            result["webuiReady"] = false;
+            result["upgradeCanFinish"] = false;
+            result["resourcePreparation"] = null;
             result["upgradePending"] = SourceUpgradePending(root);
             return result;
         }
@@ -469,6 +492,7 @@ namespace DflPtWebUi.Launcher
                 throw new InvalidOperationException("启动器正在执行操作，请等待完成后再选择其他项目。");
             try
             {
+                if (terminal.IsRunning) throw new InvalidOperationException("请先结束当前传统终端，再选择其他项目。");
                 string fullPath = ProjectLocator.SelectInstallPath(selected);
                 settings.Update(delegate(LauncherSettings value) { value.ProjectRoot = fullPath; });
                 logs.Add("launcher", "最终安装目录：" + fullPath + "。", "info");
@@ -533,12 +557,13 @@ namespace DflPtWebUi.Launcher
             };
         }
 
-        public async Task<object> RunBootstrapAsync(bool repair)
+        public async Task<object> RunBootstrapAsync(bool repair, string expectedProjectDir)
         {
             if (!await operationGate.WaitAsync(0)) throw new InvalidOperationException("启动器正在执行其他操作，请等待完成后再安装或修复。");
             try
             {
                 string projectRoot = ProjectLocator.Resolve(settings.Current);
+                AssertExpectedProject(projectRoot, expectedProjectDir);
                 bool resumeSource = RecoverableSourceInstallation(projectRoot);
                 if (!resumeSource) ProjectLocator.AssertInstallTarget(projectRoot);
                 ProjectLocator.AssertWritableChildPath(projectRoot, ".launcher-install");
@@ -602,12 +627,13 @@ namespace DflPtWebUi.Launcher
             }
         }
 
-        public async Task<object> ApplyUpdateAsync()
+        public async Task<object> ApplyUpdateAsync(string expectedProjectDir)
         {
             if (!await operationGate.WaitAsync(0)) throw new InvalidOperationException("启动器正在执行其他操作，请等待完成后再升级。");
             try
             {
                 string root = RequireProjectRoot();
+                AssertExpectedProject(root, expectedProjectDir);
                 ReportProgress("updates", "正在备份并升级到此启动器固定的应用版本…", "running", 0, 2);
                 Exception updateFailure = null;
                 try {
@@ -636,12 +662,38 @@ namespace DflPtWebUi.Launcher
             }
         }
 
-        public async Task<object> StartWebUiAsync()
+        public async Task<object> RelocateRuntimeAsync(string expectedProjectDir)
+        {
+            if (!await operationGate.WaitAsync(0)) throw new InvalidOperationException("请等待其他操作完成。");
+            try {
+                string root = RequireProjectRoot();
+                AssertExpectedProject(root, expectedProjectDir);
+                await WithPausedRuntimeChecksAsync(root, async delegate {
+                    if (!LocalReadiness.NeedsRelocation(root)) return;
+                    string script = ProjectLocator.AssertWritableChildPath(root, "launcher/setup-runtime.ps1");
+                    string args = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
+                        + ProcessRunner.Quote(script) + " -ProjectRoot " + ProcessRunner.Quote(root) + " -NoNetwork";
+                    CommandResult result = await runner.RunAsync("powershell.exe", args, root, null, "bootstrap");
+                    EnsureSuccess(result, "离线路径修正未完成，请检查当前目录的 Python 基础环境和依赖。");
+                });
+                return await GetStateAsync();
+            }
+            finally { operationGate.Release(); }
+        }
+
+        public async Task<object> StartWebUiAsync(string reopenProject = null)
         {
             await operationGate.WaitAsync();
             try
             {
                 string root = RequireProjectRoot();
+                if (reopenProject != null) AssertExpectedProject(root, reopenProject);
+                if (await AreWebUiServicesOnlineAsync(root)) {
+                    OpenUrl(LauncherConstants.WebUiUrl);
+                    return await GetStateAsync();
+                }
+                if (reopenProject != null)
+                    throw new InvalidOperationException("WebUI 已离线或无法确认服务身份，请重新检查运行环境。");
                 await AssertCudaRuntimeUsableAsync(root);
                 string node = Path.Combine(root, "_internal", "node", "bin", "node.exe");
                 string manager = Path.Combine(root, "webui", "scripts", "local-manager.mjs");
@@ -651,7 +703,7 @@ namespace DflPtWebUi.Launcher
                 }
 
                 IDictionary<string, string> environment = PortableNodeEnvironment.Ensure(
-                    DflEnvironment.Load(root, logs),
+                    null,
                     node);
                 environment["DFL_UI_LANG"] = "zh";
                 CommandResult result = await runner.RunAsync(node, ProcessRunner.Quote(manager) + " start", root, environment, "webui");
@@ -665,23 +717,28 @@ namespace DflPtWebUi.Launcher
             }
         }
 
-        public async Task<object> StopWebUiAsync()
+        public async Task<object> StopWebUiAsync(string expectedProjectDir, string expectedPid)
         {
             await operationGate.WaitAsync();
             try
             {
                 string root = RequireProjectRoot();
+                AssertExpectedProject(root, expectedProjectDir);
+                int? pid = TryReadManagedWebUiPid(root);
+                if (!pid.HasValue || pid.Value.ToString() != expectedPid)
+                    throw new InvalidOperationException("管理器身份未知或已变化，请重新检查服务状态。");
                 string node = Path.Combine(root, "_internal", "node", "bin", "node.exe");
                 string manager = Path.Combine(root, "webui", "scripts", "local-manager.mjs");
                 if (!File.Exists(node) || !File.Exists(manager))
                 {
-                    return await GetStateAsync();
+                    throw new InvalidOperationException("无法核实本地管理器，已保留 WebUI 运行。");
                 }
                 IDictionary<string, string> environment = PortableNodeEnvironment.Ensure(
-                    DflEnvironment.Load(root, logs),
+                    null,
                     node);
                 environment["DFL_UI_LANG"] = "zh";
-                CommandResult result = await runner.RunAsync(node, ProcessRunner.Quote(manager) + " stop", root, environment, "webui");
+                // Older supervisors have no task-aware handshake. Never fall back to their stop command.
+                CommandResult result = await runner.RunAsync(node, ProcessRunner.Quote(manager) + " stop-guarded " + pid.Value, root, environment, "webui");
                 EnsureSuccess(result, "WebUI 停止失败");
                 return await GetStateAsync();
             }
@@ -726,15 +783,16 @@ namespace DflPtWebUi.Launcher
             string module = Path.Combine(LauncherPayload.GetPath("bootstrap"), "installation.mjs");
             if (File.Exists(node) && File.Exists(module)) {
                 try {
-                    CommandResult result = await runner.RunAsync(node, ProcessRunner.Quote(module) + " --root " + ProcessRunner.Quote(root), root, null, "release");
+                    CommandResult result = await runner.RunAsync(node, ProcessRunner.Quote(module) + " --verify-build --root " + ProcessRunner.Quote(root), root, null, "release");
                     if (result.Success) {
                         Dictionary<string, object> identity = new JavaScriptSerializer().DeserializeObject(result.StandardOutput) as Dictionary<string, object>;
                         Dictionary<string, object> source = identity["source"] as Dictionary<string, object>;
                         identity["applicationVersion"] = identity["appVersion"];
                         identity["launcherVersion"] = ReleaseIdentity.LauncherVersion;
-                        identity["sourceCommit"] = source["revision"] ?? "unverified";
+                        identity["sourceCommit"] = source["revision"] ?? "未验证";
                         identity["archiveSha256"] = source["archiveSha256"];
                         identity["sourceStatus"] = source["status"];
+                        identity["receiptStatus"] = source["receiptStatus"];
                         return identity;
                     }
                 } catch { }
@@ -749,17 +807,22 @@ namespace DflPtWebUi.Launcher
             string arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + ProcessRunner.Quote(script)
                 + " -ProjectRoot " + ProcessRunner.Quote(root) + " -Action " + action
                 + " -SourcePinPath " + ProcessRunner.Quote(Path.Combine(bootstrap, "source-pin.json"));
-            CommandResult result = await runner.RunAsync("powershell.exe", arguments, bootstrap, null, "updates");
+            CommandResult result = await runner.RunAsync("powershell.exe", arguments, bootstrap,
+                action == "apply" ? MirrorEnvironment(null) : null, "updates");
             EnsureSuccess(result, action == "rollback" ? "自动回退失败，请保留安装缓存并使用回退入口" : "固定版本升级未完成");
         }
 
-        public async Task<object> RollbackUpdateAsync()
+        public Task<object> RollbackUpdateAsync(string expectedProjectDir) { return RecoverUpdateAsync(expectedProjectDir, "rollback"); }
+        public Task<object> FinishUpdateAsync(string expectedProjectDir) { return RecoverUpdateAsync(expectedProjectDir, "finish"); }
+
+        private async Task<object> RecoverUpdateAsync(string expectedProjectDir, string action)
         {
             if (!await operationGate.WaitAsync(0)) throw new InvalidOperationException("启动器正在执行其他操作，请等待完成后再恢复升级。");
             try {
                 string root = ProjectLocator.Resolve(settings.Current);
-                ProjectLocator.AssertWritableChildPath(root, ".launcher-install/upgrade-current/journal.json");
-                await WithPausedRuntimeChecksAsync(root, async delegate { await RunUpgradeScriptAsync(root, "rollback"); });
+                AssertExpectedProject(root, expectedProjectDir);
+                if (!SourceUpgradePending(root)) throw new InvalidOperationException("升级状态已变化，请重新检查。");
+                await WithPausedRuntimeChecksAsync(root, async delegate { await RunUpgradeScriptAsync(root, action); });
                 return await GetStateAsync();
             }
             finally { operationGate.Release(); }
@@ -792,8 +855,9 @@ namespace DflPtWebUi.Launcher
             {
                 string root = RequireProjectRoot();
                 await AssertCudaRuntimeUsableAsync(root);
+                if (terminal.IsRunning) throw new InvalidOperationException("传统终端已在运行，请先在终端结束当前会话。");
                 string url = await terminal.StartAsync(root);
-                return new Dictionary<string, object> { { "terminalUrl", url }, { "protocol", "dflsn-terminal-v1" } };
+                return new Dictionary<string, object> { { "terminalUrl", url }, { "terminalRunning", true }, { "protocol", "dflsn-terminal-v1" } };
             }
             finally { operationGate.Release(); }
         }
@@ -962,16 +1026,17 @@ namespace DflPtWebUi.Launcher
             string vite = Path.Combine(webuiRoot, "node_modules", "vite", "bin", "vite.js");
             string index = Path.Combine(webuiRoot, "dist", "client", "index.html");
             if (!File.Exists(node)) throw new FileNotFoundException("WebUI 构建需要项目内的便携 Node.js。", node);
-            IDictionary<string, string> environment = MirrorEnvironment(PortableNodeEnvironment.Ensure(DflEnvironment.Load(projectRoot, logs), node));
+            IDictionary<string, string> environment = MirrorEnvironment(PortableNodeEnvironment.Ensure(null, node));
             environment["COREPACK_HOME"] = Path.Combine(cache, "corepack");
             environment["COREPACK_ENABLE_DOWNLOAD_PROMPT"] = "0";
             bool dependenciesLoad = WebUiDependencies.EntryPointsPresent(projectRoot)
                 && await CanLoadWebUiDependenciesAsync(webuiRoot, environment);
             bool installRequired = !dependenciesLoad || !WebUiDependencies.DependencyInputsMatch(projectRoot);
-            string provenance = Path.Combine(projectRoot, "tools", "dist-provenance.mjs");
+            string provenance = Path.Combine(LauncherPayload.GetPath("bootstrap"), "build-integrity.mjs");
+            if (!File.Exists(provenance)) throw new FileNotFoundException("缺少 WebUI 构建核验工具，请使用完整源码。", provenance);
             bool buildCurrent = File.Exists(index);
-            if (!force && !installRequired && buildCurrent && File.Exists(provenance)) {
-                CommandResult current = await runner.RunAsync(node, ProcessRunner.Quote(provenance) + " check", projectRoot, environment, "bootstrap");
+            if (!force && !installRequired && buildCurrent) {
+                CommandResult current = await runner.RunAsync(node, ProcessRunner.Quote(provenance) + " check " + ProcessRunner.Quote(projectRoot), projectRoot, environment, "bootstrap");
                 buildCurrent = current.Success;
             }
             if (!force && !installRequired && buildCurrent) {
@@ -1004,10 +1069,8 @@ namespace DflPtWebUi.Launcher
                     EnsureSuccess(prepared, "WebUI 构建准备失败");
                 }
                 if (!File.Exists(index)) throw new IOException("WebUI 构建未生成入口，原构建将恢复。");
-                if (File.Exists(provenance)) {
-                    CommandResult recorded = await runner.RunAsync(node, ProcessRunner.Quote(provenance) + " write", projectRoot, environment, "bootstrap");
-                    EnsureSuccess(recorded, "WebUI 构建来源验证失败");
-                }
+                CommandResult recorded = await runner.RunAsync(node, ProcessRunner.Quote(provenance) + " write " + ProcessRunner.Quote(projectRoot), projectRoot, environment, "bootstrap");
+                EnsureSuccess(recorded, "WebUI 构建来源验证失败");
                 WebUiDependencies.RecordDependencyInputs(projectRoot);
                 transaction.Commit();
                 if (!String.IsNullOrEmpty(transaction.CleanupWarning)) logs.Add("bootstrap", transaction.CleanupWarning, "warning");
@@ -1082,181 +1145,6 @@ namespace DflPtWebUi.Launcher
             if (!ProjectLocator.IsGitRepository(root))
                 throw new InvalidOperationException("当前项目来自源码或便携发行包，没有 Git 元数据，不能执行 Git 更新。");
             return root;
-        }
-
-        private static async Task<string> ReadVersionQuietlyAsync(string executable, string arguments)
-        {
-            if (!File.Exists(executable))
-            {
-                return null;
-            }
-            return await Task.Run(delegate
-            {
-                try
-                {
-                    ProcessStartInfo startInfo = new ProcessStartInfo(executable, arguments);
-                    startInfo.UseShellExecute = false;
-                    startInfo.CreateNoWindow = true;
-                    startInfo.RedirectStandardOutput = true;
-                    startInfo.RedirectStandardError = true;
-                    using (Process process = Process.Start(startInfo))
-                    {
-                        string output = process.StandardOutput.ReadToEnd();
-                        string error = process.StandardError.ReadToEnd();
-                        process.WaitForExit(5000);
-                        string value = String.IsNullOrWhiteSpace(output) ? error : output;
-                        return String.IsNullOrWhiteSpace(value) ? null : value.Trim();
-                    }
-                }
-                catch
-                {
-                    return null;
-                }
-            });
-        }
-
-        private static int CountDlls(string directory)
-        {
-            try
-            {
-                return Directory.Exists(directory)
-                    ? Directory.GetFiles(directory, "*.dll", SearchOption.AllDirectories).Length
-                    : 0;
-            }
-            catch
-            {
-                return 0;
-            }
-        }
-
-        private static string FindFile(string directory, string fileName)
-        {
-            try
-            {
-                if (!Directory.Exists(directory))
-                {
-                    return null;
-                }
-                string[] matches = Directory.GetFiles(directory, fileName, SearchOption.AllDirectories);
-                return matches.Length == 0 ? null : matches[0];
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        private static async Task<bool> IsUrlOnlineAsync(string url)
-        {
-            return await Task.Run(delegate
-            {
-                try
-                {
-                    HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
-                    request.Method = "GET";
-                    request.Timeout = 800;
-                    request.ReadWriteTimeout = 800;
-                    request.Proxy = null;
-                    using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                    {
-                        return (int)response.StatusCode >= 200 && (int)response.StatusCode < 500;
-                    }
-                }
-                catch
-                {
-                    return false;
-                }
-            });
-        }
-
-        private static async Task<bool> IsOwnedRuntimeOnlineAsync(string projectRoot)
-        {
-            return await Task.Run(delegate
-            {
-                try
-                {
-                    HttpWebRequest request = (HttpWebRequest)WebRequest.Create(LauncherConstants.RuntimeHealthUrl);
-                    request.Timeout = 1500;
-                    request.ReadWriteTimeout = 1500;
-                    request.AllowAutoRedirect = false;
-                    request.Proxy = null;
-                    Stopwatch elapsed = Stopwatch.StartNew();
-                    using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                    using (Stream stream = response.GetResponseStream())
-                    using (MemoryStream body = new MemoryStream())
-                    {
-                        if (response.StatusCode != HttpStatusCode.OK) return false;
-                        byte[] buffer = new byte[4096];
-                        int count;
-                        while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
-                        {
-                            if (body.Length + count > RuntimeServiceIdentity.MaxHealthBytes
-                                || elapsed.ElapsedMilliseconds > 2500) return false;
-                            body.Write(buffer, 0, count);
-                        }
-                        return RuntimeServiceIdentity.Matches(
-                            System.Text.Encoding.UTF8.GetString(body.ToArray()), projectRoot);
-                    }
-                }
-                catch { return false; }
-            });
-        }
-
-        private static async Task<bool> AreWebUiServicesOnlineAsync(string projectRoot)
-        {
-            Task<bool> web = IsUrlOnlineAsync(LauncherConstants.WebUiUrl);
-            Task<bool> runtime = IsOwnedRuntimeOnlineAsync(projectRoot);
-            await Task.WhenAll(web, runtime);
-            return web.Result && runtime.Result;
-        }
-
-        private static int? TryReadManagedWebUiPid(string projectRoot)
-        {
-            try
-            {
-                string runtimeRoot = Path.Combine(projectRoot, "webui", ".runtime");
-                string pidPath = Path.Combine(runtimeRoot, "local-manager.pid");
-                string statusPath = Path.Combine(runtimeRoot, "local-manager.status.json");
-                int pid;
-                if (!File.Exists(pidPath)
-                    || !Int32.TryParse(File.ReadAllText(pidPath).Trim(), out pid)
-                    || pid <= 0
-                    || !File.Exists(statusPath))
-                {
-                    return null;
-                }
-
-                JavaScriptSerializer serializer = new JavaScriptSerializer();
-                Dictionary<string, object> status = serializer.Deserialize<Dictionary<string, object>>(
-                    File.ReadAllText(statusPath));
-                if (status == null || !status.ContainsKey("projectRoot")
-                    || !RuntimeServiceIdentity.SameProjectPath(Convert.ToString(status["projectRoot"]), projectRoot))
-                    return null;
-                int supervisorPid = status != null && status.ContainsKey("supervisorPid")
-                    ? Convert.ToInt32(status["supervisorPid"])
-                    : 0;
-                string state = status != null && status.ContainsKey("state")
-                    ? Convert.ToString(status["state"])
-                    : null;
-                if (supervisorPid != pid || !String.Equals(state, "running", StringComparison.OrdinalIgnoreCase))
-                {
-                    return null;
-                }
-
-                using (Process process = Process.GetProcessById(pid))
-                {
-                    if (process.HasExited || !RuntimeServiceIdentity.SameProjectPath(
-                        process.MainModule.FileName, Path.Combine(projectRoot, "_internal", "node", "bin", "node.exe")))
-                    {
-                        return null;
-                    }
-                }
-                return pid;
-            }
-            catch
-            {
-                return null;
-            }
         }
 
         private static string RuntimeDetail(RuntimeComponentValidation runtime)
@@ -1440,11 +1328,11 @@ namespace DflPtWebUi.Launcher
         {
             if (String.Equals(mirror, "china", StringComparison.OrdinalIgnoreCase))
             {
-                return "国内镜像";
+                return "国内优先";
             }
             if (String.Equals(mirror, "official", StringComparison.OrdinalIgnoreCase))
             {
-                return "官方源";
+                return "仅官方";
             }
             return "自动选择";
         }

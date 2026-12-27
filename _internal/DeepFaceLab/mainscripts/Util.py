@@ -1,8 +1,7 @@
 import pickle
 import hashlib
 import json
-import os
-import uuid
+import tempfile
 from pathlib import Path
 
 import cv2
@@ -13,7 +12,7 @@ from core.interact import interact as io
 from core import pathex
 from core.cv2ex import *
 from core.safe_pickle import load_file as load_data_pickle_file, loads as load_data_pickle, validate_metadata_backup
-from core.faceset_transaction import execute_plan, sha256
+from core.faceset_transaction import execute_plan, guard_media_output, sha256
 
 
 def save_faceset_metadata_folder(input_path):
@@ -36,23 +35,20 @@ def save_faceset_metadata_folder(input_path):
     validate_metadata_backup(load_data_pickle(payload, profile='session'))
     manifest = json.dumps({'schema': 1, 'metadata_sha256': hashlib.sha256(payload).hexdigest(),
                            'entries': entries}, ensure_ascii=False, indent=2).encode('utf-8')
-    changes = []
-    for path, content in ((metadata_filepath, payload), (manifest_filepath, manifest)):
-        if path.exists():
-            changes.append({'source': path.name, 'target': path.name, 'payload': content})
-    if changes:
-        receipt = execute_plan(input_path, changes, operation='metadata-save')
-        io.log_info(f'前一次备份已归档：{receipt["receipt_path"]}')
-    for path, content in ((metadata_filepath, payload), (manifest_filepath, manifest)):
-        if any(change['source'] == path.name for change in changes): continue
-        pending = input_path / ('.metadata-' + uuid.uuid4().hex + '.tmp')
-        try:
-            pending.write_bytes(content)
-            os.link(pending, path)
-        finally:
-            pending.unlink(missing_ok=True)
+    changes, additions = [], {}
+    with tempfile.TemporaryDirectory(prefix='dfl-metadata-') as temporary:
+        for path, content in ((metadata_filepath, payload), (manifest_filepath, manifest)):
+            if path.exists():
+                changes.append({'source': path.name, 'target': path.name, 'payload': content})
+            else:
+                staged = Path(temporary).resolve() / path.name
+                staged.write_bytes(content)
+                additions[path.name] = staged
+        receipt = execute_plan(input_path, changes, additions=additions, operation='metadata-save')
+    io.log_info(f'元数据保存回执：{receipt["receipt_path"]}')
     io.log_info('保持目录内文件名不变；恢复会生成完整原件备份和回执，meta.dat 会保留。')
-    return {'metadata_path': str(metadata_filepath), 'count': len(data), 'manifest_path': str(manifest_filepath)}
+    return {'metadata_path': str(metadata_filepath), 'count': len(data), 'manifest_path': str(manifest_filepath),
+            'receipt_path': receipt['receipt_path']}
 
 
 def restore_faceset_metadata_folder(input_path, *, dry_run=False):
@@ -115,6 +111,11 @@ def restore_faceset_metadata_folder(input_path, *, dry_run=False):
     return receipt
 
 def add_landmarks_debug_images(input_path):
+    with guard_media_output(input_path) as directory:
+        _add_landmarks_debug_images(directory)
+
+
+def _add_landmarks_debug_images(input_path):
     io.log_info ("正在添加 landmarks 调试图...")
 
     for filepath in io.progress_bar_generator(pathex.get_image_paths(input_path), "处理中"):
@@ -195,6 +196,11 @@ def recover_original_aligned_filename(input_path, *, dry_run=False):
     return receipt
 
 def export_faceset_mask(input_dir):
+    with guard_media_output(input_dir) as directory:
+        _export_faceset_mask(directory)
+
+
+def _export_faceset_mask(input_dir):
     for filename in io.progress_bar_generator(pathex.get_image_paths (input_dir), "Processing"):
         filepath = Path(filename)
 

@@ -1,0 +1,12 @@
+.pending-review { padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid #284636 }
+.pending-review p { margin:4px 0 }
+.pending-review-row { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(140px,auto); gap:4px 16px; align-items:center; padding:7px 0; border-top:1px solid #1c3429 }
+.pending-review-row small { display:block; color:#a0b7aa; font-size:11px }
+.pending-review-row > .desk-line { gap:6px; justify-self:end }
+.pending-review-row > .pending-review-confirm { grid-column:1/-1; justify-self:stretch; padding:8px; background:#102419 }
+.pending-review-confirm span { margin-right:auto }
+.pending-review-confirm button:first-of-type { border-color:#8a6f43; color:#ffc777 }
+@media (max-width:1000px) {
+  .pending-review-row { grid-template-columns:1fr }
+  .pending-review-row > .desk-line { justify-self:start }
+}

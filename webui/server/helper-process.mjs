@@ -25,7 +25,7 @@ export async function closeHelperProcesses() {
 export function runHelperProcess(executable, args, {
   cwd, env, input, signal, label = "后台工具", timeoutMs = 120_000,
   maxBytes = 4 * 1024 * 1024, closeWaitMs = 10_000,
-  onStdout, onStderr, spawnProcess = spawn, terminateProcessTree = terminateChildProcessTree,
+  onSession, onStdout, onStderr, spawnProcess = spawn, terminateProcessTree = terminateChildProcessTree,
 } = {}) {
   if (signal?.aborted) return Promise.reject(Object.assign(new Error("操作已取消"), { name: "AbortError", code: "OPERATION_CANCELLED", status: 499 }));
   const id = `helper-${randomBytes(8).toString("hex")}`;
@@ -70,7 +70,7 @@ export function runHelperProcess(executable, args, {
       if (settled || failure) return;
       bytes += chunk.length;
       if (bytes > maxBytes) { stop(new HelperProcessError(`${label}响应超过允许大小`, "HELPER_OUTPUT_TOO_LARGE", 422)); return; }
-      target.push(chunk);
+      if (!onSession) target.push(chunk);
       try { callback?.(chunk); } catch (error) { stop(error); }
     };
     child.stdout.on("data", collect(stdout, onStdout));
@@ -84,7 +84,21 @@ export function runHelperProcess(executable, args, {
       finish(null, { code: closedCode, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") });
     });
     if (signal?.aborted) abort();
-    if (input === undefined) child.stdin?.end();
+    if (onSession) {
+      // A streaming caller serializes requests and consumes the pipes directly.
+      // Bound time and cumulative output separately for each request.
+      try {
+        onSession({
+          send(value) {
+            if (settled || failure || child.stdin.writableEnded) throw failure ?? new Error("工具已关闭");
+            bytes = 0;
+            timer.refresh();
+            child.stdin.write(JSON.stringify(value) + "\n");
+          },
+          end() { child.stdin.end(); },
+        });
+      } catch (error) { stop(error); }
+    } else if (input === undefined) child.stdin?.end();
     else child.stdin?.end(typeof input === "string" || Buffer.isBuffer(input) ? input : JSON.stringify(input));
   });
 }

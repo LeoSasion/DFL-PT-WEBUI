@@ -1,0 +1,1611 @@
+{
+  "buildInputSha256": "bc7d9899f2999a134a2e7d8a6c4dee70d644c7c1ff2c5260fce0bd4092f5b084",
+  "snapshotManifestSha256": "ef12086116f4f3b48a223764f9b820899e80894fc601e41ce8eb2b3d04ba0add",
+  "rounds": 4,
+  "order": [
+    "old/new",
+    "new/old",
+    "old/new",
+    "new/old"
+  ],
+  "history": {
+    "old": [
+      {
+        "before": true,
+        "browser": "159.0.8154.113",
+        "count": 10000,
+        "metrics": {
+          "clearedMiB": 12.69,
+          "clearedNodes": 948,
+          "first12Ms": 139.8,
+          "ms": 1349.11,
+          "cpuMs": 868.6,
+          "peakMiB": 20.46,
+          "peakNodes": 20918,
+          "pagedMiB": 13.18,
+          "pagedNodes": 950,
+          "layoutMedianMs": 2.2,
+          "layoutP95Ms": 3.3,
+          "sustainedMiB": 13.19,
+          "sustainedNodes": 950,
+          "closedMiB": 11.16,
+          "closedNodes": 556
+        },
+        "samples": [
+          {
+            "ms": 128.65,
+            "cpuMs": 87.71,
+            "heapMiB": 15.34,
+            "nodes": 8438
+          },
+          {
+            "ms": 151.85,
+            "cpuMs": 95.72,
+            "heapMiB": 14.61,
+            "nodes": 2198
+          },
+          {
+            "ms": 127.88,
+            "cpuMs": 80.45,
+            "heapMiB": 16.63,
+            "nodes": 5942
+          },
+          {
+            "ms": 136.4,
+            "cpuMs": 81.15,
+            "heapMiB": 16.25,
+            "nodes": 9686
+          },
+          {
+            "ms": 145.74,
+            "cpuMs": 96.21,
+            "heapMiB": 15.91,
+            "nodes": 13430
+          },
+          {
+            "ms": 139.12,
+            "cpuMs": 88.15,
+            "heapMiB": 18.16,
+            "nodes": 17174
+          },
+          {
+            "ms": 135.9,
+            "cpuMs": 92.65,
+            "heapMiB": 20.46,
+            "nodes": 20918
+          },
+          {
+            "ms": 144.78,
+            "cpuMs": 99.82,
+            "heapMiB": 15.18,
+            "nodes": 2510
+          },
+          {
+            "ms": 119.73,
+            "cpuMs": 71.57,
+            "heapMiB": 19.68,
+            "nodes": 6254
+          },
+          {
+            "ms": 119.06,
+            "cpuMs": 75.17,
+            "heapMiB": 18.58,
+            "nodes": 9998
+          }
+        ],
+        "processPeaks": {
+          "pythonPeakMiB": 50.05,
+          "mediaPeakMiB": 5.22
+        }
+      },
+      {
+        "before": true,
+        "browser": "159.0.8154.113",
+        "count": 10000,
+        "metrics": {
+          "clearedMiB": 12.68,
+          "clearedNodes": 948,
+          "first12Ms": 162.63,
+          "ms": 1926.78,
+          "cpuMs": 1056.29,
+          "peakMiB": 20.77,
+          "peakNodes": 21230,
+          "pagedMiB": 13.18,
+          "pagedNodes": 950,
+          "layoutMedianMs": 3.25,
+          "layoutP95Ms": 4.6,
+          "sustainedMiB": 13.19,
+          "sustainedNodes": 950,
+          "closedMiB": 11.17,
+          "closedNodes": 556
+        },
+        "samples": [
+          {
+            "ms": 169.22,
+            "cpuMs": 98.73,
+            "heapMiB": 15.61,
+            "nodes": 8438
+          },
+          {
+            "ms": 165.66,
+            "cpuMs": 100.19,
+            "heapMiB": 14.94,
+            "nodes": 2510
+          },
+          {
+            "ms": 184.66,
+            "cpuMs": 97.91,
+            "heapMiB": 14.55,
+            "nodes": 6254
+          },
+          {
+            "ms": 190.83,
+            "cpuMs": 103.58,
+            "heapMiB": 16.69,
+            "nodes": 9998
+          },
+          {
+            "ms": 340.08,
+            "cpuMs": 99.51,
+            "heapMiB": 16.28,
+            "nodes": 13742
+          },
+          {
+            "ms": 173.1,
+            "cpuMs": 111.48,
+            "heapMiB": 16.02,
+            "nodes": 17486
+          },
+          {
+            "ms": 182.02,
+            "cpuMs": 118.71,
+            "heapMiB": 20.77,
+            "nodes": 21230
+          },
+          {
+            "ms": 190.26,
+            "cpuMs": 128.15,
+            "heapMiB": 15.97,
+            "nodes": 3134
+          },
+          {
+            "ms": 165.79,
+            "cpuMs": 100.97,
+            "heapMiB": 14.85,
+            "nodes": 6878
+          },
+          {
+            "ms": 165.16,
+            "cpuMs": 97.06,
+            "heapMiB": 19.31,
+            "nodes": 10622
+          }
+        ],
+        "processPeaks": {
+          "pythonPeakMiB": 52.88,
+          "mediaPeakMiB": 4.6
+        }
+      },
+      {
+        "before": true,
+        "browser": "159.0.8154.113",
+        "count": 10000,
+        "metrics": {
+          "clearedMiB": 12.61,
+          "clearedNodes": 948,
+          "first12Ms": 118.09,
+          "ms": 1155.83,
+          "cpuMs": 766.77,
+          "peakMiB": 19.3,
+          "peakNodes": 20294,
+          "pagedMiB": 13.18,
+          "pagedNodes": 950,
+          "layoutMedianMs": 1.9,
+          "layoutP95Ms": 3.1,
+          "sustainedMiB": 13.19,
+          "sustainedNodes": 950,
+          "closedMiB": 11.16,
+          "closedNodes": 556
+        },
+        "samples": [
+          {
+            "ms": 115.39,
+            "cpuMs": 75.17,
+            "heapMiB": 14.39,
+            "nodes": 8438
+          },
+          {
+            "ms": 124.26,
+            "cpuMs": 84.12,
+            "heapMiB": 13.87,
+            "nodes": 1574
+          },
+          {
+            "ms": 110.81,
+            "cpuMs": 67.44,
+            "heapMiB": 15.87,
+            "nodes": 5318
+          },
+          {
+            "ms": 119.61,
+            "cpuMs": 75.62,
+            "heapMiB": 15.57,
+            "nodes": 9062
+          },
+          {
+            "ms": 119.49,
+            "cpuMs": 77.42,
+            "heapMiB": 17.8,
+            "nodes": 12806
+          },
+          {
+            "ms": 115.51,
+            "cpuMs": 79.82,
+            "heapMiB": 17.42,
+            "nodes": 16550
+          },
+          {
+            "ms": 128.26,
+            "cpuMs": 88.26,
+            "heapMiB": 16.63,
+            "nodes": 20294
+          },
+          {
+            "ms": 126.72,
+            "cpuMs": 92.89,
+            "heapMiB": 14.79,
+            "nodes": 2198
+          },
+          {
+            "ms": 99.31,
+            "cpuMs": 62.98,
+            "heapMiB": 19.3,
+            "nodes": 5942
+          },
+          {
+            "ms": 96.47,
+            "cpuMs": 63.05,
+            "heapMiB": 18.26,
+            "nodes": 9686
+          }
+        ],
+        "processPeaks": {
+          "pythonPeakMiB": 57.09,
+          "mediaPeakMiB": 24.13
+        }
+      },
+      {
+        "before": true,
+        "browser": "159.0.8154.113",
+        "count": 10000,
+        "metrics": {
+          "clearedMiB": 12.62,
+          "clearedNodes": 948,
+          "first12Ms": 105.53,
+          "ms": 1465.45,
+          "cpuMs": 839.88,
+          "peakMiB": 19.08,
+          "peakNodes": 20294,
+          "pagedMiB": 13.17,
+          "pagedNodes": 950,
+          "layoutMedianMs": 2,
+          "layoutP95Ms": 2.5,
+          "sustainedMiB": 13.19,
+          "sustainedNodes": 950,
+          "closedMiB": 11.15,
+          "closedNodes": 556
+        },
+        "samples": [
+          {
+            "ms": 103.35,
+            "cpuMs": 68.2,
+            "heapMiB": 14.38,
+            "nodes": 8438
+          },
+          {
+            "ms": 119.25,
+            "cpuMs": 80.9,
+            "heapMiB": 13.62,
+            "nodes": 1574
+          },
+          {
+            "ms": 147.93,
+            "cpuMs": 68.55,
+            "heapMiB": 15.96,
+            "nodes": 5318
+          },
+          {
+            "ms": 131.89,
+            "cpuMs": 70.31,
+            "heapMiB": 15.84,
+            "nodes": 9062
+          },
+          {
+            "ms": 236.65,
+            "cpuMs": 82.76,
+            "heapMiB": 15.37,
+            "nodes": 12806
+          },
+          {
+            "ms": 190.2,
+            "cpuMs": 113.73,
+            "heapMiB": 17.46,
+            "nodes": 16550
+          },
+          {
+            "ms": 152.61,
+            "cpuMs": 109.04,
+            "heapMiB": 16.91,
+            "nodes": 20294
+          },
+          {
+            "ms": 152.9,
+            "cpuMs": 102.28,
+            "heapMiB": 14.56,
+            "nodes": 1886
+          },
+          {
+            "ms": 115.47,
+            "cpuMs": 70.57,
+            "heapMiB": 19.08,
+            "nodes": 5630
+          },
+          {
+            "ms": 115.2,
+            "cpuMs": 73.54,
+            "heapMiB": 17.98,
+            "nodes": 9374
+          }
+        ],
+        "processPeaks": {
+          "pythonPeakMiB": 50.2,
+          "mediaPeakMiB": 25.2
+        }
+      }
+    ],
+    "new": [
+      {
+        "before": false,
+        "browser": "159.0.8154.113",
+        "count": 10000,
+        "metrics": {
+          "clearedMiB": 12.56,
+          "clearedNodes": 908,
+          "first12Ms": 137.65,
+          "ms": 883.1,
+          "cpuMs": 484.72,
+          "peakMiB": 15.87,
+          "peakNodes": 1312,
+          "pagedMiB": 11.32,
+          "pagedNodes": 910,
+          "layoutMedianMs": 0.7,
+          "layoutP95Ms": 1.1,
+          "sustainedMiB": 11.39,
+          "sustainedNodes": 910,
+          "closedMiB": 11.24,
+          "closedNodes": 556
+        },
+        "samples": [
+          {
+            "ms": 110.36,
+            "cpuMs": 59.96,
+            "heapMiB": 14.64,
+            "nodes": 1204
+          },
+          {
+            "ms": 94.25,
+            "cpuMs": 52.68,
+            "heapMiB": 14.06,
+            "nodes": 1216
+          },
+          {
+            "ms": 94.73,
+            "cpuMs": 49.14,
+            "heapMiB": 14.82,
+            "nodes": 1228
+          },
+          {
+            "ms": 89.95,
+            "cpuMs": 50.61,
+            "heapMiB": 14.04,
+            "nodes": 1240
+          },
+          {
+            "ms": 98.97,
+            "cpuMs": 52.83,
+            "heapMiB": 14.79,
+            "nodes": 1252
+          },
+          {
+            "ms": 82.3,
+            "cpuMs": 47.8,
+            "heapMiB": 15.52,
+            "nodes": 1264
+          },
+          {
+            "ms": 69.85,
+            "cpuMs": 39.95,
+            "heapMiB": 14.7,
+            "nodes": 1276
+          },
+          {
+            "ms": 82.38,
+            "cpuMs": 44.12,
+            "heapMiB": 15.41,
+            "nodes": 1288
+          },
+          {
+            "ms": 81.79,
+            "cpuMs": 45.27,
+            "heapMiB": 15.75,
+            "nodes": 1300
+          },
+          {
+            "ms": 78.52,
+            "cpuMs": 42.36,
+            "heapMiB": 15.87,
+            "nodes": 1312
+          }
+        ],
+        "processPeaks": {
+          "pythonPeakMiB": 54.72,
+          "mediaPeakMiB": 11.17
+        }
+      },
+      {
+        "before": false,
+        "browser": "159.0.8154.113",
+        "count": 10000,
+        "metrics": {
+          "clearedMiB": 12.57,
+          "clearedNodes": 908,
+          "first12Ms": 145.07,
+          "ms": 1161.51,
+          "cpuMs": 616.54,
+          "peakMiB": 15.88,
+          "peakNodes": 1312,
+          "pagedMiB": 11.33,
+          "pagedNodes": 910,
+          "layoutMedianMs": 0.9,
+          "layoutP95Ms": 1.4,
+          "sustainedMiB": 11.4,
+          "sustainedNodes": 910,
+          "closedMiB": 11.25,
+          "closedNodes": 556
+        },
+        "samples": [
+          {
+            "ms": 119.44,
+            "cpuMs": 64,
+            "heapMiB": 14.64,
+            "nodes": 1204
+          },
+          {
+            "ms": 106.42,
+            "cpuMs": 61.1,
+            "heapMiB": 14.07,
+            "nodes": 1216
+          },
+          {
+            "ms": 103.04,
+            "cpuMs": 55.25,
+            "heapMiB": 14.81,
+            "nodes": 1228
+          },
+          {
+            "ms": 115.84,
+            "cpuMs": 63.31,
+            "heapMiB": 14.06,
+            "nodes": 1240
+          },
+          {
+            "ms": 111.19,
+            "cpuMs": 58.52,
+            "heapMiB": 14.78,
+            "nodes": 1252
+          },
+          {
+            "ms": 111.48,
+            "cpuMs": 59.6,
+            "heapMiB": 15.51,
+            "nodes": 1264
+          },
+          {
+            "ms": 139.98,
+            "cpuMs": 73.75,
+            "heapMiB": 14.69,
+            "nodes": 1276
+          },
+          {
+            "ms": 148.52,
+            "cpuMs": 67.27,
+            "heapMiB": 15.4,
+            "nodes": 1288
+          },
+          {
+            "ms": 115.16,
+            "cpuMs": 62.97,
+            "heapMiB": 15.75,
+            "nodes": 1300
+          },
+          {
+            "ms": 90.44,
+            "cpuMs": 50.77,
+            "heapMiB": 15.88,
+            "nodes": 1312
+          }
+        ],
+        "processPeaks": {
+          "pythonPeakMiB": 51.4,
+          "mediaPeakMiB": 0.0
+        }
+      },
+      {
+        "before": false,
+        "browser": "159.0.8154.113",
+        "count": 10000,
+        "metrics": {
+          "clearedMiB": 12.56,
+          "clearedNodes": 908,
+          "first12Ms": 90.22,
+          "ms": 741.16,
+          "cpuMs": 411.1,
+          "peakMiB": 15.86,
+          "peakNodes": 1312,
+          "pagedMiB": 11.32,
+          "pagedNodes": 910,
+          "layoutMedianMs": 0.6,
+          "layoutP95Ms": 0.9,
+          "sustainedMiB": 11.39,
+          "sustainedNodes": 910,
+          "closedMiB": 11.24,
+          "closedNodes": 556
+        },
+        "samples": [
+          {
+            "ms": 73.25,
+            "cpuMs": 38.96,
+            "heapMiB": 14.64,
+            "nodes": 1204
+          },
+          {
+            "ms": 77.79,
+            "cpuMs": 43.89,
+            "heapMiB": 13.86,
+            "nodes": 1216
+          },
+          {
+            "ms": 69.83,
+            "cpuMs": 38.56,
+            "heapMiB": 14.61,
+            "nodes": 1228
+          },
+          {
+            "ms": 69.32,
+            "cpuMs": 38.29,
+            "heapMiB": 14.05,
+            "nodes": 1240
+          },
+          {
+            "ms": 77.87,
+            "cpuMs": 41.46,
+            "heapMiB": 14.79,
+            "nodes": 1252
+          },
+          {
+            "ms": 77.84,
+            "cpuMs": 42.19,
+            "heapMiB": 15.51,
+            "nodes": 1264
+          },
+          {
+            "ms": 69.42,
+            "cpuMs": 39.57,
+            "heapMiB": 14.7,
+            "nodes": 1276
+          },
+          {
+            "ms": 82.02,
+            "cpuMs": 45.62,
+            "heapMiB": 15.4,
+            "nodes": 1288
+          },
+          {
+            "ms": 78.12,
+            "cpuMs": 44.15,
+            "heapMiB": 15.75,
+            "nodes": 1300
+          },
+          {
+            "ms": 65.7,
+            "cpuMs": 38.41,
+            "heapMiB": 15.86,
+            "nodes": 1312
+          }
+        ],
+        "processPeaks": {
+          "pythonPeakMiB": 50.69,
+          "mediaPeakMiB": 13.37
+        }
+      },
+      {
+        "before": false,
+        "browser": "159.0.8154.113",
+        "count": 10000,
+        "metrics": {
+          "clearedMiB": 12.56,
+          "clearedNodes": 908,
+          "first12Ms": 111.04,
+          "ms": 767.35,
+          "cpuMs": 421.66,
+          "peakMiB": 15.88,
+          "peakNodes": 1312,
+          "pagedMiB": 11.33,
+          "pagedNodes": 910,
+          "layoutMedianMs": 0.7,
+          "layoutP95Ms": 1.2,
+          "sustainedMiB": 11.4,
+          "sustainedNodes": 910,
+          "closedMiB": 11.25,
+          "closedNodes": 556
+        },
+        "samples": [
+          {
+            "ms": 78.2,
+            "cpuMs": 43.95,
+            "heapMiB": 14.65,
+            "nodes": 1204
+          },
+          {
+            "ms": 78,
+            "cpuMs": 42.79,
+            "heapMiB": 13.86,
+            "nodes": 1216
+          },
+          {
+            "ms": 73.51,
+            "cpuMs": 41.78,
+            "heapMiB": 14.62,
+            "nodes": 1228
+          },
+          {
+            "ms": 82.29,
+            "cpuMs": 45.7,
+            "heapMiB": 14.06,
+            "nodes": 1240
+          },
+          {
+            "ms": 74.14,
+            "cpuMs": 39.87,
+            "heapMiB": 14.79,
+            "nodes": 1252
+          },
+          {
+            "ms": 69.18,
+            "cpuMs": 38.58,
+            "heapMiB": 15.53,
+            "nodes": 1264
+          },
+          {
+            "ms": 78,
+            "cpuMs": 43.34,
+            "heapMiB": 14.71,
+            "nodes": 1276
+          },
+          {
+            "ms": 82.47,
+            "cpuMs": 43.61,
+            "heapMiB": 15.41,
+            "nodes": 1288
+          },
+          {
+            "ms": 73.74,
+            "cpuMs": 39.59,
+            "heapMiB": 15.76,
+            "nodes": 1300
+          },
+          {
+            "ms": 77.82,
+            "cpuMs": 42.45,
+            "heapMiB": 15.88,
+            "nodes": 1312
+          }
+        ],
+        "processPeaks": {
+          "pythonPeakMiB": 50.59,
+          "mediaPeakMiB": 20.75
+        }
+      }
+    ]
+  },
+  "retention": {
+    "old": [
+      {
+        "before": true,
+        "metrics": {
+          "uiMs": 380,
+          "copyMs": 274,
+          "retainMs": 840,
+          "startMiB": 5.91,
+          "peakMiB": 6.55,
+          "endMiB": 6.04
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 82.16,
+          "mediaPeakMiB": 30.83
+        }
+      },
+      {
+        "before": true,
+        "metrics": {
+          "uiMs": 379,
+          "copyMs": 309,
+          "retainMs": 832,
+          "startMiB": 5.91,
+          "peakMiB": 6.55,
+          "endMiB": 6
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.94,
+          "mediaPeakMiB": 45.28
+        }
+      },
+      {
+        "before": true,
+        "metrics": {
+          "uiMs": 747,
+          "copyMs": 379,
+          "retainMs": 846,
+          "startMiB": 5.95,
+          "peakMiB": 6.81,
+          "endMiB": 6.07
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 82.0,
+          "mediaPeakMiB": 32.81
+        }
+      },
+      {
+        "before": true,
+        "metrics": {
+          "uiMs": 386,
+          "copyMs": 280,
+          "retainMs": 835,
+          "startMiB": 5.92,
+          "peakMiB": 6.56,
+          "endMiB": 6.03
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 82.09,
+          "mediaPeakMiB": 47.03
+        }
+      }
+    ],
+    "new": [
+      {
+        "before": false,
+        "metrics": {
+          "uiMs": 313,
+          "copyMs": 297,
+          "retainMs": 831,
+          "startMiB": 5.91,
+          "peakMiB": 6.78,
+          "endMiB": 6.01
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.79,
+          "mediaPeakMiB": 52.87
+        }
+      },
+      {
+        "before": false,
+        "metrics": {
+          "uiMs": 279,
+          "copyMs": 262,
+          "retainMs": 321,
+          "startMiB": 5.92,
+          "peakMiB": 6.51,
+          "endMiB": 5.97
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.91,
+          "mediaPeakMiB": 31.9
+        }
+      },
+      {
+        "before": false,
+        "metrics": {
+          "uiMs": 410,
+          "copyMs": 383,
+          "retainMs": 852,
+          "startMiB": 5.93,
+          "peakMiB": 6.77,
+          "endMiB": 6
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.81,
+          "mediaPeakMiB": 60.15
+        }
+      },
+      {
+        "before": false,
+        "metrics": {
+          "uiMs": 317,
+          "copyMs": 299,
+          "retainMs": 834,
+          "startMiB": 5.94,
+          "peakMiB": 6.81,
+          "endMiB": 6.04
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.83,
+          "mediaPeakMiB": 56.45
+        }
+      }
+    ]
+  },
+  "retentionPilot": {
+    "old": [
+      {
+        "before": true,
+        "metrics": {
+          "retainMs": 823,
+          "startMiB": 5.91,
+          "peakMiB": 6.86,
+          "endMiB": 6.04
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 82.08,
+          "mediaPeakMiB": 38.16
+        }
+      },
+      {
+        "before": true,
+        "metrics": {
+          "retainMs": 838,
+          "startMiB": 5.93,
+          "peakMiB": 6.85,
+          "endMiB": 6.04
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.91,
+          "mediaPeakMiB": 30.07
+        }
+      },
+      {
+        "before": true,
+        "metrics": {
+          "retainMs": 822,
+          "startMiB": 5.9,
+          "peakMiB": 6.54,
+          "endMiB": 5.96
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.8,
+          "mediaPeakMiB": 35.27
+        }
+      },
+      {
+        "before": true,
+        "metrics": {
+          "retainMs": 840,
+          "startMiB": 5.91,
+          "peakMiB": 6.85,
+          "endMiB": 6.04
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 82.02,
+          "mediaPeakMiB": 47.09
+        }
+      }
+    ],
+    "new": [
+      {
+        "before": false,
+        "metrics": {
+          "retainMs": 902,
+          "startMiB": 5.92,
+          "peakMiB": 6.76,
+          "endMiB": 6.33
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.81,
+          "mediaPeakMiB": 59.66
+        }
+      },
+      {
+        "before": false,
+        "metrics": {
+          "retainMs": 860,
+          "startMiB": 5.92,
+          "peakMiB": 6.78,
+          "endMiB": 6.02
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.95,
+          "mediaPeakMiB": 31.3
+        }
+      },
+      {
+        "before": false,
+        "metrics": {
+          "retainMs": 832,
+          "startMiB": 5.9,
+          "peakMiB": 6.77,
+          "endMiB": 6
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 82.1,
+          "mediaPeakMiB": 53.7
+        }
+      },
+      {
+        "before": false,
+        "metrics": {
+          "retainMs": 828,
+          "startMiB": 5.88,
+          "peakMiB": 6.76,
+          "endMiB": 6
+        },
+        "processPeaks": {
+          "pythonPeakMiB": 81.86,
+          "mediaPeakMiB": 31.21
+        }
+      }
+    ]
+  },
+  "faults": {
+    "lost": {
+      "before": {
+        "ms": 16035,
+        "injections": 1,
+        "status": "timeout",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      },
+      "final": {
+        "events": [
+          [
+            31,
+            "/api/desk/preserve",
+            "POST"
+          ],
+          [
+            46,
+            "/api/desk/preserve",
+            "failed"
+          ],
+          [
+            46,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            47,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            50,
+            "/api/operations",
+            200
+          ],
+          [
+            78,
+            "/api/operations",
+            200
+          ],
+          [
+            78,
+            "/api/operations/:id",
+            "GET"
+          ],
+          [
+            362,
+            "/api/operations/:id",
+            200
+          ],
+          [
+            363,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            368,
+            "/api/desk/versions",
+            200
+          ],
+          [
+            802,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            804,
+            "/api/operations",
+            200
+          ]
+        ],
+        "ms": 850,
+        "injections": 1,
+        "status": "pass",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      }
+    },
+    "progress": {
+      "before": {
+        "ms": 16040,
+        "injections": 1,
+        "status": "timeout",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      },
+      "final": {
+        "events": [
+          [
+            19,
+            "/api/desk/preserve",
+            "POST"
+          ],
+          [
+            26,
+            "/api/desk/preserve",
+            202
+          ],
+          [
+            27,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            28,
+            "/api/operations/:id",
+            "GET"
+          ],
+          [
+            59,
+            "/api/operations/:id",
+            "failed"
+          ],
+          [
+            59,
+            "/api/operations",
+            200
+          ],
+          [
+            59,
+            "/api/operations/:id",
+            "GET"
+          ],
+          [
+            288,
+            "/api/operations/:id",
+            200
+          ],
+          [
+            289,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            293,
+            "/api/desk/versions",
+            200
+          ]
+        ],
+        "ms": 319,
+        "injections": 1,
+        "status": "pass",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      }
+    },
+    "versions": {
+      "before": {
+        "ms": 16031,
+        "injections": 1,
+        "status": "timeout",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      },
+      "final": {
+        "events": [
+          [
+            31,
+            "/api/desk/preserve",
+            "POST"
+          ],
+          [
+            39,
+            "/api/desk/preserve",
+            202
+          ],
+          [
+            39,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            41,
+            "/api/operations/:id",
+            "GET"
+          ],
+          [
+            43,
+            "/api/operations",
+            200
+          ],
+          [
+            337,
+            "/api/operations/:id",
+            200
+          ],
+          [
+            338,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            339,
+            "/api/desk/versions",
+            "failed"
+          ],
+          [
+            340,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            345,
+            "/api/desk/versions",
+            200
+          ],
+          [
+            796,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            799,
+            "/api/operations",
+            200
+          ]
+        ],
+        "ms": 835,
+        "injections": 1,
+        "status": "pass",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      }
+    },
+    "stale": {
+      "before": {
+        "ms": 16020,
+        "injections": 1,
+        "status": "timeout",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      },
+      "final": {
+        "events": [
+          [
+            17,
+            "/api/desk/preserve",
+            "POST"
+          ],
+          [
+            23,
+            "/api/desk/preserve",
+            202
+          ],
+          [
+            24,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            24,
+            "/api/operations/:id",
+            "GET"
+          ],
+          [
+            27,
+            "/api/operations",
+            200
+          ],
+          [
+            341,
+            "/api/operations/:id",
+            200
+          ],
+          [
+            342,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            344,
+            "/api/desk/versions",
+            200
+          ],
+          [
+            347,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            353,
+            "/api/desk/versions",
+            200
+          ],
+          [
+            783,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            785,
+            "/api/operations",
+            200
+          ]
+        ],
+        "ms": 838,
+        "injections": 1,
+        "status": "pass",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      }
+    },
+    "stall": {
+      "before": {
+        "ms": 16023,
+        "injections": 1,
+        "status": "timeout",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      },
+      "final": {
+        "events": [
+          [
+            21,
+            "/api/desk/preserve",
+            "POST"
+          ],
+          [
+            28,
+            "/api/desk/preserve",
+            202
+          ],
+          [
+            29,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            30,
+            "/api/operations/:id",
+            "GET"
+          ],
+          [
+            55,
+            "/api/operations",
+            200
+          ],
+          [
+            310,
+            "/api/operations/:id",
+            200
+          ],
+          [
+            311,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            786,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            788,
+            "/api/operations",
+            200
+          ],
+          [
+            1540,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            1542,
+            "/api/operations",
+            200
+          ],
+          [
+            3044,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            3046,
+            "/api/operations",
+            200
+          ],
+          [
+            4319,
+            "/api/desk/versions",
+            "failed"
+          ],
+          [
+            4319,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            4324,
+            "/api/desk/versions",
+            200
+          ]
+        ],
+        "ms": 4383,
+        "injections": 1,
+        "status": "pass",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      }
+    },
+    "stuckpost": {
+      "final": {
+        "events": [
+          [
+            22,
+            "/api/desk/preserve",
+            "POST"
+          ],
+          [
+            695,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            697,
+            "/api/operations",
+            200
+          ],
+          [
+            2212,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            2214,
+            "/api/operations",
+            200
+          ],
+          [
+            5222,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            5225,
+            "/api/operations",
+            200
+          ],
+          [
+            8229,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            8232,
+            "/api/operations",
+            200
+          ],
+          [
+            10032,
+            "/api/desk/preserve",
+            "failed"
+          ],
+          [
+            10032,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            10032,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            10035,
+            "/api/operations",
+            200
+          ],
+          [
+            10035,
+            "/api/operations",
+            200
+          ],
+          [
+            10036,
+            "/api/operations/:id",
+            "GET"
+          ],
+          [
+            10039,
+            "/api/operations/:id",
+            200
+          ],
+          [
+            10040,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            10045,
+            "/api/desk/versions",
+            200
+          ]
+        ],
+        "ms": 10062,
+        "injections": 1,
+        "status": "pass",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      }
+    },
+    "normal": {
+      "final": {
+        "events": [
+          [
+            19,
+            "/api/desk/preserve",
+            "POST"
+          ],
+          [
+            26,
+            "/api/desk/preserve",
+            202
+          ],
+          [
+            27,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            28,
+            "/api/operations/:id",
+            "GET"
+          ],
+          [
+            59,
+            "/api/operations",
+            200
+          ],
+          [
+            340,
+            "/api/operations/:id",
+            200
+          ],
+          [
+            341,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            347,
+            "/api/desk/versions",
+            200
+          ],
+          [
+            787,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            790,
+            "/api/operations",
+            200
+          ]
+        ],
+        "ms": 830,
+        "injections": 0,
+        "status": "pass",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      }
+    },
+    "dual": {
+      "final": {
+        "events": [
+          [
+            21,
+            "/api/desk/preserve",
+            "POST"
+          ],
+          [
+            29,
+            "/api/desk/preserve",
+            202
+          ],
+          [
+            29,
+            "/api/operations",
+            "GET"
+          ],
+          [
+            32,
+            "/api/operations/:id",
+            "GET"
+          ],
+          [
+            56,
+            "/api/operations",
+            200
+          ],
+          [
+            298,
+            "/api/operations/:id",
+            200
+          ],
+          [
+            299,
+            "/api/desk/versions",
+            "GET"
+          ],
+          [
+            304,
+            "/api/desk/versions",
+            200
+          ]
+        ],
+        "ms": 317,
+        "injections": 0,
+        "status": "pass",
+        "checkPosts": 1,
+        "preservePosts": 1,
+        "disk": [
+          "ready"
+        ]
+      }
+    }
+  }
+}

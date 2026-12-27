@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { PATHS } from "../server/paths.mjs";
 import {
   importWorkspaceVideo,
+  findMaterial,
   listWorkspaceMaterialArchives,
   rollbackArchivedMaterial,
   restoreWorkspaceMaterial,
@@ -53,6 +55,7 @@ test("material replacement is recoverable and every restore creates an undo arch
   const replacement = Buffer.from("DFLSN_REPLACEMENT_VIDEO");
   const imported = await importWorkspaceVideo("src", uploadRequest(replacement), {
     encodedFileName: encodeURIComponent("replacement.mov"),
+    requestId:randomUUID(), expected:(await findMaterial("src")).revision,
     replace: true,
   });
 
@@ -61,12 +64,18 @@ test("material replacement is recoverable and every restore creates an undo arch
   const archives = await listWorkspaceMaterialArchives("src");
   assert.ok(archives.some((archive) => archive.token === imported.archiveToken));
 
-  const restored = await restoreWorkspaceMaterial("src", imported.archiveToken);
+  const restored = await restoreWorkspaceMaterial("src", imported.archiveToken, {
+    requestId:randomUUID(), expected:imported.revision,
+    archiveRevision:archives.find(row => row.token === imported.archiveToken).revision,
+  });
   assert.deepEqual(await readFile(originalPath), original);
   await assert.rejects(access(replacementPath));
   assert.match(restored.undoToken, /^\d{14}-[a-f0-9]{10}$/);
 
-  const undo = await restoreWorkspaceMaterial("src", restored.undoToken);
+  const undo = await restoreWorkspaceMaterial("src", restored.undoToken, {
+    requestId:randomUUID(), expected:restored.revision,
+    archiveRevision:(await listWorkspaceMaterialArchives("src")).find(row => row.token === restored.undoToken).revision,
+  });
   assert.deepEqual(await readFile(replacementPath), replacement);
   assert.match(undo.undoToken, /^\d{14}-[a-f0-9]{10}$/);
 });

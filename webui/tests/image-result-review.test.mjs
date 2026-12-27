@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { imageResultVersions } from "../src/domain/image-result-review.js";
 import { runtimeApi } from "../src/runtime/api.js";
+import { formatBytes } from "../src/domain/format-bytes.js";
+
+test("small references keep their size in the upload confirmation", () => {
+  assert.equal(formatBytes(0), "0 B");
+  assert.equal(formatBytes(876), "876 B");
+  assert.equal(formatBytes(12600), "12.3 KB");
+  assert.equal(formatBytes(1024 ** 2), "1.0 MB");
+});
 
 test("versions follow the original input across tasks and preserve their parameter and cost records", () => {
   const old = { id: "old", createdAt: "2026-10-01", inputs: [{ inputId: "shared", name: "face.png" }], results: [{ index: 0, name: "result.png" }], prompt: "old prompt", usage: { amount: 1, currency: "CNY" } };

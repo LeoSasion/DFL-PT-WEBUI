@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { RuntimeServer, SUPPORTED_OPERATION_KINDS } from "../server/app-server.mjs";
+import { jobHoldsWorkspace } from "../shared/task-states.mjs";
 import { OperationManager } from "../server/operation-manager.mjs";
 
 class ApiJobManager extends EventEmitter {
@@ -15,7 +16,7 @@ class ApiJobManager extends EventEmitter {
   }
 
   activeJobs() {
-    return [];
+    return this.list().filter(jobHoldsWorkspace);
   }
 
   async flushAll() {}
@@ -25,14 +26,15 @@ async function jsonRequest(baseUrl, pathname, { method = "GET", cookie, body } =
   const response = await fetch(`${baseUrl}${pathname}`, {
     method,
     headers: {
-      ...(cookie ? { Cookie: cookie } : {}),
+      ...cookie,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return {
     status: response.status,
-    cookie: response.headers.get("set-cookie")?.split(";", 1)[0] ?? null,
+    cookie: response.headers.has("set-cookie") ? { Cookie:response.headers.get("set-cookie").split(";", 1)[0],
+      "X-DFL-Project":"default", "X-DFL-Instance":(await response.clone().json()).data.instanceId } : null,
     body: await response.json(),
   };
 }
@@ -118,7 +120,8 @@ test("runtime exposes fixed operations, system snapshots, material recovery, and
   assert.equal(health.status, 200);
   assert.ok(health.cookie);
 
-  for (const endpoint of ["/api/tools/assets/src/roles/assign", "/api/roles/assignments/20260908000000-abcdef0123/restore"]) {
+  for (const endpoint of ["/api/models/example/recover-save", "/api/models/example/backups/retain-evaluation",
+    "/api/tools/assets/src/roles/assign", "/api/roles/assignments/20260908000000-abcdef0123/restore"]) {
     const unauthorized = await jsonRequest(baseUrl,endpoint,{method:"POST",body:{}});
     assert.equal(unauthorized.status,403);
     server.jobManager.list = () => [{id:"active-test",state:"running"}];

@@ -50,7 +50,11 @@ export function BackgroundOperations({ projectId, serviceOnline, onError, onNoti
   useEffect(() => {
     if (!projectId) return undefined;
     const dispose = runtimeApi.watchOperations({
-      onRecords: records => setResults(records.filter(item => item.resultTarget && ["succeeded", "cancelled", "failed", "interrupted"].includes(item.status)).sort((a, b) => String(b.finishedAt).localeCompare(String(a.finishedAt))).slice(0, 3)),
+      onRecords: records => {
+        const next = records.filter(item => item.resultTarget && ["succeeded", "cancelled", "failed", "interrupted"].includes(item.status))
+          .sort((a, b) => String(b.finishedAt).localeCompare(String(a.finishedAt))).slice(0, 3);
+        setResults(current => JSON.stringify(next) === JSON.stringify(current) ? current : next);
+      },
       onUpdate: activeRecords => {
         operationsRef.current = activeRecords;
         setOperations(activeRecords);
@@ -88,9 +92,13 @@ export function BackgroundOperations({ projectId, serviceOnline, onError, onNoti
     finally { if (monitor.current === current) setChecking(false); }
   };
   const visibleResults = results.filter(item => !dismissed.has(item.id));
+  const resultStatus = operation => [
+    t(operation.status === "succeeded" ? "处理完成" : operation.status === "cancelled" ? "已取消，可检查已完成部分" : "需要检查结果"),
+    operation.resultTarget.side?.toUpperCase(),
+  ].filter(Boolean).join(" · ");
   const openResult = operation => { setResultsExpanded(false); onOpenResult?.(operation); };
   const resultCards = visibleResults.map(operation => <article className="background-result-card" key={operation.id}>
-      <div><strong>{t(operation.label)}</strong><span>{t(operation.status === "succeeded" ? "处理完成" : operation.status === "cancelled" ? "已取消，可检查已完成部分" : "需要检查结果")} · {operation.resultTarget.side?.toUpperCase()}</span></div>
+      <div><strong>{t(operation.label)}</strong><span>{resultStatus(operation)}</span></div>
       <button type="button" className="button secondary" disabled={!serviceOnline} onClick={() => openResult(operation)}>{t(operation.status === "succeeded" ? "查看结果" : "查看并继续")}</button>
       <button type="button" className="text-button" aria-label={`${t("收起结果")} ${t(operation.label)}`} onClick={() => setDismissed(current => new Set([...current, operation.id]))}>{t("收起")}</button>
     </article>);
@@ -98,7 +106,7 @@ export function BackgroundOperations({ projectId, serviceOnline, onError, onNoti
     {visibleResults.length && resultsTarget?.current ? createPortal(<section className="background-results-inline" aria-label={t("最近后台结果")}
       onKeyDown={event => { if (event.key === "Escape" && resultsExpanded) { event.stopPropagation(); setResultsExpanded(false); resultsToggle.current?.focus(); } }}>
       <strong title={t(visibleResults[0].label)}>{t(visibleResults[0].label)}</strong>
-      <span>{t(visibleResults[0].status === "succeeded" ? "处理完成" : "需要检查结果")} · {visibleResults[0].resultTarget.side?.toUpperCase()}</span>
+      <span>{resultStatus(visibleResults[0])}</span>
       <button type="button" className="text-button" disabled={!serviceOnline} onClick={() => openResult(visibleResults[0])}>{t("查看结果")}</button>
       <button type="button" className="text-button" ref={resultsToggle} aria-expanded={resultsExpanded} onClick={() => setResultsExpanded(value => !value)}>{t("最近结果 {count}", { count: visibleResults.length })}</button>
       {resultsExpanded ? <div className="background-results-popover">{resultCards}</div> : null}
@@ -116,7 +124,7 @@ export function BackgroundOperations({ projectId, serviceOnline, onError, onNoti
       const detail = stale ? t("保留上次进度，实际结果待确认。") : uncertain ? t(cancellation.message)
         : cancellation?.phase === "sending" ? t("正在提交取消请求…")
           : cancelling ? t("取消请求已收到，正在等待操作结束。")
-            : [operation.stage, operation.detail].filter(Boolean).join(" · ");
+            : [t(operation.stage), operation.detail].filter(Boolean).join(" · ");
       return <LoadingProgress
         key={operation.id}
         label={t(operation.label || "后台分析")}

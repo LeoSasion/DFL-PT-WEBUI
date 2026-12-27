@@ -9,6 +9,7 @@ from datetime import datetime
 from core.file_hash import file_sha256
 from me_backend.model_lock import model_write_lock, protect_pretrained_parent
 from me_backend.checkpoint_backup import TAE_RESTORE_PENDING
+from me_backend.checkpoint_publication import generation
 from me_backend.web_bridge import (TrainingHeartbeat, WebControl, _run_training,
                                    load_config_options, validate_model_name)
 from .config import TrainConfig
@@ -100,6 +101,7 @@ def _train_web(args):
     if (directory / TAE_RESTORE_PENDING).exists():
         raise RuntimeError("TAE restore is pending; retry restore-backup before resuming training")
     checkpoint = directory / "tae.pt"
+    initial_generation = generation(checkpoint)
     if (directory / "me.pt").exists():
         raise ValueError("Select a separate TAE model directory; this directory contains an ME checkpoint")
     options = load_config_options(args)
@@ -153,7 +155,7 @@ def _train_web(args):
         try:
             _run_training(args, engine, name, directory, pair, heartbeat, stop_at_utc=stop_at_utc,
                           save_interval_seconds=(interval or 60) * 60 if args.save_every is None else None,
-                          save_on_start=not args.resume,
+                          save_on_start=not args.resume, initial_generation=initial_generation,
                           on_prepared=(lambda: _publish_pretraining(directory, pair.source_data)) if pretraining else None)
         except BaseException:
             if initialize is not None and engine.iteration == 0:

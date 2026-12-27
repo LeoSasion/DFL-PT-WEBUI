@@ -16,6 +16,27 @@
 
 本地检查只反映所选项目。源码定稿后在候选副本运行 `.\_internal\node\bin\node.exe tools\release-snapshot.mjs write`，审查清单差异，并用 `-Mode Configuration -CheckSourceSnapshot` 复核。先保留原工作区中未提交与未跟踪的源码，再建立干净候选。旧版固定来源、EXE、便携包和校验文件保持原样。
 
+### 安装回执与版本检查
+
+源码包和便携包在各自的 `release/installation.json` 写入 `manifestSha256`，计算对象是实际加入包内的 `release/source-files.json` 完整文件。启动器从固定 ZIP 安装或升级时按相同方式绑定回执。重新生成本地清单不会更新安装回执。反馈里的 `source.status` 描述清单内文件，`receiptStatus` 表示回执匹配、缺失、未绑定或不一致。来源字段的显示条件见[启动器说明](LAUNCHER.md#如何核对安装来源)。
+
+`tools/verify-version.mjs` 核对两个安装脚本、根目录 BAT、启动器常量、运行时清单和 WebUI 的版本约束，并比对两个安装脚本中的 Node 归档摘要。`tools/verify-workstation.mjs --check` 和 `--ci` 都执行这一步。Windows CI 根据版本文件选择 Node，在测试副本逐项改变版本来验证拦截，再用项目内 Pester 4.10.1 执行隔离安装与升级测试。已准备测试依赖时，可以运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/run-launcher-tests.ps1 -InstallationOnly` 单独复测。
+
+### 开发检查与启动器发行检查
+
+应用源码提交 P 公开后才能取得它的固定 ZIP 摘要，随后在启动器提交 Q 更新 `release/source-pin.json`。两步都需要保留固定提交的 Git 历史。普通 Windows CI 通过完整检出获取它。
+
+| 时点 | 检查 | 通过条件 |
+| --- | --- | --- |
+| 开发和准备 P | `tools/verify-workstation.mjs --ci` 或已有本机构建时的 `--check` | 上一份固定来源的产品、版本、代码树、归档根目录和摘要格式与其记录对应。允许本次版本或清单领先。仍须复核当前源码清单和构建。 |
+| 准备发行 Q | `tools/verify-workstation.mjs --ci --release`，或手动触发 Windows 工作流并勾选 `release` | 上述检查通过，当前工作树干净，应用版本和分发清单都与 P 一致。启动器打包还会复核来源版本、代码树和清单。 |
+
+在仓库根目录用项目 Node 执行以上脚本。仅追加 `--release` 会进入本机完整验证流程。复用已有本机构建时可用 `--check --release`。这些检查不下载 ZIP，也不替代实际文件的 SHA-256 核对或公开发行授权。发布前另按[启动器说明](LAUNCHER.md)核对实际来源和资产。
+
+在干净的启动器提交 Q 上，另用项目 Python 运行 `tools/verify-fixed-source.py <实际下载的 fixed-source.zip>`。该步骤先比对归档 SHA-256，再核对提交、目录、清单和所有文件的原始字节，包含测试和文档。GitHub 的 ZIP 和本地归档可能使用不同的压缩参数，不能用本机 ZIP 的摘要替代公开下载的摘要。只有逐项复核工作站指南及其截图后，才将 `workstationGuideCommit` 写为应用提交 P。历史快照缺少该字段时保留原有说明。
+
+分发时请同时保留 `release/build-integrity.mjs`、`release/source-integrity.mjs` 和 `tools/dist-provenance.mjs`。只读模式 `check` 核对构建来源与产物。日常启动与源码安装使用 `ensure`，仅在离线且所需源码与依赖完整时自动重建。启动器内嵌同一核验模块，读取环境状态时不运行所选项目中的前端构建脚本。旧构建只有输入记录时，需要重新构建才能获得完整回执。
+
 ## 先预览
 
 在仓库根目录运行：
@@ -38,7 +59,7 @@ JavaScript 依赖从 `webui/package.json` 的 `dependencies` 和已安装的 opt
 
 ## 生成发布材料
 
-源码包与便携包的正式构建均要求干净的 Git 工作区，包括未跟踪文件。两个包都会用项目 Node 验证当前提交的源码清单，范围包括 WebUI 的 HTML 入口。提交前先确认新增、删除与内容变化符合预期。便携包还会检查以下内容。
+源码包与便携包的正式构建均要求干净的 Git 工作区，包括未跟踪文件。两个包都会用项目 Node 验证当前提交的源码清单，范围包括 WebUI 的 HTML 入口、根目录的 `install-source.bat`、`启动 WebUI.bat`、`传统命令菜单.bat` 和 `_internal/setenv.bat`。源码完整性检查只核对列出的根目录脚本名。安装检查按该版本清单中已有的条目逐项核验，旧清单缺少新增入口时保留原核验范围。提交前先确认新增、删除与内容变化符合预期。便携包还会检查以下内容。
 
 - WebUI 在候选副本完成打包和本地 worker 准备后生成第 2 版构建回执。执行 `tools/dist-provenance.mjs check` 分别核对构建输入、输出路径和产物字节，检查网页直接引用的本地资源和 worker。旧回执只记录输入，须重新构建。检查失败时先定位差异，不要直接重写回执。
 - 在同一副本构建启动器，核对入口 EXE、宿主、程序集、内嵌验签组件、脚本、UI、源文件回执与 Git 中实际打包的文件。旧宿主或不匹配的来源会阻止打包。已具备固定 SDK 和验签依赖时可用 `launcher/build-host.ps1 -NoDownload`。
@@ -71,10 +92,10 @@ SHA256SUMS
 若公开仓库采用没有本机开发历史的干净首提交，可以显式指定公开快照仓库。工具要求公开提交与当前 `--ref` 的 Git tree 完全相同，manifest 只记录公开 `sourceCommit` / `sourceTree`：
 
 ```powershell
-.\.venv\Scripts\python.exe -I -B tools\build-release.py build --kind both --cuda-runtime cu128 --source-commit <public-root-commit> --source-repository <public-snapshot-repository> --output-dir release-output\candidate-cu128
+.\.venv\Scripts\python.exe -I -B tools\build-release.py build --kind both --cuda-runtime cu128 --source-commit '<public-root-commit>' --source-repository '<public-snapshot-repository>' --output-dir release-output\candidate-cu128
 ```
 
-辅助权重的路径与固定 SHA 在配置中逐项列出。四个 `.npy` 的来源审查确认它们存在于固定 iperov/DeepFaceLab 上游树、该仓库根许可为 GPL-3.0；没有发现单独的权重许可文本。`licenseStatus: verified` 表示上游来源和仓库许可依据已核对，不表示存在单独的权重授权声明。SFace 使用专门的 Apache-2.0 文本。配置记录审查依据，禁止在来源审查尚未确认时静默捆绑。`--weights download` 可生成省略四个 `.npy` 的运行包，用户首次使用提取/增强前需执行现有下载准备脚本；脚本按 SHA 检查下载文件。通用 XSeg 推理权重是两类发行包的必需资产，由 `release/generic-xseg.json` 固定来源、完整张量转换及散列；即使使用 `--weights download`，也必须将它实际放入源码包和便携包。缺失或散列不符会阻止构建。原包 GPL 许可、摘要及 WF 类型元数据一并保留。发行页另附同一个 `XSeg_256.pth`，供 Git 克隆安装按 SHA 获取；下载源码或便携包无需另下此资产。
+辅助权重的路径与固定 SHA 在配置中逐项列出。[打包清单](../release/package-config.json)中的 S3FD、2DFAN、3DFAN 共三个 `.npy` 文件，来源审查确认它们存在于固定 iperov/DeepFaceLab 上游树、该仓库根许可为 GPL-3.0；没有发现单独的权重许可文本。`licenseStatus: verified` 表示上游来源和仓库许可依据已核对，不表示存在单独的权重授权声明。SFace 使用专门的 Apache-2.0 文本。配置记录审查依据，禁止在来源审查尚未确认时静默捆绑。`--weights download` 可生成省略上述三个 `.npy` 文件的运行包，使用 S3FD 或 FAN 兼容提取模式前需执行 `tools/prepare-vision-runtime.ps1`；脚本按 SHA 检查下载文件。通用 XSeg 推理权重是两类发行包的必需资产，由 `release/generic-xseg.json` 固定来源、完整张量转换及散列；即使使用 `--weights download`，也必须将它实际放入源码包和便携包。缺失或散列不符会阻止构建。原包 GPL 许可、摘要及 WF 类型元数据一并保留。发行页另附同一个 `XSeg_256.pth`，供 Git 克隆安装按 SHA 获取；下载源码或便携包无需另下此资产。
 
 ## 用户恢复与展开
 

@@ -1,6 +1,8 @@
 import { withRequestDeadline } from "./request-deadline.js";
 
-const confirmedStates = new Set(["cancelling", "cancelled", "succeeded", "failed", "interrupted"]);
+import { terminalOperationStates } from "../../shared/task-states.mjs";
+
+const confirmedStates = new Set(["cancelling", ...terminalOperationStates]);
 
 export async function cancelOperationAndCheck(id, { cancel, read, signal, timeoutMs = 10_000 }) {
   try {

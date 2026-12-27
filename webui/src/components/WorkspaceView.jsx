@@ -1,3 +1,8 @@
+// WorkspaceView is already route-split. A nested lazy boundary delayed the
+// very first history request until a second client chunk had mounted.
+import Desk from "./ProjectDesk.jsx";
+import { stageLabels } from "../../shared/workflow-steps.mjs";
+import { jobHoldsWorkspace, terminalJobStates } from "../../shared/task-states.mjs";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   IconAlertTriangle,
@@ -19,6 +24,7 @@ import { runtimeApi } from "../runtime/api.js";
 import { useI18n } from "../i18n.jsx";
 import { LoadingProgress } from "./ProgressFeedback.jsx";
 import { OutputGallery } from "./OutputGallery.jsx";
+import { DeliveryFormat } from "./DeliveryFormat.jsx";
 import { useDialogFocus } from "./Overlays.jsx";
 import { useWorkspaceRead } from "../runtime/useWorkspaceRead.js";
 import { matchingArchives, videoSelectionIssue } from "../domain/desk-review.js";
@@ -104,7 +110,7 @@ function MaterialSlot({
     if (!issue) onImport(side, files[0], Boolean(material));
   };
   const label = side === "src" ? t("SRC 源视频") : t("DST 目标视频");
-  const materialVersion = encodeURIComponent(`${material?.modifiedAt ?? ""}:${material?.bytes ?? 0}`);
+  const materialVersion = encodeURIComponent(material?.revision ?? `${material?.modifiedAt ?? ""}:${material?.bytes ?? 0}`);
   return (
     <section className={dragging ? "material-slot is-dragging" : "material-slot"}
       aria-label={label}
@@ -279,6 +285,9 @@ function MaterialHistoryDrawer({ side, archives, loading, error, restoring, rest
           <div className="material-history-list">
             {!matches.length && <div className="material-history-state">{t("未找到匹配的归档。")}</div>}
             {matches.map((archive) => {
+              if (archive.invalid) return <article key={archive.token}>
+                <IconAlertTriangle size={17}/><div><strong>{t("归档异常，已暂停恢复")}</strong><small>{archive.token}</small></div>
+              </article>;
               const busy = restoring === archive.token;
               return (
                 <article key={archive.token}>
@@ -287,6 +296,7 @@ function MaterialHistoryDrawer({ side, archives, loading, error, restoring, rest
                     <strong>{new Date(archive.archivedAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")}</strong>
                     <small title={archive.originalName}>{archive.originalName}</small>
                     <small>{archiveFormat(archive)} · {formatBytes(archive.bytes)}</small>
+                    <small>{archive.sha256 ? "SHA-256 · "+archive.sha256.slice(0,16) : t("旧版无内容摘要，请人工核对。")}</small>
                   </div>
                   <button
                     className="button secondary"
@@ -324,13 +334,15 @@ function ModelBackupDrawer({ model, backups, loading, error, restoreDisabled, ac
   }}><aside className="material-history-drawer" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="model-backup-title">
     <header><div><span>{model.type === "TAE" ? "TAEQI2.1" : "ME"}</span><h3 id="model-backup-title">{t("模型恢复点 · {name}", { name: model.name })}</h3></div>
       <button ref={initialFocusRef} className="icon-button quiet" type="button" aria-label={t("关闭恢复历史")} onClick={onClose}><IconX size={17} /></button></header>
-    <p>{t("默认保留最近三代自动恢复点。手动备份单独保留。请在训练停止后恢复，当前模型将另存。")}</p>
+    <p>{t("默认保留最近三代自动恢复点。手动备份单独保留。请在训练停止后恢复，原件可核验时创建手动备份，损坏时隔离待查。")}</p>
     {error ? <div className="material-history-state workspace-read-error" role="alert"><p>{t(error.message)}</p>
       <button className="button secondary" type="button" onClick={onRetry} disabled={loading}>{t("重新读取")}</button></div>
       : loading ? <div className="material-history-state" role="status">{t("正在读取恢复点…")}</div>
         : backups?.length ? <div className="material-history-list">{backups.map(backup => <article key={backup.id}>
           <span className="material-history-icon"><IconBoxModel2 size={17} /></span><div>
             <strong>{t("迭代 {count}", { count: backup.iteration })}</strong>
+            {backup.evaluationSnapshotId && <small className="model-backup-time">
+              {t("评测留存")} · <code>{backup.evaluationSnapshotId}</code></small>}
             <small className="model-backup-time">{backup.kind === "automatic" ? t("自动备份") : backup.kind === "legacy" ? t("旧版备份") : t("手动备份")}
               <time dateTime={backup.createdAt}>{new Date(backup.createdAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")}</time>
             </small>
@@ -360,17 +372,29 @@ function WorkspaceActionDialog({ action, busy, error, onClose, onConfirm, onRefr
   if (!action) return null;
   const title = action.kind === "import" ? (action.replacing ? t("更换视频素材") : t("导入视频素材"))
     : action.kind === "restore" ? t("恢复视频素材")
+      : action.kind === "recover-save" ? t("继续模型保存")
       : action.kind === "restore-model" ? t("恢复模型") : t("归档已结束任务");
-  const uncertain = error && (!error.status || error.status >= 500 || error.status === 408);
+  const uncertain = error && (!error.status || error.status >= 500 || error.status === 408 || error.status < 400);
   return <div className="modal-backdrop workspace-action-backdrop"><section className="modal-card workspace-action-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-action-title" ref={dialogRef}>
     <header><h2 id="workspace-action-title">{title}</h2></header>
     <div className="workspace-action-body">
-      {action.kind === "archive" ? <p>{t("把 {count} 个已结束任务的日志移入归档？素材、模型和成片会保留。",{count:action.count})}</p>
+      {action.kind === "archive" ? <>
+        <p>{t("把 {count} 个已结束任务的日志移入归档？素材、模型和成片会保留。",{count:action.preview.jobIds.length})}</p>
+        {action.preview.retained > 0 && <p>{t("另有 {count} 个任务保留在列表中，流程占用或回执待核对的任务不会归档。",{count:action.preview.retained})}</p>}
+        <details><summary>{t("查看本次归档的任务编号")}</summary>
+          <div style={{maxHeight:"25vh",overflow:"auto"}}>{action.preview.jobIds.map(id => <div key={id}>{id}</div>)}</div>
+        </details>
+      </>
+        : action.kind === "recover-save" ? <><strong>{action.name}</strong>
+          <p>{t("请先停止模型任务。将核对权重和记录，匹配后完成上次保存。发现冲突会保留现场。")}</p>
+          <small>SHA-256 · {action.journal.slice(0,16)}</small></>
         : action.kind === "restore-model" ? <><strong>{action.model}</strong>
-          <p>{t("将模型恢复到迭代 {count}？当前检查点会先保存为手动备份，供再次恢复。", { count:action.backup.iteration })}</p>
+          <p>{t("将模型恢复到迭代 {count}？可核验的原件先另存手动备份，损坏的原件会隔离待查。", { count:action.backup.iteration })}</p>
+          {action.backup.evaluationSnapshotId && <small>{t("评测留存")} · {action.backup.evaluationSnapshotId}</small>}
           <small>{action.backup.kind === "automatic" ? t("自动备份") : action.backup.kind === "legacy" ? t("旧版备份") : t("手动备份")} · {action.backup.id}</small></> : <>
         <strong>{action.side === "src" ? t("SRC 源视频") : t("DST 目标视频")}</strong>
         <p className="workspace-action-filename">{action.file?.name ?? action.archive?.originalName}</p>
+        {action.archive && <small>{action.archive.token} · {action.archive.sha256 ? "SHA-256 · "+action.archive.sha256.slice(0,16) : t("旧版无内容摘要，请人工核对。")}</small>}
         <small>{formatBytes(action.file?.size ?? action.archive?.bytes)}{action.archive?.archivedAt ? ` · ${new Date(action.archive.archivedAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")}` : ""}</small>
         {action.file && !busy && <ImportPreview file={action.file}/>}
         {action.impact && <div className="material-impact">
@@ -392,6 +416,44 @@ function WorkspaceActionDialog({ action, busy, error, onClose, onConfirm, onRefr
   </section></div>;
 }
 
+const statusText = { current: "最新", unknown: "来源未知", stale: "需复查", incomplete: "不完整", empty: "未生成" };
+function ProjectDesk({ data, deskRequest, onDeskHandled, blockedReason, ...props }) {
+  const { t } = useI18n();
+  const [tab, setTab] = useState("");
+  const [focus, setFocus] = useState(null);
+  const desk = useRef(null);
+  useEffect(() => {
+    if (deskRequest?.root !== data.root || !deskRequest) return;
+    setFocus(deskRequest);
+    setTab(deskRequest.cleaning || deskRequest.workflow ? "项目流程" : deskRequest.receiptIds || deskRequest.pending ? "空间与恢复" : "成片对比与检查");
+    onDeskHandled(null);
+    desk.current?.scrollIntoView({ block:"start" });
+  }, [deskRequest, data.root, onDeskHandled]);
+  return <div className="project-desk" ref={desk}>
+    <div className="desk-line">
+      {data.lineage ? Object.entries(data.lineage).map(([key, row]) => {
+        if (row.status === "empty" && key.startsWith("encoded-")) return null;
+        return <span key={key} data-state={row.status} title={row.changed ? t("{stage}已变动", { stage:t(stageLabels[row.changed] || row.changed) }) : ""}>
+          {t(stageLabels[key] || key.slice(8).toUpperCase())} · {t(statusText[row.status])}</span>;
+      }) : <span>{t("暂时无法读取来源记录")}</span>}
+    </div>
+    <div className="desk-line">
+      {["项目流程","空间与恢复","成片对比与检查"].map(name => <button key={name} type="button" aria-expanded={tab === name}
+        onClick={() => { setFocus(null); setTab(tab === name ? "" : name); }}>{t(name)}</button>)}
+      <small aria-live="polite">
+        {tab && blockedReason ? blockedReason : t("来源按文件信息判断，正式编码会重新校验。")}
+      </small>
+    </div>
+    {tab && <Desk key={data.root + tab + (focus?.nonce ?? "")} {...props} data={data} tab={tab}
+      copyFocus={focus?.copy} onOpenCopy={(projectId,id)=>{
+        if (projectId!==data.projectId) return;
+        setFocus({copy:{projectId,id}}); setTab("成片对比与检查"); desk.current?.scrollIntoView({block:"start"});
+      }} flowId={focus?.flowId} onOpenFlow={flowId=>{
+        setFocus({flowId}); setTab("项目流程"); desk.current?.scrollIntoView({block:"start"});
+      }} cleaningFocus={focus?.cleaning} deliveryId={focus?.id} receiptIds={focus?.receiptIds} />}
+  </div>;
+}
+
 function ReadinessItem({ label, value, ready, optional }) {
   return (
     <div className={`readiness-item ${ready ? "is-ready" : optional ? "is-optional" : "is-missing"}`}>
@@ -406,8 +468,8 @@ function ReadinessItem({ label, value, ready, optional }) {
 
 export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jobs, onOpenJob, onOpenRoles, selectedModel, onSelectModel,
   workspace, loading, workspaceError, refresh, exportJob,
-  onOpenCommand, onOpenDataset, onOpenOutputs, guide,
-  recoveryRequest, onRecoveryHandled }) {
+  onOpenCommand, onOpenDataset, onOpenOutputs, onRecoveryTool, guide, deliveryFormat,
+  recoveryRequest, onRecoveryHandled, reportPending, deskRequest, onDeskHandled }) {
   const { language, t } = useI18n();
   const srcHistory = useWorkspaceRead(() => runtimeApi.materialArchives("src"));
   const dstHistory = useWorkspaceRead(() => runtimeApi.materialArchives("dst"));
@@ -428,10 +490,29 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
   const mutationRef = useRef(false);
   const closeHistory = useCallback(() => setHistorySide(null), []);
   const closeAction = () => { if (!mutationRef.current) { setAction(null); setActionError(null); } };
-  const activeJobCount = (jobs ?? []).filter(job => job.exitUnconfirmed || ["queued","starting","running","waiting_input","stopping"].includes(job.state)).length;
+  const activeJobCount = (jobs ?? []).filter(jobHoldsWorkspace).length;
   const isSelectedModel = model => selectedModel?.name === model.name && selectedModel?.type === model.type;
-  const completedJobCount = (jobs ?? []).filter(job => !job.exitUnconfirmed && ["succeeded","failed","cancelled","orphaned"].includes(job.state)).length;
-  const materialBusy = actionBusy || activeJobCount > 0 || loading || Boolean(workspaceError);
+  const completedJobCount = (jobs ?? []).filter(job => !job.exitUnconfirmed && terminalJobStates.has(job.state)).length;
+  const receiptKey = "dfl.material." + workspace?.projectId;
+  const [pendingVideo,setPendingVideo] = useState(null);
+  useEffect(() => {
+    try { setPendingVideo(sessionStorage.getItem(receiptKey)); } catch { /* keep the in-memory ID */ }
+  },[receiptKey]);
+  const rememberVideo = id => {
+    setPendingVideo(id);
+    try {
+      if (id) sessionStorage.setItem(receiptKey,id);
+      else sessionStorage.removeItem(receiptKey);
+    } catch { /* keep the in-memory ID */ }
+  };
+  const materialBusy = actionBusy || activeJobCount > 0 || loading || Boolean(workspaceError) || !!pendingVideo;
+  // Opening a workflow scrolls past the workspace header. Keep the reason
+  // for read-only actions visible beside the desk tabs as well.
+  const blockedReason = !serviceOnline ? t("本地服务离线")
+    : workspaceError ? t("工作区刷新失败，当前显示上次读取的内容。")
+    : pendingVideo ? t("视频操作结果待核对")
+    : activeJobCount > 0 ? t("任务仍占用工作区，暂不可写入。")
+    : loading ? t("正在扫描工作区，暂不可写入。") : null;
 
   const readModelBackups = useCallback(async model => {
     const requestId = ++backupRequestId.current;
@@ -458,7 +539,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
       && (!recoveryRequest.family || model.type === recoveryRequest.family)
       && (!recoveryRequest.name || model.name === recoveryRequest.name));
     onRecoveryHandled(null);
-    if (matches.length === 1) openModelBackups(matches[0]);
+    if (!recoveryRequest.pendingSave && matches.length === 1) openModelBackups(matches[0]);
     else modelsRef.current?.focus();
   }, [serviceOnline, recoveryRequest, workspace, onRecoveryHandled, openModelBackups]);
   const closeModelBackups = () => { backupRequestId.current += 1; setBackupModel(null); };
@@ -484,7 +565,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
     if (mutationRef.current) return;
     setActionError(null);
     const current = next.side && workspace.materials[next.side];
-    setAction(next.side ? { ...next, impact: {
+    setAction(next.side ? { ...next, expected:current?.revision ?? "empty", impact: {
       name: current?.name, bytes: current?.bytes,
       frames: workspace.datasets[next.side + "Frames"]?.count ?? "—",
       faces: workspace.datasets[next.side + "Faces"]?.count ?? "—",
@@ -498,39 +579,62 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
     if (!historySide || materialBusy) return;
     prepareAction({ kind:"restore", side:historySide, archive });
   };
-  const handleArchive = () => {
-    if (completedJobCount) prepareAction({ kind:"archive", count:completedJobCount });
+  const handleArchive = async () => {
+    if (!completedJobCount || mutationRef.current) return;
+    mutationRef.current = true;
+    setActionBusy(true);
+    try {
+      const preview = await runtimeApi.previewJobArchive();
+      if (preview.jobIds.length) setAction({ kind:"archive", preview });
+      else onNotice(t("当前没有可归档任务，请核对流程和提交回执"));
+      setActionError(null);
+    } catch (error) {
+      onError(error);
+    } finally {
+      mutationRef.current = false;
+      setActionBusy(false);
+    }
   };
   const handleConfirm = async () => {
     if (!action || mutationRef.current) return;
-    if (action.side && materialBusy) {
+    if ((action.side || action.kind === "recover-save") && materialBusy) {
       setActionError({ message: "工作区状态已变化，请关闭后重新核对。", status: 409 });
       return;
     }
     mutationRef.current = true;
     setActionBusy(true);
     setActionError(null);
+    const confirmation = action.side && {requestId:crypto.randomUUID(),expected:action.expected,
+      archiveRevision:action.archive?.revision};
     try {
+      if (confirmation) rememberVideo(confirmation.requestId);
       if (action.kind === "import") {
         setImporting(action.side);
         setImportProgress({ loaded:0, total:action.file.size, percent:0 });
-        await runtimeApi.importVideo(action.side, action.file, {
+        const receipt = await runtimeApi.importVideo(action.side, action.file, {
+          ...confirmation,
           replace:action.replacing,
           onProgress:setImportProgress,
         });
-        onNotice?.(t("{side} 视频已导入。",{side:action.side.toUpperCase()}));
+        confirmVideo(receipt,confirmation.requestId);
       } else if (action.kind === "restore") {
         setRestoringArchive(action.archive.token);
-        await runtimeApi.restoreMaterialArchive(action.side, action.archive.token);
-        onNotice?.(t("{side} 素材已恢复；原素材已保存为可撤回历史。",{side:action.side.toUpperCase()}));
+        const receipt = await runtimeApi.restoreMaterialArchive(action.side, action.archive.token, confirmation);
+        confirmVideo(receipt,confirmation.requestId);
         setHistorySide(null);
+      } else if (action.kind === "recover-save") {
+        const result = await runtimeApi.recoverModelSave(action.name, action.journal);
+        onNotice?.(t("已完成保存，第 {count} 步。", { count:result.recoveredIteration }));
       } else if (action.kind === "restore-model") {
-        await runtimeApi.restoreModelBackup(action.model, action.backup.id, { family: action.family });
-        onNotice?.(t("模型已恢复到迭代 {count}，恢复前的版本已另存。", { count:action.backup.iteration }));
+        const receipt = await runtimeApi.restoreModelBackup(action.model, action.backup.id, { family: action.family });
+        const message = receipt?.rollbackId ? "模型已恢复到迭代 {count}，恢复前的版本已另存。"
+          : receipt?.quarantinedPrimary ? "模型已恢复到迭代 {count}。原件已隔离，需人工核对，无法直接撤销。"
+          : "模型已恢复到迭代 {count}。未确认原件是否可恢复，请检查恢复记录。";
+        onNotice?.(t(message, { count:action.backup.iteration }));
         closeModelBackups();
       } else {
         setArchiving(true);
-        const result = await runtimeApi.archiveCompletedJobs();
+        const result = await runtimeApi.archiveCompletedJobs(action.preview);
         onArchived(result);
       }
       // Reads have their own errors. A committed write remains a success even
@@ -538,6 +642,8 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
       await refreshEverything();
       setAction(null);
     } catch (error) {
+      if (confirmation && error.status >= 400 && error.status < 500 && error.status !== 408)
+        rememberVideo(null);
       setActionError(error);
     } finally {
       mutationRef.current = false;
@@ -548,7 +654,38 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
       setArchiving(false);
     }
   };
+  const confirmVideo = (receipt,id) => {
+    if (receipt?.requestId !== id || receipt.status !== "committed" || receipt.projectId !== workspace.projectId)
+      throw new Error("视频操作结果待核对");
+    rememberVideo(null);
+    onNotice?.(t("视频操作已提交") + " · " + receipt.name + (receipt.undoToken ? " · " + t("恢复历史") + " " + receipt.undoToken : ""));
+  };
   const checkUncertainResult = async () => {
+    if (pendingVideo) {
+      if (mutationRef.current) return;
+      mutationRef.current = true;
+      setActionBusy(true);
+      try {
+        const receipt = await runtimeApi.materialReceipt(pendingVideo);
+        await refreshEverything();
+        if (receipt.requestId === pendingVideo && ["pending","rolled-back"].includes(receipt.status)) {
+          rememberVideo(null);
+          onNotice?.(t(receipt.status==="pending" ? "请在空间与恢复按原编号核对。" : "已恢复操作前的状态。"));
+        } else if (receipt.requestId === pendingVideo && receipt.status === "unknown") {
+          rememberVideo(null);
+          onNotice?.(t("未查到提交记录，请核对当前视频和恢复历史后再选择。"));
+        } else confirmVideo(receipt,pendingVideo);
+        setHistorySide(null);
+        setAction(null);
+      } catch (error) {
+        if (action) setActionError(error);
+        else onError(error);
+      } finally {
+        mutationRef.current = false;
+        setActionBusy(false);
+      }
+      return;
+    }
     closeAction();
     await refreshEverything();
     // Refresh jobs too, in case archiving completed before its response was lost.
@@ -637,6 +774,16 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
         </button>
       </header>
       {guide}
+      {data.pendingMaterials?.map(({side,requestId}) => <div key={side} className="workspace-read-error" role="alert">
+        <span>{side.toUpperCase()} · {t("视频操作结果待核对")} · {requestId || t("记录异常")}</span>
+        <p>{t("请在空间与恢复按原编号核对。")}</p>
+        <code>.webui/material-intent-{side}.json</code>
+      </div>)}
+      {pendingVideo && !action && <div className="workspace-read-error" role="alert">
+        <span>{t("视频操作结果待核对")} · {pendingVideo}</span>
+        <button type="button" className="button secondary" disabled={actionBusy}
+          onClick={checkUncertainResult}>{t("刷新并核对结果")}</button>
+      </div>}
       {workspaceError ? <div className="workspace-read-error" role="alert"><strong>{t("工作区刷新失败，当前显示上次读取的内容。")}</strong><p>{t(workspaceError.message)}</p></div> : null}
       {activeJobCount > 0 ? <p className="workspace-mutation-hint">{t("任务运行期间暂不可更换或恢复视频，等待任务结束后即可操作。")}</p> : null}
       {loading && !importing ? (
@@ -666,6 +813,9 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
         {storageWarning && !storage?.error ? <em>{t("可用空间低于安全余量")}</em> : null}
       </div>
 
+      <ProjectDesk {...{ data, jobs, onOpenDataset, onOpenJob, onError, refresh, onRecoveryTool, onOpenRoles, reportPending, deskRequest, onDeskHandled }}
+        writeBlocked={!serviceOnline || materialBusy} blockedReason={blockedReason} exportJob={exportJob} deliveryFormat={deliveryFormat}
+        history={side => { setHistorySide(side); void histories[side].refresh(); }} />
       <div className="workspace-layout">
         <div className="workspace-primary">
           <div className="material-grid">
@@ -679,7 +829,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
               onOpenCommand={onOpenCommand}
               onOpenDataset={onOpenDataset}
               onOpenRoles={onOpenRoles}
-              busy={materialBusy}
+              busy={materialBusy || data.pendingMaterials?.some(item => item.side === side)}
               historyBusy={actionBusy}
               uploading={importing === side}
               progress={importing === side ? importProgress : null}
@@ -707,6 +857,13 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
             <h3>{t("模型")}</h3>
             <IconBoxModel2 size={17} />
           </div>
+          {data.pendingSaves?.map(item => <div className="workspace-model" key={"pending:"+item.name}>
+            <strong>{item.name}</strong>
+            <p role="status">{t("保存未完成，模型暂不可用。")}</p>
+            {item.journal ? <button type="button" className="button secondary" disabled={materialBusy}
+              onClick={() => prepareAction({kind:"recover-save",...item})}>{t("继续模型保存")}</button>
+              : <small>{t("保存记录不完整，请保留模型目录和临时文件。")}</small>}
+          </div>)}
           {data.models.length ? data.models.map(model => (
             <div className={`workspace-model ${isSelectedModel(model) ? "is-primary" : ""}`} key={`${model.type}-${model.name}`}>
               <div>
@@ -724,14 +881,22 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
               {["ME", "TAE"].includes(model.type) ? <button className="button secondary" type="button" onClick={() => openModelBackups(model)} disabled={actionBusy}>
                 <IconHistory size={15}/>{t("查看模型恢复点")}</button> : null}
             </div>
-          )) : (
+          )) : !data.pendingSaves?.length && (
             <div className="workspace-list-empty">{t("尚未检测到模型")}</div>
           )}
         </aside>
       </div>
 
       <section className="workspace-outputs">
-        <OutputGallery workspace={data} jobs={jobs} exportJob={exportJob} onError={onError} onNotice={onNotice} onOpenJob={onOpenJob}/>
+        <OutputGallery workspace={data} jobs={jobs} exportJob={exportJob} onError={onError} onNotice={onNotice} onOpenJob={onOpenJob}>
+          {!exportJob && <div className="export-recommended">
+            <DeliveryFormat value={deliveryFormat.value ?? "encode.mp4"} onChange={deliveryFormat.select}/>
+            <button className="button secondary" onClick={()=>{
+              deliveryFormat.select(deliveryFormat.value ?? "encode.mp4");
+              onOpenOutputs();
+            }}>{t("检查导出条件")}</button>
+          </div>}
+        </OutputGallery>
         <div className="workspace-archive-row">
           <p>{t("归档只移动已结束任务的日志目录，不会删除素材、模型或输出。")}</p>
           <button className="button secondary" type="button" onClick={handleArchive} disabled={actionBusy || !completedJobCount}>
@@ -751,7 +916,7 @@ export function WorkspaceView({ serviceOnline, onError, onNotice, onArchived, jo
           onRetry={() => histories[historySide].refresh()}
           active={!action}
           restoring={restoringArchive}
-          restoreDisabled={materialBusy}
+          restoreDisabled={materialBusy || data.pendingMaterials?.some(item => item.side === historySide)}
           onClose={closeHistory}
           onRestore={(archive) => void handleRestoreArchive(archive)}
         />

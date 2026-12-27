@@ -8,6 +8,7 @@ from core.file_hash import file_sha256
 
 ME_RESTORE_PENDING = '.me-restore.json'
 TAE_RESTORE_PENDING = '.tae-restore.json'
+SAVE_PENDING = '.checkpoint-save'
 RETAINED_TAE = (1_280_237_125, '48b5a4ec4ffb1a0a9948297a60f0f7f2b3a828d44d178a40de4a06c7c575563c')
 
 
@@ -26,8 +27,16 @@ def protect_pretrained_parent(directory):
             raise PermissionError('Permanent TAE pretraining parent is read-only. Initialize a new identity instead.')
 
 
+def require_save_complete(directory):
+    try:
+        (Path(directory) / SAVE_PENDING).lstat()
+    except FileNotFoundError:
+        return
+    raise RuntimeError('Checkpoint save is pending; run recover-save on the stopped model')
+
+
 @contextmanager
-def model_write_lock(directory, *, restoring=None):
+def model_write_lock(directory, *, restoring=None, recovering_save=False):
     # Failed initialization must not leave an empty model that blocks creation.
     directory = Path(directory).resolve()
     # The persistent lock lives beside the model. A nested backup can otherwise
@@ -56,6 +65,8 @@ def model_write_lock(directory, *, restoring=None):
                 fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             raise RuntimeError('Model in use or unavailable for exclusive writing: ' + directory.name) from error
+        if not recovering_save:
+            require_save_complete(directory)
         for family, name in (('ME', ME_RESTORE_PENDING), ('TAE', TAE_RESTORE_PENDING)):
             marker = directory / name
             if family != restoring and (marker.exists() or marker.is_symlink()):

@@ -18,6 +18,12 @@ import struct
 import numpy as np
 
 
+# Two fixed data sequences produced by DFL JPG metadata. Match only at a
+# decoded opcode boundary. The variable bytes are numeric arguments only.
+_POINT = re.compile(rb"\]\x94\(G.{8}G.{8}e", re.DOTALL)
+_BYTE_RUN = re.compile(rb"(?:K.){8,1000}", re.DOTALL)
+
+
 class DataFormatError(ValueError):
     pass
 
@@ -206,6 +212,7 @@ class _Reader:
     def parse(self, payload, *, stream=None, require_eof=True):
         stack, memo = [], {}
         mark = object()
+        numeric_runs = self.profile == 'metadata' and stream is None and isinstance(payload, bytes)
         stream = BytesIO(payload) if stream is None else stream
 
         def marked():
@@ -231,6 +238,29 @@ class _Reader:
                 if self.operations > self.limits.nodes * 4 or len(stack) + len(memo) > self.limits.nodes:
                     raise DataFormatError('Pickle object/operation budget exceeded')
                 name = opcode.name
+                if numeric_runs and name == 'EMPTY_LIST' and _POINT.match(payload, position):
+                    # EMPTY_LIST, MEMOIZE, MARK, BINFLOAT x2, APPENDS. Charge
+                    # all six operations and the peak stack, even though the
+                    # two coordinates can be decoded in one struct call.
+                    index = len(memo)
+                    if index in memo or index >= self.limits.nodes:
+                        raise DataFormatError('Invalid pickle memo index')
+                    self.operations += 5
+                    if self.operations > self.limits.nodes * 4 or len(stack) + index + 5 > self.limits.nodes:
+                        raise DataFormatError('Pickle object/operation budget exceeded')
+                    point = list(struct.unpack_from('>dxd', payload, position + 4))
+                    stack.append(point)
+                    memo[index] = point
+                    stream.seek(position + 22)
+                    continue
+                if numeric_runs and name == 'BININT1' and (run := _BYTE_RUN.match(payload, position)):
+                    count = (run.end() - position) // 2
+                    self.operations += count - 1
+                    if self.operations > self.limits.nodes * 4 or len(stack) + len(memo) + count > self.limits.nodes:
+                        raise DataFormatError('Pickle object/operation budget exceeded')
+                    stack.extend(payload[position + 1:run.end():2])
+                    stream.seek(run.end())
+                    continue
                 if name == 'STOP':
                     if len(stack) != 1 or require_eof and stream.tell() != len(payload):
                         raise DataFormatError('Invalid pickle stack or trailing data')

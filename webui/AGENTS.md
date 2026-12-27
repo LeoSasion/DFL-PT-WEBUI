@@ -1,8 +1,8 @@
 # Prototype Instructions
 
-Run the local server yourself and open the preview in the browser available to this environment. Do not give the user server-start instructions when you can run it.
+When UI work requires visual verification and the current task permits it, run the local server yourself and open the preview in the available browser. Skip both steps for read-only reviews.
 
-Before making substantial visual changes, use the Product Design plugin's `get-context` skill when the visual source is unclear or no longer matches the current goal. When the user gives durable prototype-specific design feedback, preferences, or decisions, record them in `AGENTS.md`.
+Before making substantial visual changes, use a relevant design skill if available when the visual source is unclear or no longer matches the current goal. When the user gives durable prototype-specific design feedback, preferences, or decisions, record them in `AGENTS.md`.
 
 When implementing from a selected generated mock, treat that image as the source of truth for layout, component anatomy, density, spacing, color, typography, visible content, and hierarchy.
 
@@ -17,7 +17,7 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 - Put playable results first on export and workspace pages. Explain normal versus mask outputs, expose copy-path/open-folder actions, and persist generation parameters independently of job logs. Historical records must not imply historical video files are retained when current files may have been overwritten.
 - Treat XSeg as optional in readiness indicators. Keep primary actions reachable at compact widths, avoid multiple nested scrolling regions in person review, and support dialog focus trapping, Escape, and visible keyboard focus.
 - Training controls follow the live ME job before a selected historical terminal. A missing explicitly named checkpoint must require model selection, never silently substitute another saved model. Loading model metadata is distinct from a missing model; forced stops and save timeouts must not claim a verified safe save.
-- Person-review selections, labels, thresholds, and destinations survive in-app navigation in a bounded, project-and-side-scoped memory draft. Browser reload clears that draft; the server must revalidate the dataset fingerprint before any assignment. Recovery retries return a durable completed receipt without repeating file moves.
+- Person-review selections, labels, thresholds, and destinations survive in-app navigation and reload in bounded project-and-side-scoped tab drafts. Warn before project changes. On reload offer explicit recovery only after revalidating the analysis window, dataset fingerprint and batch revision. Never replay an assignment. Require a versioned preview for role undo and preserve completed receipts on retry.
 - Task creation distinguishes new-model intent from resuming a saved model, rejects duplicate names using Windows case rules, and shows actual command-specific output paths. Keep failed preflight and failed submission in the dialog with an actionable retry.
 - A failed workspace or recovery-history read is an unknown state, never an empty inventory. Preserve the last successful read with a visible error and retry. Video replacement, restoration, and task-log archiving use an in-app confirmation showing the target and scope; uncertain write responses require checking the result before another write. Authoritative job lists remove archived jobs without discarding jobs created during an in-flight refresh.
 - Project switching waits for the target ID and available workspace from live service health before entering. Bound activation and readiness waits, treat lost responses as uncertain, and let users continue checking without repeating the switch write. Show the running project separately from a requested selection; retain failed project-list reads with retry. Preview the normalized project directory using shared frontend/backend identity rules, reject duplicates and Windows reserved names, and never replace an unreadable project registry with a default list.
@@ -65,6 +65,8 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 - Multi-project support accepts only repository-managed workspace IDs under `workspaces/`, while the legacy `workspace/` remains the default project. Never accept arbitrary project paths; refuse activation while a job is active, persist the active ID outside any project workspace, and restart the local runtime so every manager rebinds to one isolated project root.
 
 ## PyTorch repository decisions
+
+Past training requests and durations are historical context only. They do not authorize starting or resuming training. The technical requirements below still apply.
 
 - On 2026-10-18 the user authorized eight more hours of TAE training following the recommendation to reduce the base learning rate to 5e-5, keeping BS8, grad_clip1, LCT, expanded feather and random_warp=false. Base learning-rate changes on stopped resume preserve weights/iteration/data, reset AdamW/warmup and record the rate in stage history. Migrate existing sampler/reference fingerprints instead of resetting them.
 

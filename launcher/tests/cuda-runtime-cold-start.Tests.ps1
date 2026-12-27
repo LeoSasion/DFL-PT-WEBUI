@@ -46,11 +46,20 @@ class FakeNode {
  static void Write(string root,string path,string value){string p=Path.Combine(root,path);Directory.CreateDirectory(Path.GetDirectoryName(p));File.WriteAllText(p,value);}
  static int Main(string[] args){
   string root=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location),"..","..",".."));
-  if(args.Length>0 && args[0]=="-e"){File.AppendAllText(Path.Combine(root,"node-calls.txt"),"probe\n");return 0;}
-  if(args.Length>1 && args[0].EndsWith("dist-provenance.mjs")){File.AppendAllText(Path.Combine(root,"node-calls.txt"),"provenance "+args[1]+"\n");return args[1]=="check" && File.Exists(Path.Combine(root,"build-outdated"))?5:0;}
+  if(args.Length>0 && args[0]=="-e"){
+    File.AppendAllText(Path.Combine(root,"node-calls.txt"),"probe\n");
+    if(!File.Exists(Path.Combine(root,"webui/node_modules/fail-echo")))Console.WriteLine("node-pty echo: OK");
+    return 0;
+  }
+  if(args.Length>1 && args[0].EndsWith("build-integrity.mjs")){File.AppendAllText(Path.Combine(root,"node-calls.txt"),"provenance "+args[1]+"\n");return args[1]=="check" && File.Exists(Path.Combine(root,"build-outdated"))?5:0;}
   bool install=Array.IndexOf(args,"pnpm")>=0;
   File.AppendAllText(Path.Combine(root,"node-calls.txt"),install?"install\n":"build\n");
-  if(install){Write(root,"webui/node_modules/partial.txt","new partial");return File.Exists(Path.Combine(root,"fail-install"))?3:0;}
+  if(install){
+    Write(root,"webui/node_modules/partial.txt","new partial");
+    if(File.Exists(Path.Combine(root,"fail-install")))return 3;
+    foreach(string rel in new[]{"vite/bin/vite.js","node-pty/package.json","ws/package.json"})Write(root,"webui/node_modules/"+rel,"new fixture");
+    return 0;
+  }
   Write(root,"webui/dist/client/index.html","new build");return File.Exists(Path.Combine(root,"fail-build"))?4:0;
  }
 }
@@ -60,6 +69,37 @@ class FakeNode {
         if ($LASTEXITCODE -ne 0) { throw 'Fixture Node did not compile.' }
         # Load bytes so Windows does not pin the temporary DLL past TestDrive cleanup.
         [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($assembly)) | Out-Null
+    }
+    It 'checks both extraction groups against the current manifest without trusting an old complete receipt' {
+        $root = Join-Path $TestDrive 'extraction'
+        $groups = foreach($id in @('yolo26s-face','tufa')){
+            $name = if($id -eq 'tufa'){'weights/model.pth'}else{'yolo26s-face.pt'}
+            $folder = '_internal/vision_models/production/'+$id
+            $target = Join-Path $root ($folder+'/'+$name)
+            New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+            [IO.File]::WriteAllText($target,'synthetic')
+            @{id=$id;installRoot=$folder;files=@(@{path=$name;sizeBytes=9;sha256=(Get-FileHash $target).Hash.ToLowerInvariant()})}
+        }
+        New-Item -ItemType Directory -Path (Join-Path $root 'release'),(Join-Path $root '.launcher-install/vision') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $root 'release/vision-assets.json'),(@{schemaVersion=1;groups=$groups}|ConvertTo-Json -Depth 7))
+        [DflPtWebUi.Launcher.CudaRuntimeColdStartHarness]::ExtractionIssue($root) | Should BeNullOrEmpty
+        [IO.File]::WriteAllText((Join-Path $root '.launcher-install/vision/resources.json'),'{"complete":true}')
+        [IO.File]::WriteAllText($target,'different')
+        [DflPtWebUi.Launcher.CudaRuntimeColdStartHarness]::ExtractionIssue($root) | Should Match 'tufa'
+        [IO.File]::Move($target,$target+'.old')
+        [DflPtWebUi.Launcher.CudaRuntimeColdStartHarness]::ExtractionIssue($root) | Should Match 'tufa'
+    }
+    It 'recognizes a portable relative or obsolete home without invoking the old Python' {
+        $root=Join-Path $TestDrive 'relocated'
+        foreach($file in @('.venv/Scripts/python.exe','_internal/python_base/python.exe')){
+            $path=Join-Path $root $file
+            New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+            [IO.File]::WriteAllText($path,'fixture')
+        }
+        foreach($value in @('../_internal/python_base','Z:\former\_internal\python_base',(Join-Path $root '_internal/python_base'))){
+            [IO.File]::WriteAllText((Join-Path $root '.venv/pyvenv.cfg'),'home = '+$value)
+            [DflPtWebUi.Launcher.CudaRuntimeColdStartHarness]::NeedsRelocation($root) | Should Be ($value -ne (Join-Path $root '_internal/python_base'))
+        }
     }
     It 'offers recovery after a crash without invoking the Torch validator' {
         [DflPtWebUi.Launcher.CudaRuntimeColdStartHarness]::Run((Join-Path $TestDrive 'pending-recovery'),$script:interpreter,'error',$true) | Should Be $true
@@ -105,5 +145,10 @@ class FakeNode {
     }
     It 'rebuilds stale source outputs while reusing the healthy dependency tree' {
         [DflPtWebUi.Launcher.CudaRuntimeColdStartHarness]::Run((Join-Path $TestDrive 'webui-stale-build'),$script:nodeFixture,'compatible',$false,$false,'webui-stale-build') | Should Be $true
+    }
+    It 'reinstalls and verifies when only ws is missing or the terminal cannot echo' {
+        foreach ($case in @('webui-missing-ws', 'webui-echo-failure')) {
+            [DflPtWebUi.Launcher.CudaRuntimeColdStartHarness]::Run((Join-Path $TestDrive $case),$script:nodeFixture,'compatible',$false,$false,$case) | Should Be $true
+        }
     }
 }

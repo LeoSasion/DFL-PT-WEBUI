@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Offline)
+param([switch]$Offline, [switch]$InstallationOnly)
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
@@ -16,7 +16,10 @@ if ($pesterCommand.Module.Version -ne [Version]"4.10.1") {
 }
 $testsRoot = Join-Path $repositoryRoot "launcher\tests"
 $scripts = $testsRoot
-if ($Offline) {
+if ($InstallationOnly) {
+    $scripts = @((Join-Path $testsRoot 'install-project.Tests.ps1'),
+                 (Join-Path $testsRoot 'bootstrap-repair-routing.Tests.ps1'))
+} elseif ($Offline) {
     # Leave SDK extraction, the real venv probe and the persistent .runtime
     # preparation audit to the full verification run in a candidate checkout.
     $fullOnly = @('build-host.Tests.ps1', 'pt-runtime.Tests.ps1', 'webui-preparation.Tests.ps1')
@@ -42,4 +45,5 @@ try {
 if ($null -eq $result -or $result.TotalCount -eq 0 -or $result.FailedCount -ne 0) {
     throw "Launcher Pester tests failed."
 }
+if ($InstallationOnly -and $result.PassedCount -ne $result.TotalCount) { throw 'Mandatory installation or upgrade tests were skipped.' }
 Write-Host "Launcher Pester tests passed: $($result.PassedCount)/$($result.TotalCount)"

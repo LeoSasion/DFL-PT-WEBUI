@@ -17,6 +17,7 @@ export function useDialogFocus(open, onClose) {
     initialFocusRef.current?.focus();
 
     const handleKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
       if (event.key === "Escape") {
         event.preventDefault();
         closeRef.current();

@@ -10,6 +10,9 @@ export class PtyProcessRunner {
       cwd,
       env,
       useConpty: true,
+      // node-pty 1.1 bundles ConPTY. Its handle-based close avoids spawning
+      // a console-enumeration process after the console is already gone.
+      useConptyDll: process.platform === "win32",
     });
     this.pid = this.process.pid;
   }
@@ -19,7 +22,10 @@ export class PtyProcessRunner {
   }
 
   onExit(listener) {
-    return this.process.onExit(listener);
+    return this.process.onExit(event => {
+      this.closed = true;
+      listener(event);
+    });
   }
 
   write(value) {
@@ -32,16 +38,16 @@ export class PtyProcessRunner {
 
   kill() {
     if (this.closed) return;
-    this.closed = true;
-    try {
-      this.process.kill();
-    } catch {
-      // The process may already be exiting.
-    }
+    // Only an exit event closes this handle. Callers must be able to report
+    // a failed send and explicitly retry on this same handle.
+    return this.process.kill();
   }
 
   dispose() {
-    if (this.closed) return;
+    // A requested kill closes the console but the ConPTY pipe worker can
+    // still hold the event loop open. Release it on the actual exit event.
+    if (this.disposed) return;
+    this.disposed = true;
     this.closed = true;
     const agent = this.process._agent;
     if (agent) {

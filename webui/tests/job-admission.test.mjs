@@ -13,6 +13,41 @@ import { jobDirectory, PATHS } from "../server/paths.mjs";
 const isolated = Boolean(process.env.DFLSN_ISOLATED_TEST_ROOT)
   && PATHS.jobsRoot.startsWith(path.resolve(process.env.DFLSN_ISOLATED_TEST_ROOT) + path.sep);
 
+test("CLI side lease blocks Web launch, and the first durable claim precedes the runner", {skip:!isolated}, async t => {
+  const {DatabaseSync} = await import("node:sqlite");
+  await mkdir(PATHS.runtimeRoot,{recursive:true});
+  const lock=new DatabaseSync(path.join(PATHS.runtimeRoot,"media-src.sqlite"));
+  t.after(()=>lock.close());
+  const begin=()=>lock.exec("BEGIN EXCLUSIVE");
+  let started=false;
+  const manager=new JobManager({runnerFactory:async ({env})=>{
+    const file=path.join(PATHS.runtimeRoot,"job-occupancy",env.DFL_WEB_JOB_ID+".json");
+    const {record}=JSON.parse(await readFile(file,"utf8"));
+    assert.ok(record.held && record.workspaceAccess.some(x=>x.path==="data_src/aligned"));
+    begin(); lock.exec("ROLLBACK");
+    started=true;
+    return {pid:7654,onData(){},onExit(){},dispose(){}};
+  }});
+  t.after(async()=>{
+    for(const job of manager.jobs.values()) {
+      if(job.runner) await manager.handleExit(job,1,null);
+      await manager.flushJob(job);
+      await rm(job.directory,{recursive:true,force:true});
+    }
+  });
+  const launch=()=>manager.start("src.sort_faces",{launchMode:"guided"});
+  begin();
+  try {
+    await assert.rejects(launch,{code:"MEDIA_MUTATION_BUSY"});
+    assert.equal(started,false);
+    assert.equal(manager.jobs.size,0);
+    assert.equal(manager.pathReservations.size,0);
+  } finally {lock.exec("ROLLBACK");}
+  const job=await launch();
+  assert.ok(started);
+  assert.equal(job.state,"running");
+});
+
 test("training and sorting reserve the actual inputs before preflight, retry and launch",
   { skip: !isolated }, async t => {
     let launches = 0;
@@ -134,9 +169,10 @@ test("identity preflight rejects identical physical datasets and preserves expli
 
 // Exercise the real session and route guards without opening a listening socket.
 async function request(server, url, body) {
+  if (body && (url === "/api/jobs" || url.endsWith("/retry"))) body = { ...body, requestId:crypto.randomUUID() };
   const input = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
   Object.assign(input, { url, method: body ? "POST" : "GET",
-    headers: { cookie: `dfl_web_session=${server.sessionToken}` } });
+    headers: { cookie: `dfl_web_session=${server.sessionToken}`, "x-dfl-project":PATHS.activeProject.id, "x-dfl-instance":server.instanceId } });
   const response = {
     writeHead(status) { this.status = status; },
     end(data) { this.body = JSON.parse(data); },
@@ -176,7 +212,7 @@ test("retry and start share workspace admission and release the reservation on f
     commandId: "train.me", parameters: { forceModelName: "ignore" }, cols: 100, rows: 32,
   });
   assert.equal(retried.status, 201);
-  assert.deepEqual(calls.at(-1), { id: "previous", options: { cols: 100, rows: 32 } });
+  assert.deepEqual(calls.at(-1), { id: "previous", options: { cols: 100, rows: 32, submissionId:calls.at(-1).options.submissionId } });
   assert.equal(server.workspaceMutation, null);
 });
 
@@ -461,7 +497,7 @@ for (const [commandId, brokenState] of [
         // Keep unrelated history out of this archive operation.
         const others = manager.jobs;
         manager.jobs = new Map([[id, manager.getInternal(id)]]);
-        assert.equal((await manager.archiveCompleted()).archived, 0);
+        assert.equal((await manager.archiveCompleted({preview:await manager.previewArchive()})).archived, 0);
         manager.jobs = others;
         live.delete(301);
         await manager.flushAll();
@@ -478,3 +514,46 @@ for (const [commandId, brokenState] of [
       await manager.flushAll();
     });
 }
+
+test("workflow-owned outcomes are retained, and a signal cannot claim process success", {skip:!isolated}, async t => {
+  const manager = new JobManager({
+    runnerFactory: () => ({pid:7654, onData(){}, onExit(){}, dispose(){}}),
+  });
+  const job = await manager.start("src.sort_faces", { launchMode:"guided",parameters:{dryRun:true} });
+  const internal = manager.getInternal(job.id);
+  t.after(async () => {
+    await manager.flushJob(internal);
+    await rm(internal.directory, {recursive:true,force:true});
+  });
+  await manager.handleExit(internal,0,"SIGTERM");
+  assert.equal(manager.get(job.id).state,"failed");
+  const preview = await manager.previewArchive({preserveId:job.id});
+  assert.equal((await manager.archiveCompleted({preserveId:job.id,preview})).archived,0);
+  assert.ok(manager.get(job.id));
+});
+
+test("pre-launch manifest failure never creates an unknown job, restart twice remains writable", {skip:!isolated}, async t=>{
+  const {prepareJobDirectory}=await import("../server/job-preparation.mjs");
+  const {writeJsonFileAtomic}=await import("../server/atomic-json.mjs");
+  const {randomUUID}=await import("node:crypto");
+  const ids=[];
+  t.after(async()=>{for(const id of ids)await rm(jobDirectory(id),{recursive:true,force:true});});
+  for(const failAt of ["merge-source.json","metadata.json",null]){
+    const id=randomUUID();
+    ids.push(id);
+    const pending=prepareJobDirectory({id,createdAt:new Date().toISOString(),commandId:"merge.me",sequence:0},
+      {source:"synthetic"},async (file,...args)=>{
+        if(path.basename(file)===failAt)throw new Error("simulated disk full");
+        return writeJsonFileAtomic(file,...args);
+      });
+    if(failAt)await assert.rejects(pending,/disk full/);else await pending;
+    for(let i=0;i<2;i++){
+      const manager=new JobManager();
+      await manager.initialize();
+      if(failAt)assert.equal(manager.jobs.has(id),false);
+      else assert.equal(manager.get(id).state,"failed");
+      assert.equal(manager.unresolved.has(id),false);
+      manager.assertAvailable([],[]);
+    }
+  }
+});

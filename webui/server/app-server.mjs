@@ -1,16 +1,33 @@
+import { jobHoldsWorkspace, activeOperationStates as ACTIVE_OPERATION_STATES } from "../shared/task-states.mjs";
+import { handleDesk } from "./desk-api.mjs";
+import { AssetError } from "./asset-files.mjs";
+import { listPendingQuarantines, resolvePendingQuarantine } from "./quarantine-journal.mjs";
+import { listPendingRestores, resolvePendingRestore } from "./quarantine-restore.mjs";
+import { AlignedPublisher, listPendingEdits, resolvePendingEdit } from "./cleaning.mjs";
+import { listPendingDeliveries } from "./delivery-center.mjs";
+import { applyMediaRecovery, listMediaRecovery, listPendingMediaRecovery, previewMediaRecovery } from "./media-recovery.mjs";
+import { WorkflowManager, workflowArchiveExclusions } from "./workflow-manager.mjs";
+import { pendingWorkflow } from "./project-activity.mjs";
+import { materialReceipt, pendingMaterials, checkMaterial, recoverMaterial } from "./material-guard.mjs";
+import { frameReceipt, pendingFrames, checkFrames, recoverFrames } from "./frame-transaction.mjs";
+import { suspendViews } from "./view-cache.mjs";
 import { createServer } from "node:http";
 import { createReadStream } from "node:fs";
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
-import { WebSocket, WebSocketServer } from "ws";
+import { WebSocketServer } from "ws";
+import { attachTerminal } from "./terminal-channel.mjs";
 import { releaseVersion } from "../../release/version.mjs";
+import { inspectBuild } from "./build-identity.mjs";
 import { inspectInstallation } from "../../release/installation.mjs";
 import { prepareFeedback } from "../../release/feedback.mjs";
 import { inspectToolResources } from "./system-readiness.mjs";
 import { checkLocalToolchain } from "./toolchain-check.mjs";
-import { assignRole, listRoleAssignments, restoreRoleAssignment } from "./role-assignment-manager.mjs";
+import { assignRole, previewRoleAssignment, listRoleAssignments, previewRoleRestore, restoreRoleAssignment } from "./role-assignment-manager.mjs";
+import { reviewProgress } from "./review-progress.mjs";
 import {
   auditAlignedAssets,
   applyAlignedRepair,
@@ -28,9 +45,10 @@ import {
   previewAlignedRepair,
   quarantineAlignedImage,
   quarantineAlignedImages,
-  roleDatasetSnapshot,
-  restoreAlignedRepair,
+  roleDatasetSnapshot, roleReviewSnapshot,
+  previewRepairRestore, restoreAlignedRepair,
   restoreAlignedImage,
+  previewAlignedRestore,
   saveAlignedAnnotation,
   streamAlignedImage,
   streamAlignedPoster,
@@ -42,9 +60,11 @@ import { TAE_CONFIG_PARAMETERS } from "../shared/tae-training-options.mjs";
 import { describeEnvironment } from "./environment.mjs";
 import { DisabledExternalWindowAdapter } from "./external-window-adapter.mjs";
 import { JobManager } from "./job-manager.mjs";
+import { lookupSubmission, submitOnce, listUnconfirmedSubmissions } from "./job-submissions.mjs";
 import { ModelBackupManager } from "./model-backup-manager.mjs";
 import { inspectTaeWeights, localTaeWeightsPath } from "./tae-weights.mjs";
-import { OperationManager } from "./operation-manager.mjs";
+import { OperationManager, progressWriter } from "./operation-manager.mjs";
+import { ThumbnailReader } from "./thumbnail-reader.mjs";
 import { assertHelperStopsConfirmed, closeHelperProcesses } from "./helper-process.mjs";
 import { ImageServiceManager } from "./image-service-manager.mjs";
 import { RestorationManager } from "./restoration-manager.mjs";
@@ -56,7 +76,7 @@ import { PATHS, pathExists } from "./paths.mjs";
 import { ProjectManager } from "./project-manager.mjs";
 import { buildDiagnosticSnapshot, inspectStorage } from "./system-diagnostics.mjs";
 import { getGpuTelemetry } from "./telemetry.mjs";
-import { TrainingEvaluationManager } from "./training-evaluation-manager.mjs";
+import { createTrainingModelKey, TrainingEvaluationManager } from "./training-evaluation-manager.mjs";
 import {
   importWorkspaceVideo,
   inspectExportReadiness,
@@ -113,7 +133,7 @@ async function sendImageServiceFile(response, file, { download = false } = {}) {
     } : {}),
   });
   if (bytes) { response.end(bytes); return; }
-  createReadStream(file.path).on("error", () => response.destroy()).pipe(response);
+  return pipeline(createReadStream(file.path), response);
 }
 const TRAIN_CONFIG_KEYS = new Set([...ME_CONFIG_PARAMETERS, ...TAE_CONFIG_PARAMETERS].map(parameter => parameter.configKey));
 // Expose confirmation data explicitly rather than forwarding internal preflight state.
@@ -165,8 +185,6 @@ const OPERATION_STAGE_LABELS = Object.freeze({
 const RUNTIME_VERSION = releaseVersion.version;
 const SESSION_COOKIE = "dfl_web_session";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
-const ACTIVE_JOB_STATES = new Set(["queued", "starting", "running", "waiting_input", "stopping"]);
-const ACTIVE_OPERATION_STATES = new Set(["queued", "running", "cancelling"]);
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   "http://127.0.0.1:4173",
   "http://localhost:4173",
@@ -196,6 +214,8 @@ function sendJson(response, status, value, headers = {}) {
 }
 
 function sendError(response, error) {
+  // A partial media response cannot be followed by a JSON error.
+  if (response.destroyed || response.headersSent) return response.destroy();
   const status = Number.isInteger(error?.status) ? error.status : 500;
   const message = status >= 500 ? "本地服务发生错误" : error?.message ?? "请求失败";
   sendJson(response, status, {
@@ -237,46 +257,50 @@ function parseRequiredBytes(value) {
 }
 
 async function sendVideoArtifact(request, response, target) {
-  if (!(await pathExists(target))) {
+  let file;
+  try {
+    file = await open(target, "r");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
     return sendJson(response, 404, {
       ok: false,
       error: { code: "ARTIFACT_MISSING", message: "输出文件尚未生成" },
     });
   }
-  const fileStat = await stat(target);
-  const contentType = path.extname(target).toLowerCase() === ".json"
-    ? "application/json; charset=utf-8"
-    : path.extname(target).toLowerCase() === ".nut"
-      ? "application/octet-stream"
-      : path.extname(target).toLowerCase() === ".avi"
-    ? "video/x-msvideo"
-    : path.extname(target).toLowerCase() === ".mov"
-      ? "video/quicktime"
-      : "video/mp4";
-  const range = request.headers.range?.match(/^bytes=(\d*)-(\d*)$/);
-  if (!range) {
-    response.writeHead(200, {
-      "Content-Type": contentType,
-      "Content-Length": fileStat.size,
-      "Accept-Ranges": "bytes",
-      "Cache-Control": "no-cache",
-    });
-    return createReadStream(target).pipe(response);
+  try {
+    // Use one handle for both the length and the bytes. A new delivery may
+    // replace this path while a player seeks or changes the selected version.
+    const { size } = await file.stat();
+    const contentType = {
+      ".json":"application/json; charset=utf-8", ".nut":"application/octet-stream",
+      ".avi":"video/x-msvideo", ".mov":"video/quicktime",
+    }[path.extname(target).toLowerCase()] ?? "video/mp4";
+    const range = request.headers.range?.match(/^bytes=(\d*)-(\d*)$/i);
+    const headers = { "Content-Type":contentType, "Accept-Ranges":"bytes", "Cache-Control":"no-cache" };
+    let start = 0, end = size - 1;
+    if (range) {
+      const [, lower, upper] = range;
+      if (lower) {
+        start = Number(lower);
+        if (upper) end = Math.min(Number(upper), end);
+      } else {
+        // A suffix such as bytes=-32 requests the last 32 bytes.
+        start = Math.max(0, size - Number(upper));
+      }
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+        response.writeHead(416, { "Content-Range": `bytes */${size}` });
+        return response.end();
+      }
+      headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+    }
+    response.writeHead(range ? 206 : 200, { ...headers, "Content-Length":end - start + 1 });
+    if (!size) return response.end();
+    // Plain pipe() can leave a paused stream holding the previous output
+    // open indefinitely on Windows if the browser abandons a range.
+    await pipeline(file.createReadStream({start, end, autoClose:false}), response);
+  } finally {
+    await file.close();
   }
-  const start = range[1] ? Number(range[1]) : 0;
-  const end = range[2] ? Math.min(Number(range[2]), fileStat.size - 1) : fileStat.size - 1;
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || start >= fileStat.size) {
-    response.writeHead(416, { "Content-Range": `bytes */${fileStat.size}` });
-    return response.end();
-  }
-  response.writeHead(206, {
-    "Content-Type": contentType,
-    "Content-Length": end - start + 1,
-    "Content-Range": `bytes ${start}-${end}/${fileStat.size}`,
-    "Accept-Ranges": "bytes",
-    "Cache-Control": "no-cache",
-  });
-  return createReadStream(target, { start, end }).pipe(response);
 }
 
 async function sendReviewImage(response, target) {
@@ -298,7 +322,7 @@ async function sendReviewImage(response, target) {
     "Content-Length": fileStat.size,
     "Cache-Control": "private, max-age=30",
   });
-  return createReadStream(target).pipe(response);
+  return pipeline(createReadStream(target), response);
 }
 
 function parseCookies(header = "") {
@@ -382,6 +406,7 @@ export class RuntimeServer {
     allowedOrigins = DEFAULT_ALLOWED_ORIGINS,
   } = {}) {
     this.trainingEvaluationManager = trainingEvaluationManager;
+    this.workflow = new WorkflowManager(this);
     this.jobManager = jobManager ?? new JobManager({ trainingEvaluationManager });
     this.modelBackupManager = modelBackupManager;
     this.operationManager = operationManager;
@@ -406,11 +431,14 @@ export class RuntimeServer {
     this.staticRoot = staticRoot;
     this.allowedOrigins = new Set(allowedOrigins);
     this.sessionToken = randomBytes(32).toString("hex");
+    this.instanceId = randomBytes(16).toString("hex");
     this.workspaceMutation = null;
+    this.pendingWrites = 0;
     this.projectRestartPending = false;
     this.projectRestartTimer = null;
     this.projectRestartBusyWarningIssued = false;
     this.httpServer = null;
+    this.httpSockets = new Set();
     this.webSocketServer = null;
     this.isStopping = false;
   }
@@ -420,6 +448,7 @@ export class RuntimeServer {
       throw new Error("本地运行时只允许监听 loopback 地址");
     }
     this.isStopping = false;
+    this.instanceId = randomBytes(16).toString("hex");
     await Promise.all([
       this.jobManager.initialize(),
       this.operationManager.initialize(),
@@ -431,11 +460,23 @@ export class RuntimeServer {
         this.imageServiceInitializationError = error;
       }),
     ]);
+    this.thumbnailReader = new ThumbnailReader();
+    this.alignedPublisher = new AlignedPublisher();
     this.webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
-    this.httpServer = createServer((request, response) => {
+    const httpServer = createServer((request, response) => {
+      // close() only reaps sockets idle at that instant. Don't let polling
+      // tabs reuse a connection that was serving a response during shutdown.
+      response.once("finish", () => {
+        if (!httpServer.listening) httpServer.closeIdleConnections();
+      });
       void this.handleRequest(request, response);
     });
+    this.httpServer = httpServer;
     this.httpServer.requestTimeout = this.requestTimeoutMs;
+    this.httpServer.on("connection", (socket) => {
+      this.httpSockets.add(socket);
+      socket.once("close", () => this.httpSockets.delete(socket));
+    });
     this.httpServer.on("upgrade", (request, socket, head) => {
       void this.handleUpgrade(request, socket, head);
     });
@@ -447,6 +488,9 @@ export class RuntimeServer {
         resolve();
       });
     });
+    if (await pathExists(path.join(this.staticRoot, "index.html")) && await pathExists(PATHS.python)) {
+      this.thumbnailReader.warm();
+    }
     const address = this.address();
     if (address) {
       for (const hostname of ["127.0.0.1", "localhost", "[::1]"]) {
@@ -465,7 +509,7 @@ export class RuntimeServer {
 
   activeJobs() {
     if (typeof this.jobManager.activeJobs === "function") return this.jobManager.activeJobs();
-    return this.jobManager.list().filter((job) => ACTIVE_JOB_STATES.has(job?.state) || job?.exitUnconfirmed);
+    return this.jobManager.list().filter(jobHoldsWorkspace);
   }
 
   activeOperations() {
@@ -540,6 +584,8 @@ export class RuntimeServer {
       );
     }
     this.isStopping = true;
+    clearTimeout(this.workflow.timer);
+    this.workflow.active = null;
     if (!plannedRestart) {
       if (this.projectRestartTimer) clearTimeout(this.projectRestartTimer);
       this.projectRestartTimer = null;
@@ -547,11 +593,14 @@ export class RuntimeServer {
       this.projectRestartBusyWarningIssued = false;
     }
     await this.jobManager.flushAll?.();
-    const qualityOperations = activeOperations.filter(operation => this.operationManager.get(operation.id)?.cancellable);
+    const qualityOperations = activeOperations.filter(operation =>
+      ["delivery-preserve","mask-publish"].includes(operation.kind) || this.operationManager.get(operation.id)?.cancellable);
     await Promise.all(qualityOperations.map(operation => this.operationManager.cancel(operation.id)));
     await Promise.all(qualityOperations.map(operation => this.operationManager.wait(operation.id)));
     if (this.qualityOperationReservation?.stopUnconfirmed) throw runtimeConflict(
       this.qualityOperationReservation.stopUnconfirmed, this.qualityOperationReservation.stopCode ?? "MASK_STOP_UNCONFIRMED");
+    await this.thumbnailReader?.close();
+    await this.alignedPublisher?.close();
     await closeHelperProcesses();
     await this.imageServiceManager.close?.();
     await this.restorationManager.close?.();
@@ -559,6 +608,11 @@ export class RuntimeServer {
     await new Promise((resolve) => {
       if (!this.httpServer?.listening) return resolve();
       this.httpServer.close(() => resolve());
+      // Node can miss browser preconnects in its idle HTTP pool. Once the
+      // listener is closed, drain anything that has started sending a request.
+      for (const socket of this.httpSockets) {
+        if (socket.bytesRead === 0) socket.destroy();
+      }
     });
     this.webSocketServer?.close();
   }
@@ -595,6 +649,7 @@ export class RuntimeServer {
   assertProjectUiWriteAllowed() {
     assertHelperStopsConfirmed();
     if (this.isStopping) throw runtimeConflict("本地服务正在安全停止，请等待重启后再保存选择", "RUNTIME_STOPPING");
+    if (this.projectRestartPending) throw runtimeConflict("项目已切换，请等新项目就绪后再保存", "PROJECT_RESTART_PENDING");
     if (this.qualityOperationReservation?.stopUnconfirmed) throw runtimeConflict(
       this.qualityOperationReservation.stopUnconfirmed, this.qualityOperationReservation.stopCode ?? "HELPER_STOP_UNCONFIRMED");
   }
@@ -614,18 +669,22 @@ export class RuntimeServer {
   async withWorkspaceMutation(operation, callback, { allowActiveJobs = false } = {}) {
     if (!allowActiveJobs) await this.jobManager.refreshTrainerExits?.();
     this.assertNoWorkspaceMutation();
-    const activeJobs = this.jobManager.list().filter((job) => ACTIVE_JOB_STATES.has(job?.state) || job?.exitUnconfirmed);
+    const activeJobs = this.activeJobs();
     if (!allowActiveJobs && activeJobs.length) {
+      const orphan = activeJobs.find(job => job.exitUnconfirmed);
       throw runtimeConflict(
-        "运行中的任务会占用工作区；请先安全停止任务再修改素材或数据集",
+        orphan ? `任务 ${orphan.id} 退出未确认。\n${orphan.error || "请核对进程，退出后刷新任务列表。"}`
+          : "运行中的任务会占用工作区；请先安全停止任务再修改素材或数据集",
         "WORKSPACE_JOB_BUSY",
         { jobIds: activeJobs.map((job) => job.id) },
       );
     }
     this.workspaceMutation = operation;
+    const releaseViews = suspendViews();
     try {
       return await callback();
     } finally {
+      releaseViews();
       this.workspaceMutation = null;
     }
   }
@@ -640,6 +699,21 @@ export class RuntimeServer {
     const snapshot = await roleDatasetSnapshot(side);
     return { side, workspaceKey: PATHS.workspaceRoot, names: snapshot.names,
       fingerprint: snapshot.fingerprint };
+  }
+
+  reserveRoleGpu() {
+    if (process.env.DFL_ROLE_DEVICE === "cpu" || this.activeJobs().length ||
+        this.restorationStartReservation || this.restorationActiveTaskId ||
+        this.imageServiceManager.activeTasks?.().length || this.qualityOperationReservation ||
+        !this.jobManager.acquireLocks) return null;
+    const lease = { id: "roles-" + randomBytes(12).toString("hex"), locks: ["gpu"] };
+    try {
+      this.jobManager.acquireLocks(lease.id, lease.locks);
+    } catch (error) {
+      if (error.code === "RESOURCE_LOCKED") return null;
+      throw error;
+    }
+    return () => this.jobManager.releaseLocks(lease);
   }
 
   operationSpec(body = {}) {
@@ -694,7 +768,8 @@ export class RuntimeServer {
         label: `${side.toUpperCase()} 角色分组`,
         stage: "分析角色候选",
         run: ({ signal, onProgress }) => buildAlignedRoleGroups(side, {
-          threshold: parameters.threshold ?? 0.5, signal, onProgress,
+          threshold: parameters.threshold ?? 0.5, offset: parameters.offset, signal, onProgress,
+          reserveGpu: () => this.reserveRoleGpu(),
         }),
       },
       pack: {
@@ -724,7 +799,7 @@ export class RuntimeServer {
       },
       "mask-publish": {
         label: `${side.toUpperCase()} 保存遮罩数据集副本`, stage: "保存完整数据集副本", exclusive: true,
-        run: ({ signal, onProgress }) => publishMaskAssistCopies(side, parameters.draftId, { reviewed: parameters.reviewed === true, signal, onProgress }),
+        run: ({ signal, onProgress, beginCommit }) => publishMaskAssistCopies(side, parameters.draftId, { reviewed: parameters.reviewed === true, signal, onProgress, beginCommit }),
       },
       "best-faceset-init": {
         label: `${side.toUpperCase()} 最佳训练人脸`, stage: "建立完整数据集计划", exclusive: true,
@@ -777,26 +852,25 @@ export class RuntimeServer {
     } else this.assertNoWorkspaceMutation();
     try { const operation = await this.operationManager.start(
       spec.kind,
-      async ({ signal, report }) => {
+      async ({ signal, report, beginCommit }) => {
         try {
         await report({ stage: "准备输入" });
         if (signal.aborted) throw new DOMException("cancelled", "AbortError");
         await report({ stage: spec.stage });
-        let progressError = null;
-        let progressWrites = Promise.resolve();
-        const onProgress = (update = {}) => {
-          progressWrites = progressWrites
-            .then(() => report({
-              ...update,
-              stage: OPERATION_STAGE_LABELS[update.stage] ?? spec.stage,
-            }))
-            .catch((error) => {
-              progressError ??= error;
-            });
-        };
-        const result = await spec.run({ signal, onProgress });
-        await progressWrites;
-        if (progressError) throw progressError;
+        assertHelperStopsConfirmed();
+        const writer = progressWriter(report);
+        const onProgress = (update = {}) => writer.push({
+          ...update, stage: OPERATION_STAGE_LABELS[update.stage] ?? spec.stage,
+        });
+        let result;
+        try {
+          result = await spec.run({ signal, onProgress, beginCommit });
+        } catch (error) {
+          // Preserve an unconfirmed stop even if the progress log also failed.
+          await writer.flush().catch(() => {});
+          throw error;
+        }
+        await writer.flush();
         await report({ stage: "整理结果" });
         return result;
         } catch (error) {
@@ -861,11 +935,13 @@ export class RuntimeServer {
     return listWorkspaceMaterialArchives(side);
   }
 
-  async restoreMaterialArchive(side, token) {
-    return restoreWorkspaceMaterial(side, token);
+  async restoreMaterialArchive(side, token, options) {
+    return restoreWorkspaceMaterial(side, token, options);
   }
 
   async handleRequest(request, response) {
+    const writing = isWriteRequest(request);
+    if (writing) this.pendingWrites++;
     try {
       if (!isAllowedOrigin(request.headers.origin, this.allowedOrigins)) {
         return sendJson(response, 403, {
@@ -890,15 +966,73 @@ export class RuntimeServer {
         if (isWriteRequest(request) && this.isStopping) {
           throw runtimeConflict("本地服务正在安全停止，请等待重启后再创建任务", "RUNTIME_STOPPING");
         }
+        // Cookies are shared by tabs. Bind every write (including raw uploads)
+        // to the project and runtime that displayed its confirmation.
+        if (isWriteRequest(request) || request.headers["x-dfl-project"] || request.headers["x-dfl-instance"]) {
+          if (request.headers["x-dfl-project"] !== PATHS.activeProject.id ||
+              request.headers["x-dfl-instance"] !== this.instanceId)
+            throw runtimeConflict("项目或服务已变化，请保留草稿并刷新页面核对", "PROJECT_CHANGED");
+          if (isWriteRequest(request) && this.projectRestartPending)
+            throw runtimeConflict("项目已切换，正在重启本地服务；请稍候", "PROJECT_RESTART_PENDING");
+        }
         return await this.handleApi(request, response, url);
       }
       return await this.serveStatic(request, response, url);
     } catch (error) {
       return sendError(response, error);
+    } finally {
+      if (writing) this.pendingWrites--;
     }
   }
 
   async handleApi(request, response, url) {
+    if (request.method === "GET" && url.pathname === "/api/pending-review") {
+      const projectId = PATHS.activeProject.id;
+      const [edits, media, jobs, deliveries, restores, assignments, quarantines, workflow, materials, frames] = await Promise.all([
+        listPendingEdits(this.thumbnailReader), listPendingMediaRecovery(projectId),
+        listUnconfirmedSubmissions(this.jobManager), listPendingDeliveries(), listPendingRestores(), listRoleAssignments(), listPendingQuarantines(),
+        pendingWorkflow(this.workflow), pendingMaterials(), pendingFrames(),
+      ]);
+      const roles = assignments.filter(row=>row.pending).map(row=>({...row,id:row.token,side:row.targetSide}));
+      if (projectId !== PATHS.activeProject.id) throw new AssetError("项目已变化，请刷新", "PROJECT_CHANGED",409);
+      return sendJson(response,200,{ok:true,data:{projectId,workflow,roles,materials,frames,edits:[...edits,...restores,...quarantines],media:media.rows,jobs,deliveries,issues:media.issues}});
+    }
+    const videoRecovery = url.pathname.match(/^\/api\/video-recovery\/(frames|materials)\/(src|dst)\/([0-9a-f-]{25,36})$/);
+    if (videoRecovery) {
+      const [,group,side,id] = videoRecovery;
+      if (request.method === "GET") {
+        const check = group==="frames" ? url.searchParams.has("receipt") ? frameReceipt : checkFrames : checkMaterial;
+        return sendJson(response,200,{ok:true,data:await check(side,id)});
+      }
+      if (request.method === "POST") {
+        const body = await readJsonBody(request);
+        const recover = group==="frames" ? recoverFrames : recoverMaterial;
+        const data = await this.withWorkspaceMutation("核对视频操作",()=>recover(side,id,body.action));
+        return sendJson(response,200,{ok:true,data});
+      }
+    }
+    if (request.method === "POST" && url.pathname === "/api/edit-recovery") {
+      const body = await readJsonBody(request);
+      const data = await this.withWorkspaceMutation("核对编辑回执", () =>
+        body.kind==="quarantine" ? resolvePendingQuarantine(body) : body.kind==="restore" ? resolvePendingRestore(body) : resolvePendingEdit(body,this.thumbnailReader));
+      return sendJson(response,200,{ok:true,data});
+    }
+    if (request.method === "GET" && url.pathname === "/api/media-recovery") {
+      return sendJson(response, 200, { ok:true, data:await listMediaRecovery(url.searchParams.get("projectId")) });
+    }
+    if (request.method === "POST" && url.pathname === "/api/media-recovery/preview") {
+      return sendJson(response, 200, { ok:true, data:await previewMediaRecovery(await readJsonBody(request)) });
+    }
+    if (request.method === "POST" && url.pathname === "/api/media-recovery/restore") {
+      const body = await readJsonBody(request);
+      const data = await this.withWorkspaceMutation("恢复素材批次", () => {
+        if (this.activeOperations().length) throw runtimeConflict("后台操作未结束，请稍后恢复", "MEDIA_RECOVERY_BUSY");
+        return applyMediaRecovery(body);
+      });
+      return sendJson(response, 200, { ok:true, data });
+    }
+    if (url.pathname.startsWith("/api/desk/")) return handleDesk(this, request, response, url,
+      { sendJson, sendVideoArtifact, readJsonBody });
     const mergePreview = url.pathname.match(/^\/api\/tools\/merge-preview\/([a-z0-9][a-z0-9-]{5,63})$/i);
     if (request.method === "GET" && mergePreview)
       return sendJson(response, 200, { ok: true, data: await inspectMergePreview(mergePreview[1]) });
@@ -909,14 +1043,16 @@ export class RuntimeServer {
     if (request.method === "GET" && facesetDraft)
       return sendJson(response, 200, { ok: true, data: await this.uiStateManager.draft(facesetDraft[1], { projectKey: url.searchParams.get("projectKey") }) });
     if (request.method === "POST" && facesetDraft) {
+      const body = await readJsonBody(request);
       this.assertProjectUiWriteAllowed();
-      return sendJson(response, 200, { ok: true, data: await this.uiStateManager.saveDraft(facesetDraft[1], await readJsonBody(request)) });
+      return sendJson(response, 200, { ok: true, data: await this.uiStateManager.saveDraft(facesetDraft[1], body) });
     }
     if (request.method === "GET" && url.pathname === "/api/training-inputs")
       return sendJson(response, 200, { ok: true, data: await this.uiStateManager.inputs({ projectKey: url.searchParams.get("projectKey") }) });
     if (request.method === "POST" && url.pathname === "/api/training-inputs") {
+      const body = await readJsonBody(request);
       this.assertProjectUiWriteAllowed();
-      return sendJson(response, 200, { ok: true, data: await this.uiStateManager.saveInput(await readJsonBody(request)) });
+      return sendJson(response, 200, { ok: true, data: await this.uiStateManager.saveInput(body) });
     }
     if (request.method === "GET" && url.pathname === "/api/best-facesets/status")
       return sendJson(response, 200, { ok: true, data: await this.facesetManager.status() });
@@ -981,6 +1117,7 @@ export class RuntimeServer {
           ok: true,
           data: {
             service: "DFL-PT-WEBUI Local Runtime",
+            instanceId: this.instanceId,
             version: RUNTIME_VERSION,
             loopbackOnly: true,
             runtime: {
@@ -1085,6 +1222,23 @@ export class RuntimeServer {
         data: await this.modelBackupManager.list(decodeURIComponent(modelBackupMatch[1]), url.searchParams.get("family")),
       });
     }
+    const recoverMatch = url.pathname.match(/^\/api\/models\/([^/]+)\/recover-save$/);
+    if (request.method === "POST" && recoverMatch) {
+      const { journal } = await readJsonBody(request);
+      const data = await this.withWorkspaceMutation("继续模型保存", () =>
+        this.modelBackupManager.recoverSave(decodeURIComponent(recoverMatch[1]), journal));
+      return sendJson(response, 200, { ok: true, data });
+    }
+    const retainMatch = url.pathname.match(/^\/api\/models\/([^/]+)\/backups\/retain-evaluation$/);
+    if (request.method === "POST" && retainMatch) {
+      const { snapshotId } = await readJsonBody(request);
+      const name = decodeURIComponent(retainMatch[1]);
+      const data = await this.withWorkspaceMutation("保留评测版本", async () => {
+        const snapshot = await this.trainingEvaluationManager.getSnapshot(createTrainingModelKey(name, "TAE"), snapshotId);
+        return this.modelBackupManager.retain(name, snapshot);
+      });
+      return sendJson(response, 200, { ok: true, data });
+    }
     const modelRestoreMatch = url.pathname.match(/^\/api\/models\/([^/]+)\/backups\/restore$/);
     if (request.method === "POST" && modelRestoreMatch) {
       const body = await readJsonBody(request);
@@ -1113,13 +1267,13 @@ export class RuntimeServer {
       return sendJson(response, 200, { ok: true, data: await checkLocalToolchain() });
     }
     if (request.method === "GET" && url.pathname === "/api/system/release") {
-      const [release, readiness] = await Promise.all([inspectInstallation(PATHS.repositoryRoot), inspectToolResources(PATHS.repositoryRoot)]);
+      const [release, readiness] = await Promise.all([inspectBuild(PATHS.repositoryRoot, listCommands()), inspectToolResources(PATHS.repositoryRoot)]);
       return sendJson(response, 200, { ok: true, data: { ...release, readiness } });
     }
     if (request.method === "POST" && url.pathname === "/api/system/feedback") {
       const body = await readJsonBody(request);
       const [release, diagnostics] = await Promise.all([
-        inspectInstallation(PATHS.repositoryRoot),
+        inspectBuild(PATHS.repositoryRoot, listCommands()),
         this.buildSystemDiagnostic().catch(() => ({})),
       ]);
       return sendJson(response, 200, { ok: true, data: prepareFeedback({ release, diagnostics, failureStep: body.failureStep }) });
@@ -1141,7 +1295,9 @@ export class RuntimeServer {
     }
     const operationMatch = url.pathname.match(/^\/api\/operations\/(op-[a-z0-9-]+)$/i);
     if (request.method === "GET" && operationMatch) {
-      const operation = this.operationManager.get(operationMatch[1]);
+      const operation = await (this.operationManager.lookup?.(operationMatch[1], {
+        waitForDelivery: url.searchParams.get("waitForDelivery") === "1",
+      }) ?? this.operationManager.get(operationMatch[1]));
       if (!operation) throw apiError("后台操作不存在", "OPERATION_NOT_FOUND", 404);
       return sendJson(response, 200, { ok: true, data: operation });
     }
@@ -1152,11 +1308,27 @@ export class RuntimeServer {
         restartPending: this.projectRestartPending,
       } });
     }
+    const practiceVideo = url.pathname.match(/^\/api\/practice\/(result(?:_mask)?\.mp4)$/);
+    if (request.method === "GET" && practiceVideo) {
+      const { practiceClip } = await import("./practice-project.mjs");
+      const clip = await practiceClip(practiceVideo[1]);
+      response.writeHead(200,{"Content-Type":"video/mp4","Content-Length":clip.length,"Cache-Control":"no-store"});
+      return response.end(clip);
+    }
     if (request.method === "POST" && url.pathname === "/api/projects") {
+      const body = await readJsonBody(request);
+      const create = () => this.projectManager.create(body);
       return sendJson(response, 201, {
         ok: true,
-        data: await this.projectManager.create(await readJsonBody(request)),
+        data: body?.template === "practice" ? await this.withWorkspaceMutation("创建练习项目",create) : await create(),
       });
+    }
+    const projectRepair = url.pathname.match(/^\/api\/projects\/([a-z0-9][a-z0-9-]{0,47})\/repair$/);
+    if (request.method === "POST" && (url.pathname === "/api/projects/associate" || projectRepair)) {
+      const body = await readJsonBody(request);
+      const data = await this.withWorkspaceMutation("核对项目目录", () => projectRepair
+        ? this.projectManager.repair(projectRepair[1], body) : this.projectManager.associate(body));
+      return sendJson(response, 200, { ok:true, data });
     }
     const projectActivateMatch = url.pathname.match(/^\/api\/projects\/([a-z0-9][a-z0-9-]{0,47})\/activate$/);
     if (request.method === "POST" && projectActivateMatch) {
@@ -1164,9 +1336,16 @@ export class RuntimeServer {
       if (imageTasks.length) throw runtimeConflict("图像任务正在上传、生成或保存，请等待任务暂停或结束后切换项目", "PROJECT_IMAGE_TASK_BUSY", {
         taskIds: imageTasks.map(task => task.id),
       });
-      const result = await this.withWorkspaceMutation("切换项目", () => (
-        this.projectManager.activate(projectActivateMatch[1], this.jobManager.list())
-      ));
+      const result = await this.withWorkspaceMutation("切换项目", () => {
+        if (this.activeOperations().some(op => ["delivery-check", "delivery-preserve"].includes(op.kind))) {
+          throw runtimeConflict("请先等待成片操作完成或取消后再切换项目", "PROJECT_DELIVERY_BUSY");
+        }
+        const operations = this.activeOperations();
+        if (operations.length) throw runtimeConflict(
+          "请先取消或等待后台操作完成，再切换项目（" + operations.map(op => op.label || op.kind || op.id).join("、") + "）",
+          "PROJECT_OPERATION_BUSY", { operationIds:operations.map(op => op.id) });
+        return this.projectManager.activate(projectActivateMatch[1], this.activeJobs());
+      });
       if (result.restartRequired) this.projectRestartPending = true;
       this.onProjectActivation(result);
       return sendJson(response, 200, { ok: true, data: result });
@@ -1269,19 +1448,34 @@ export class RuntimeServer {
         }),
       });
     }
+    if (request.method === "POST" && url.pathname === "/api/review-progress") {
+      const body = await readJsonBody(request);
+      const apply = () => reviewProgress(body, side => roleReviewSnapshot(side, this.thumbnailReader, body.scope?.version));
+      const data = body.change ? await this.withWorkspaceMutation("保存复核进度",apply,{allowActiveJobs:true}) : await apply();
+      return sendJson(response,200,{ok:true,data});
+    }
     if (request.method === "GET" && url.pathname === "/api/roles/assignments") return sendJson(response,200,{ok:true,data:await listRoleAssignments()});
     const restoreRoleMatch = url.pathname.match(/^\/api\/roles\/assignments\/([a-z0-9-]+)\/restore$/);
-    if (request.method === "POST" && restoreRoleMatch) return sendJson(response,200,{ok:true,data:await this.withWorkspaceMutation("恢复角色分配",()=>restoreRoleAssignment(restoreRoleMatch[1]))});
+    if (request.method === "GET" && restoreRoleMatch) return sendJson(response,200,{ok:true,data:await previewRoleRestore(restoreRoleMatch[1])});
+    if (request.method === "POST" && restoreRoleMatch) {
+      const body=await readJsonBody(request);
+      return sendJson(response,200,{ok:true,data:await this.withWorkspaceMutation("恢复角色分配",()=>restoreRoleAssignment(restoreRoleMatch[1],body))});
+    }
+    const previewRoleMatch = url.pathname.match(/^\/api\/tools\/assets\/(src|dst)\/roles\/preview$/);
+    if (request.method==="POST" && previewRoleMatch) {
+      const body = await readJsonBody(request);
+      return sendJson(response,200,{ok:true,data:await previewRoleAssignment(previewRoleMatch[1],body)});
+    }
     const assignRoleMatch = url.pathname.match(/^\/api\/tools\/assets\/(src|dst)\/roles\/assign$/);
     if (request.method === "POST" && assignRoleMatch) {
       const body = await readJsonBody(request);
-      return sendJson(response,200,{ok:true,data:await this.withWorkspaceMutation("分配角色",()=>assignRole(assignRoleMatch[1],body))});
+      return sendJson(response,200,{ok:true,data:await this.withWorkspaceMutation("分配角色",()=>assignRole(assignRoleMatch[1],body,{interactive:true}))});
     }
     const retainRolesMatch = url.pathname.match(/^\/api\/tools\/assets\/(src|dst)\/roles\/retain$/);
     if (request.method === "POST" && retainRolesMatch) {
       const body = await readJsonBody(request);
       return sendJson(response, 200, { ok: true,
-        data: await this.withWorkspaceMutation("保留选中角色", () => retainAlignedRoles(retainRolesMatch[1], body)),
+        data: await this.withWorkspaceMutation("保留选中角色", () => retainAlignedRoles(retainRolesMatch[1], { names:body.names, fingerprint:body.fingerprint,ticket:body.ticket,interactive:true })),
       });
     }
     const toolPackMatch = url.pathname.match(/^\/api\/tools\/assets\/(src|dst)\/pack$/);
@@ -1319,6 +1513,7 @@ export class RuntimeServer {
       return sendJson(response, 200, {
         ok: true,
         data: await listMergeReview({
+          browse: url.searchParams.get("browse") === "1",
           offset: url.searchParams.get("offset"),
           limit: url.searchParams.get("limit"),
         }),
@@ -1361,8 +1556,8 @@ export class RuntimeServer {
     if (request.method === "POST" && videoArchiveRestoreMatch) {
       return sendJson(response, 200, {
         ok: true,
-        data: await this.withWorkspaceMutation("恢复帧归档", () => (
-          restoreFrameArchive(videoArchiveRestoreMatch[1], videoArchiveRestoreMatch[2])
+        data: await this.withWorkspaceMutation("恢复帧归档", async () => (
+          restoreFrameArchive(videoArchiveRestoreMatch[1], videoArchiveRestoreMatch[2],await readJsonBody(request))
         )),
       });
     }
@@ -1385,13 +1580,17 @@ export class RuntimeServer {
     }
     const alignedListMatch = url.pathname.match(/^\/api\/assets\/(src|dst)\/aligned$/);
     if (request.method === "GET" && alignedListMatch) {
-      return sendJson(response, 200, {
-        ok: true,
-        data: await listAlignedAssets(alignedListMatch[1], {
-          offset: url.searchParams.get("offset"),
-          limit: url.searchParams.get("limit"),
-        }),
-      });
+      const page = await listAlignedAssets(alignedListMatch[1], {
+        offset: url.searchParams.get("offset"),
+        limit: url.searchParams.get("limit"),
+        first: url.searchParams.get("first") === "1",
+        locate: url.searchParams.get("locate"),
+        generation: url.searchParams.get("generation"),
+      }, this.thumbnailReader);
+      // A speculative read primes the watched cache only. A real navigation
+      // still validates the directory and requests the current page.
+      return sendJson(response, 200, { ok: true, data: url.searchParams.get("warm") === "1"
+        ? { side: page.side, offset: page.offset, total: page.total } : page });
     }
     const alignedPosterMatch = url.pathname.match(/^\/api\/assets\/(src|dst)\/poster$/);
     if (request.method === "GET" && alignedPosterMatch) {
@@ -1412,7 +1611,7 @@ export class RuntimeServer {
         ok: true,
         data: await inspectAlignedAnnotation(
           alignedAnnotationMatch[1],
-          alignedAnnotationMatch[2],
+          alignedAnnotationMatch[2], url.searchParams.get("receipt"), this.thumbnailReader,
         ),
       });
     }
@@ -1423,7 +1622,7 @@ export class RuntimeServer {
           saveAlignedAnnotation(
             alignedAnnotationMatch[1],
             alignedAnnotationMatch[2],
-            await readJsonBody(request),
+            await readJsonBody(request), this.thumbnailReader, this.alignedPublisher,
           )
         )),
       });
@@ -1468,14 +1667,18 @@ export class RuntimeServer {
     const alignedRepairRestoreMatch = url.pathname.match(
       /^\/api\/assets\/(src|dst)\/alignment-backups\/([0-9]{14}-[a-f0-9]{10})\/([^/]+)\/restore$/,
     );
+    if (request.method === "GET" && alignedRepairRestoreMatch) {
+      return sendJson(response, 200, { ok:true, data: await previewRepairRestore(
+        ...alignedRepairRestoreMatch.slice(1), url.searchParams.get("undo") === "1") });
+    }
     if (request.method === "POST" && alignedRepairRestoreMatch) {
       return sendJson(response, 200, {
         ok: true,
-        data: await this.withWorkspaceMutation("恢复对齐备份", () => (
+        data: await this.withWorkspaceMutation("恢复对齐备份", async () => (
           restoreAlignedRepair(
             alignedRepairRestoreMatch[1],
             alignedRepairRestoreMatch[2],
-            alignedRepairRestoreMatch[3],
+            alignedRepairRestoreMatch[3], await readJsonBody(request),
           )
         )),
       });
@@ -1534,10 +1737,10 @@ export class RuntimeServer {
     if (request.method === "POST" && quarantineImageMatch) {
       return sendJson(response, 200, {
         ok: true,
-        data: await this.withWorkspaceMutation("隔离 aligned 图片", () => (
+        data: await this.withWorkspaceMutation("隔离 aligned 图片", async () => (
           quarantineAlignedImage(
             quarantineImageMatch[1],
-            quarantineImageMatch[2],
+            quarantineImageMatch[2], (await readJsonBody(request)).revision ?? null,
           )
         )),
       });
@@ -1555,18 +1758,39 @@ export class RuntimeServer {
     const restoreImageMatch = url.pathname.match(
       /^\/api\/assets\/(src|dst)\/quarantine\/([0-9]{14}-[a-f0-9]{10})\/([^/]+)\/restore$/,
     );
+    if (request.method === "GET" && restoreImageMatch) {
+      return sendJson(response, 200, {ok:true, data:await previewAlignedRestore(
+        ...restoreImageMatch.slice(1),url.searchParams.get("revision"))});
+    }
     if (request.method === "POST" && restoreImageMatch) {
+      const {revision,previewRevision,confirmImport} = await readJsonBody(request);
       return sendJson(response, 200, {
         ok: true,
         data: await this.withWorkspaceMutation("恢复 aligned 图片", () => (
           restoreAlignedImage(
             restoreImageMatch[1],
             restoreImageMatch[2],
-            restoreImageMatch[3],
+            restoreImageMatch[3], {revision:revision ?? null,previewRevision,confirmImport},
           )
         )),
       });
     }
+    const materialReceiptMatch = url.pathname.match(/^\/api\/workspace\/material-receipts\/([a-f0-9-]{36})$/);
+    if (request.method === "GET" && materialReceiptMatch) {
+      const data = await materialReceipt(materialReceiptMatch[1]);
+      if (data.status === "unknown" && this.workspaceMutation) data.status = "pending";
+      return sendJson(response, 200, {ok:true,data});
+    }
+    const materialOptions = () => ({
+      requestId:request.headers["x-material-request"],
+      expected:request.headers["x-material-version"],
+      archiveRevision:request.headers["x-archive-version"],
+      assertIdle:() => {
+        this.assertProjectUiWriteAllowed();
+        if (this.activeOperations().length || this.activeJobs().length)
+          throw runtimeConflict("其他任务正在使用工作区或 GPU，请先等待完成或安全停止", "WORKSPACE_OPERATION_BUSY");
+      },
+    });
     const materialArchivesMatch = url.pathname.match(/^\/api\/workspace\/material-archives\/(src|dst)$/);
     if (request.method === "GET" && materialArchivesMatch) {
       return sendJson(response, 200, {
@@ -1581,7 +1805,7 @@ export class RuntimeServer {
       return sendJson(response, 200, {
         ok: true,
         data: await this.withWorkspaceMutation("恢复视频素材", () => (
-          this.restoreMaterialArchive(materialRestoreMatch[1], materialRestoreMatch[2])
+          this.restoreMaterialArchive(materialRestoreMatch[1], materialRestoreMatch[2], materialOptions())
         )),
       });
     }
@@ -1589,6 +1813,7 @@ export class RuntimeServer {
     if (request.method === "POST" && workspaceImportMatch) {
       const imported = await this.withWorkspaceMutation("导入视频素材", () => (
         importWorkspaceVideo(workspaceImportMatch[1], request, {
+          ...materialOptions(),
           encodedFileName: request.headers["x-file-name"],
           replace: url.searchParams.get("replace") === "1",
         })
@@ -1640,6 +1865,7 @@ export class RuntimeServer {
           locks: prepared.access?.locks ?? prepared.definition.locks,
           workspaceAccess: prepared.access?.paths ?? [],
           resources: prepared.preflight?.resources ?? null,
+          encodeSource: prepared.preflight?.encodeSource,
           training: trainingPreflightSummary(prepared.preflight?.training),
           evaluation: prepared.preflight?.evaluation
             ? {
@@ -1659,18 +1885,39 @@ export class RuntimeServer {
     }
     if (request.method === "GET" && url.pathname === "/api/jobs") {
       await this.jobManager.refreshTrainerExits?.();
-      return sendJson(response, 200, { ok: true, data: this.jobManager.list() });
+      const view = request.headers["x-dfl-job-window"];
+      const data = view === "recent" && this.jobManager.recent ?
+        this.jobManager.recent(request.headers["x-dfl-selected-job"]) :
+        view === "all" && this.jobManager.history ?
+          this.jobManager.history(request.headers["x-dfl-history-version"], this.instanceId,
+            request.headers["x-dfl-job-paths"] === "template-v1") : this.jobManager.list();
+      return sendJson(response, 200, { ok:true, data });
     }
-    if (request.method === "POST" && url.pathname === "/api/jobs/archive-completed") {
-      return sendJson(response, 200, {
-        ok: true,
-        data: await this.jobManager.archiveCompleted(),
-      });
+    const submission = url.pathname.match(/^\/api\/job-submissions\/([a-z0-9-]+)$/i);
+    if (request.method === "GET" && submission) {
+      return sendJson(response, 200, { ok:true, data:await lookupSubmission(submission[1],this.jobManager) });
+    }
+    if (["GET","POST"].includes(request.method) && url.pathname === "/api/jobs/archive-completed") {
+      const preview = request.method === "POST" ? await readJsonBody(request) : null;
+      const archive = async () => {
+        const run = await this.workflow.readRun();
+        const unfinished = run && !["complete", "ended"].includes(run.status);
+        if (unfinished && run.resumeBlocked) throw runtimeConflict(
+          "请先核对任务并结束中断的项目流程，再归档任务记录", "WORKFLOW_INTERRUPTED");
+        const preserveIds = workflowArchiveExclusions(run);
+        return request.method === "GET" ? this.jobManager.previewArchive({ preserveIds })
+          : this.jobManager.archiveCompleted({ preserveIds, preview });
+      };
+      const data = request.method === "GET" ? await archive()
+        : await this.withWorkspaceMutation("归档已结束任务", archive, { allowActiveJobs:true });
+      return sendJson(response, 200, { ok:true, data });
     }
     if (request.method === "POST" && url.pathname === "/api/jobs") {
       const body = await readJsonBody(request);
-      const job = await this.submitJob(() => (
+      const job = await submitOnce(this, body, null, submissionId => (
         this.jobManager.start(body.commandId, {
+          submissionId,
+          encodeSource: body.encodeSource,
           cols: body.cols,
           rows: body.rows,
           launchMode: body.launchMode,
@@ -1695,21 +1942,22 @@ export class RuntimeServer {
     const inputMatch = url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/input$/i);
     if (request.method === "POST" && inputMatch) {
       const body = await readJsonBody(request);
-      const job = await this.jobManager.sendInput(inputMatch[1], body.input);
+      const job = await this.jobManager.sendInput(inputMatch[1], body.input, body);
       return sendJson(response, 200, { ok: true, data: job });
     }
 
     const controlMatch = url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/control$/i);
     if (request.method === "POST" && controlMatch) {
       const body = await readJsonBody(request);
-      const job = await this.jobManager.control(controlMatch[1], body.operation);
+      const job = await this.jobManager.control(controlMatch[1], body.operation, body.stopRetryId);
       return sendJson(response, 200, { ok: true, data: job });
     }
 
     const retryMatch = url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/retry$/i);
     if (request.method === "POST" && retryMatch) {
       const body = await readJsonBody(request);
-      const job = await this.submitJob(() => this.jobManager.retry(retryMatch[1], {
+      const job = await submitOnce(this, body, retryMatch[1], submissionId => this.jobManager.retry(retryMatch[1], {
+        submissionId,
         cols: body.cols,
         rows: body.rows,
       }));
@@ -1719,7 +1967,7 @@ export class RuntimeServer {
     const previewMatch = url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/preview$/i);
     if (request.method === "GET" && previewMatch) {
       const job = this.jobManager.getInternal(previewMatch[1]);
-      if (!(await pathExists(job.previewFile))) {
+      if (job.directoryMissing || !(await pathExists(job.previewFile))) {
         return sendJson(response, 404, {
           ok: false,
           error: { code: "PREVIEW_NOT_READY", message: "训练预览尚未生成" },
@@ -1792,6 +2040,11 @@ export class RuntimeServer {
         return socket.destroy();
       }
       const jobId = url.searchParams.get("jobId");
+      if (url.searchParams.get("projectId") !== PATHS.activeProject.id ||
+          url.searchParams.get("instanceId") !== this.instanceId || this.projectRestartPending || this.isStopping) {
+        socket.write("HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n");
+        return socket.destroy();
+      }
       if (!jobId) {
         socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
         return socket.destroy();
@@ -1806,41 +2059,7 @@ export class RuntimeServer {
     }
   }
 
-  async attachWebSocket(webSocket, jobId, url) {
-    const after = Math.max(Number.parseInt(url.searchParams.get("after") ?? "0", 10) || 0, 0);
-    const send = (value) => {
-      if (webSocket.readyState === WebSocket.OPEN) webSocket.send(JSON.stringify(value));
-    };
-    const listener = (event) => {
-      if (event.jobId === jobId) send(event);
-    };
-    this.jobManager.on("event", listener);
-    webSocket.once("close", () => this.jobManager.off("event", listener));
-    webSocket.on("message", (raw) => {
-      void (async () => {
-        try {
-          const message = JSON.parse(raw.toString("utf8"));
-          if (message.type === "terminal.input") {
-            await this.jobManager.sendInput(jobId, message.input);
-          } else if (message.type === "terminal.resize") {
-            this.jobManager.resize(jobId, message.cols, message.rows);
-          } else if (message.type === "job.control") {
-            await this.jobManager.control(jobId, message.operation);
-          } else {
-            throw new Error("不支持的 WebSocket 消息");
-          }
-        } catch (error) {
-          send({
-            jobId,
-            sequence: 0,
-            timestamp: new Date().toISOString(),
-            type: "protocol.error",
-            payload: { message: error instanceof Error ? error.message : String(error) },
-          });
-        }
-      })();
-    });
-    send({ type: "snapshot", payload: this.jobManager.get(jobId) });
-    for (const event of await this.jobManager.eventsAfter(jobId, after)) send(event);
+  attachWebSocket(webSocket, jobId, url) {
+    return attachTerminal(this.jobManager, webSocket, jobId, url);
   }
 }

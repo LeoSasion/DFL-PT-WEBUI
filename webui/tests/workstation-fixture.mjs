@@ -16,7 +16,7 @@ async function launchBrowser() {
 export async function startWorkstationFixture(t, evidence, extension) {
   const server = await createServer({
     root, configFile: false, cacheDir: path.join(evidence, "vite-cache"),
-    server: { host: "127.0.0.1", port: 0, hmr: false },
+    server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
     optimizeDeps: { include: ["react", "react-dom/client", "@tabler/icons-react", "recharts", "@xterm/xterm", "@xterm/addon-fit"] },
     plugins: [{
       name: "isolated-workstation", enforce: "pre",

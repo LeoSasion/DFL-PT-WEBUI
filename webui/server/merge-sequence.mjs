@@ -3,6 +3,10 @@ import path from "node:path";
 import { runHelperProcess } from "./helper-process.mjs";
 import { PATHS } from "./paths.mjs";
 
+export function videoRevision(info) {
+  return [info.size, info.ino, info.mtimeMs, info.ctimeMs].join("/");
+}
+
 // Keep the full inventory and hashing on the Python side. Only an explicit
 // review or job check reads pixels, never the periodic workspace snapshot.
 export async function inspectMergeSequence({ reference, requireAudit = false, review } = {}) {
@@ -10,9 +14,10 @@ export async function inspectMergeSequence({ reference, requireAudit = false, re
     "--source-dir", path.join(PATHS.workspaceRoot, "data_dst")];
   if (reference) args.push("--reference", reference);
   if (requireAudit) args.push("--require-audit");
+  if (review?.browse) args.push("--browse");
   if (review) args.push("--review", String(review.offset), String(review.limit));
   const { code, stdout } = await runHelperProcess(PATHS.python, args, {
-    cwd: PATHS.dflRoot, label: "合成序列核对", timeoutMs: 30 * 60_000,
+    cwd: PATHS.dflRoot, maxBytes: review?.browse ? 64 * 1024 * 1024 : undefined, label: "合成序列核对", timeoutMs: 30 * 60_000,
   });
   let result;
   try { result = JSON.parse(stdout); } catch { /* A missing or malformed response cannot authorize an export. */ }

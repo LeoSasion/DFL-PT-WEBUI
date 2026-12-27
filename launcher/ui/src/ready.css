@@ -184,24 +184,12 @@
   box-shadow: inset 0 0 14px rgba(44, 227, 159, 0.04);
 }
 
-.action-row__hover-copy { display: none; }
-
 .action-row.is-stop-action:hover:not(:disabled),
 .action-row.is-stop-action:focus-visible:not(:disabled) {
   border-color: var(--red);
   background: #32100c;
   color: #fff0ed;
   box-shadow: inset 0 0 16px rgba(255, 90, 70, 0.08);
-}
-
-.action-row.is-stop-action:hover:not(:disabled) .action-row__default-copy,
-.action-row.is-stop-action:focus-visible:not(:disabled) .action-row__default-copy {
-  display: none;
-}
-
-.action-row.is-stop-action:hover:not(:disabled) .action-row__hover-copy,
-.action-row.is-stop-action:focus-visible:not(:disabled) .action-row__hover-copy {
-  display: inline;
 }
 
 .action-row.is-stop-action:hover:not(:disabled) .action-row__icon,

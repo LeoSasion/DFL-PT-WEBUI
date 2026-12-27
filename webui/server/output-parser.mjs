@@ -1,3 +1,4 @@
+import { confirmations } from "../shared/terminal-prompts.mjs";
 const ansiPattern = /\u001B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 const oscPattern = /\u001B\][^\u0007]*(?:\u0007|\u001B\\)/g;
 const iterationPattern =
@@ -6,10 +7,12 @@ const progressPattern =
   /^(.{0,160}?)\s*(\d{1,3})%\|[^|\r\n]*\|\s*([\d,]+)\s*\/\s*([\d,]+)\s*\[\s*([\d:]+|\?)\s*<\s*([\d:?]+)(?:,\s*([^\]]+))?\]/gm;
 
 const promptPatterns = [
+  /^(?:按\s*(?:Enter|回车)(?:键)?\s*继续|press\s+enter\s+to\s+continue)[.。!！]?\s*[:：]?\s*$/i,
+  /^\[[^\]\r\n]{1,80}\]\s*[:：]\s*$/,
+  /\(\s*y\s*\/\s*n\b[^)]*\)\s*[:：]\s*$/i,
   // DFL input helpers prefix defaults with brackets and use an ASCII colon.
   // Examples: [n] Save debug images? ( y/n ) : and [128] Resolution :
   /^\[[^\]\r\n]{0,80}\]\s+.+[:：]\s*$/,
-  /^(?:按\s*(?:Enter|回车)(?:键)?\s*继续|press\s+enter\s+to\s+continue)[.。!！]?\s*$/i,
   /(?:请选择|选择一个|请输入|输入一个|是否|继续\?|确认\?|which .*?\?|choose .*?\?|enter .*?:)\s*$/i,
   /输入一个.+(?:[:：])\s*$/i,
   /\[(?:y\/n|Y\/n|y\/N)\]\s*$/i,
@@ -55,6 +58,13 @@ export class OutputParser {
   #tail = "";
   #lastPrompt = "";
   #lastProgressSignature = "";
+  #lastChallenge = "";
+  #cancelled = false;
+
+  answered() {
+    this.#lastPrompt = "";
+    this.#tail = "";
+  }
 
   push(chunk) {
     const clean = stripAnsi(chunk).replaceAll("\0", "");
@@ -116,11 +126,27 @@ export class OutputParser {
       }
     }
 
+    // The helper emits a new nonce for every destructive choice. ConPTY
+    // may split, rewrap or redraw that line when the window size changes.
+    const marker = [...normalized.replace(/\n/g, "").matchAll(/\[DFL_CONFIRM:([a-z_]+):([0-9a-f]{8})\]/g)].at(-1);
+    if (marker && marker[2] !== this.#lastChallenge && Object.hasOwn(confirmations, marker[1])) {
+      this.#lastChallenge = marker[2];
+      events.push({ type: "terminal.prompt", payload: {
+        kind: "confirm", action: marker[1], token: marker[2], prompt: confirmations[marker[1]],
+      } });
+    }
+    if (!this.#cancelled && normalized.includes("[DFL_CANCELLED]")) {
+      this.#cancelled = true;
+      events.push({ type: "terminal.cancelled", payload: {} });
+    }
     const ignored = ignoredPromptPatterns.some((pattern) => pattern.test(latest));
     const isPrompt = !ignored && latest.length > 1 && promptPatterns.some((pattern) => pattern.test(latest));
     if (isPrompt && latest !== this.#lastPrompt) {
       this.#lastPrompt = latest;
-      events.push({ type: "terminal.prompt", payload: { prompt: latest.slice(-500) } });
+      const kind = /\(\s*y\s*\/\s*n\b|\[y\/n\]/i.test(latest) ? "boolean"
+        : /^(?:按\s*(?:Enter|回车)|press\s+enter)/i.test(latest) ? "pause"
+        : /^\[\d+\]/.test(latest) ? "number" : "text";
+      events.push({ type: "terminal.prompt", payload: { kind, prompt: latest.slice(-500) } });
     } else if (!isPrompt && clean.trim()) {
       this.#lastPrompt = "";
     }

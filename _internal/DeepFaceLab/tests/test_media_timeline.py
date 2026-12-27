@@ -23,6 +23,75 @@ def command(*arguments):
     assert result.returncode == 0, result.stderr.decode('utf-8', 'replace')
 
 
+def test_workspace_frame_batch_recovers_after_process_exit(tmp_path):
+    import sys
+    from core.faceset_transaction import recover_transaction, TransactionConflict
+    from mainscripts.VideoEd import extract_video
+    source = tmp_path / 'data_src.mp4'
+    command('-f', 'lavfi', '-i', 'color=size=64x64:rate=3:duration=1', source)
+    directory = tmp_path / 'data_src'
+    directory.mkdir()
+    (directory / 'aligned').mkdir()
+    (directory / 'aligned/keep.jpg').write_bytes(b'face')
+    (directory / '000001.png').write_bytes(b'old')
+    (directory / 'frames.timeline.json').write_text('{}')
+    child = """
+import sys, os
+from pathlib import Path
+from mainscripts.VideoEd import extract_video
+root = Path(sys.argv[1]).resolve()
+unlink = Path.unlink
+def kill(self, *args, **kwargs):
+    unlink(self,*args,**kwargs)
+    if self.parent == root/'data_src' and self.name in ('000001.png','frames.timeline.json'):
+        os._exit(73)
+Path.unlink = kill
+extract_video(root/'data_src.mp4',root/'data_src','png',0)
+"""
+    result = subprocess.run([sys.executable, '-B', '-c', child, str(tmp_path)],
+                            cwd=Path(__file__).resolve().parents[1], timeout=60)
+    assert result.returncode == 73
+    lock = directory / '.faceset-transaction.lock'
+    record = tmp_path / 'data_src_history' / lock.read_text() / 'receipt.json'
+    with pytest.raises(TransactionConflict):
+        extract_video(source,directory,'png',0)
+    assert not recover_transaction(record,dry_run=True)['conflicts']
+    assert recover_transaction(record)['state']=='rolled_back'
+    assert (directory / '000001.png').read_bytes()==b'old'
+    assert (directory / 'frames.timeline.json').read_text()=='{}'
+    assert len(extract_video(source,directory,'png',0)['frames'])==3
+    assert (directory / 'aligned/keep.jpg').read_bytes()==b'face'
+    marker = tmp_path / '.webui/frame-intent-src.json'
+    marker.write_text('{}')
+    with pytest.raises(TransactionConflict):
+        extract_video(source,directory,'png',0)
+
+
+def test_frame_backup_marker_follows_successful_publication(tmp_path, monkeypatch):
+    from mainscripts.VideoEd import extract_video
+    source = tmp_path / 'source.mp4'
+    command('-f', 'lavfi', '-i', 'color=size=64x64:rate=2:duration=1', source)
+    frames = tmp_path / 'data_src'
+    extract_video(source, frames, 'png', 0)
+    old = {item.name: item.read_bytes() for item in frames.iterdir()}
+    assert len(old) == 3 and 'frames.timeline.json' in old
+    extract_video(source, frames, 'png', 0)
+    backup, = frames.glob('.frame-extract-backup-*')
+    marker = json.loads((backup / '.complete.json').read_text())
+    assert marker == {'id': backup.name.rsplit('-', 1)[1], 'count': len(old)}
+    assert all((backup / name).read_bytes() == data for name, data in old.items())
+    original = Path.open
+    def fail_marker(self, *args, **kwargs):
+        if self.name == '.complete.json':
+            raise OSError('simulated full disk')
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Path, 'open', fail_marker)
+    extract_video(source, frames, 'png', 0)
+    incomplete, = set(frames.glob('.frame-extract-backup-*')) - {backup}
+    assert not (incomplete / '.complete.json').exists()
+    assert all((incomplete / name).is_file() and (frames / name).is_file() for name in old)
+
+
 @pytest.mark.parametrize('suffix,lossless,count', [('.mp4', False, 12), ('.mp4', True, 12), ('.mov', True, 1)])
 def test_playback_keeps_last_frame_interval(tmp_path, suffix, lossless, count):
     # A correct frame count and even a two-second audio track can hide a
@@ -196,6 +265,41 @@ def test_probe_preserves_delayed_audio_beyond_initial_packet_window(tmp_path):
     assert len(timeline['frames']) == 150
     track = timeline['audio'][0]
     assert track['firstPacketPts'] * Fraction(track['time_base']) == Fraction(11, 2)
+
+
+def test_probe_preserves_a_second_audio_track_after_hundreds_of_first_track_packets(tmp_path):
+    source = tmp_path / 'delayed-second.nut'
+    command('-f', 'lavfi', '-i', 'color=size=16x16:rate=25:duration=6',
+            '-f', 'lavfi', '-i', 'anullsrc=r=48000:d=6',
+            '-itsoffset', '5.5', '-f', 'lavfi', '-i', 'anullsrc=r=48000:d=0.3',
+            '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'ffv1', '-c:a', 'pcm_s16le', source)
+    timeline = probe_timeline(source, FFPROBE)
+    assert len(timeline['audio']) == 2
+    track = timeline['audio'][1]
+    assert track['firstPacketPts'] is not None
+    assert track['firstPacketPts'] * Fraction(track['time_base']) == Fraction(11, 2)
+
+
+@pytest.mark.parametrize('start,end', [(0, .5), (1.5, 2)])
+def test_aac_cut_without_audio_does_not_replace_a_previous_video_or_receipt(tmp_path, start, end):
+    source = tmp_path / 'source.nut'
+    command('-f', 'lavfi', '-i', 'testsrc2=s=80x48:r=24:d=2',
+            '-itsoffset', '0.75', '-f', 'lavfi', '-i', 'anullsrc=r=48000:d=0.5',
+            '-c:v', 'ffv1', '-c:a', 'pcm_s16le', source)
+    folder = tmp_path / 'frames'
+    extract_frames(source, folder, FFMPEG, FFPROBE, segments=[{'start': start, 'end': end}])
+    output = tmp_path / 'out.mp4'
+    receipt = tmp_path / 'out.mp4.media.json'
+    output.write_bytes(b'old-output')
+    receipt.write_bytes(b'old-receipt')
+    images = sorted(folder.glob('*.png'))
+    with pytest.raises(RuntimeError, match='audio track'):
+        encode_sequence(images, output, FFMPEG, FFPROBE, reference=source, include_audio=True)
+    assert output.read_bytes() == b'old-output'
+    assert receipt.read_bytes() == b'old-receipt'
+    silent = encode_sequence(images, tmp_path / 'silent.mp4', FFMPEG, FFPROBE, reference=source, include_audio=False)
+    assert silent['audioPolicy'] == 'none'
+    assert silent['outputAudio'] == []
 
 
 def test_jpg_to_png_pair_keeps_vfr_segments_audio_and_shared_receipt(vfr_source, tmp_path):
@@ -407,6 +511,21 @@ def test_delayed_audio_keeps_its_real_offset_from_video(vfr_source, tmp_path):
     assert report['finalDurationPolicy'] == 'source-decoded-frame-duration'
 
 
+def test_abr_opening_frames_keep_source_picture_on_microsecond_clock(tmp_path, monkeypatch):
+    # Metadata-only checks used to pass even when ABR displayed gray at the start.
+    monkeypatch.delenv('DFL_NVENC', raising=False)
+    command('-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=24:d=1', '-threads', '2', tmp_path / '%04d.png')
+    images = sorted(tmp_path.glob('*.png'))
+    output = tmp_path / 'opening.mp4'
+    report = encode_sequence(images, output, FFMPEG, FFPROBE, fps=24, bitrate=4)
+    assert report['verification']['frameCount'] == 24
+    decoded = subprocess.check_output([FFMPEG, '-v', 'error', '-i', output, '-frames:v', '3',
+                                       '-pix_fmt', 'bgr24', '-f', 'rawvideo', '-'], timeout=30)
+    actual = np.frombuffer(decoded, dtype=np.uint8).reshape(3, 360, 640, 3)
+    for frame, path in zip(actual, images[:3], strict=True):
+        assert cv2.PSNR(frame, cv2.imread(str(path))) > 20
+
+
 def test_single_frame_constant_fps_declares_correct_tail(tmp_path):
     folder = tmp_path / 'single'
     folder.mkdir()
@@ -542,3 +661,44 @@ def test_denoise_refuses_already_stale_frame_manifest(denoise_frames):
         denoise_image_sequence(folder, factor=7)
     assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
     assert not (folder.parent / (folder.name + '_history')).exists()
+
+
+def test_denoise_preflights_receipt_capacity_before_processing(tmp_path, monkeypatch):
+    from core import faceset_transaction as tx
+    from mainscripts.VideoEd import denoise_image_sequence
+    folder = tmp_path / 'frames'
+    folder.mkdir()
+    for i in range(2):
+        (folder / f'{i:05d}.png').write_bytes(b'never read')
+    monkeypatch.setattr(tx, '_MAX_ENTRIES', 1)
+    with pytest.raises(tx.TransactionConflict, match='capacity'):
+        denoise_image_sequence(folder, factor=7)
+    assert not (tmp_path / 'frames_history').exists()
+
+
+@pytest.mark.skipif(os.environ.get('DFL_TEST_LONG_DENOISE') != '1', reason='opt-in disk-heavy 5400-frame validation')
+def test_denoise_5400_frames_and_restore(tmp_path, monkeypatch):
+    from core.faceset_transaction import recover_transaction, sha256
+    from mainscripts.VideoEd import denoise_image_sequence
+    from core.merge_sequence import bind_timeline
+
+    monkeypatch.setenv('DFL_FFMPEG', str(FFMPEG))
+    monkeypatch.setenv('DFL_NVDEC', '0')
+    source = tmp_path / 'synthetic.nut'
+    folder = tmp_path / 'frames'
+    command('-f', 'lavfi', '-i', 'testsrc2=size=32x32:rate=30:duration=180',
+            '-c:v', 'ffv1', source)
+    extract_frames(source, folder, FFMPEG, FFPROBE)
+    images = sorted(folder.glob('*.png'))
+    assert len(images) == 5400
+    before = {p.name: sha256(p) for p in folder.iterdir()}
+    receipt = denoise_image_sequence(folder, factor=7)
+    assert receipt['state'] == 'committed' and len(receipt['entries']) == 5401
+    assert 'frames' not in receipt['details'] and receipt['details']['frameCount'] == 5400
+    assert any(e['source_sha256'] != e['target_sha256'] for e in receipt['entries'][:-1])
+    assert bind_timeline(images)[1]['status'] == 'bound'
+    assert recover_transaction(receipt['receipt_path'], dry_run=True)['conflicts'] == []
+    assert recover_transaction(receipt['receipt_path'])['state'] == 'rolled_back'
+    assert {p.name: sha256(p) for p in folder.iterdir()} == before
+    assert bind_timeline(images)[1]['status'] == 'bound'
+    assert Path(receipt['receipt_path']).is_file()

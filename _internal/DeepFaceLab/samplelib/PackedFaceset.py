@@ -1,13 +1,14 @@
 """DFL version-1 PAK and ZIP facesets, shared by the CLI and data tools."""
 
 import hashlib
-import os
 import pickle
 import struct
+import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from core import pathex
+from core import pathex, media_safety
+from core.file_hash import file_sha256
 from core.interact import interact as io
 from core.safe_pickle import loads as load_data_pickle, validate_faceset_configs, PROFILES
 from samplelib import Sample
@@ -39,7 +40,7 @@ class PackedFaceset:
     @staticmethod
     def pack(samples_path, ext="pak", pak_name=None, delete_original=None):
         from samplelib import SampleLoader
-        directory = Path(samples_path)
+        directory = media_safety.ordinary_directory(samples_path)
         if ext is None:
             ext = io.input_str("Faceset archive type", "pak", ["pak", "zip"])
         ext = ext.lstrip(".").lower()
@@ -49,8 +50,11 @@ class PackedFaceset:
         if not base or Path(base).name != base or any(char in base for char in '<>:"/\\|?*'):
             raise ValueError("Invalid faceset archive name")
         destination = directory / f"{base}.{ext}"
-        if destination.exists():
-            io.input_str(f"{destination} already exists. Press Enter to overwrite.")
+        previous = media_safety.snapshot([destination] if destination.exists() else [])
+        if previous:
+            io.log_info(f'已有文件 {destination}')
+            if not media_safety.confirm('pack_overwrite', '归档并覆盖现有人脸包？'):
+                return False
         subdirectories = pathex.get_all_dir_names(directory)
         as_person = bool(subdirectories) and io.input_bool(
             f"Found {len(subdirectories)} subdirectories. Pack as a person faceset?", True)
@@ -60,7 +64,9 @@ class PackedFaceset:
                 image_paths.extend(pathex.get_image_paths(directory / name))
         else:
             image_paths = pathex.get_image_paths(directory)
-        samples = SampleLoader.load_face_samples(image_paths)
+        # For small packs the worker startup costs more than reading the
+        # headers. Larger packs benefit from parallel metadata validation.
+        samples = SampleLoader.load_face_samples(image_paths, in_process=len(image_paths) <= 128)
         if not samples or len(samples) != len(image_paths):
             raise ValueError("Faceset packing requires readable DFL images with metadata")
         configs, members = [], set()
@@ -77,8 +83,16 @@ class PackedFaceset:
         metadata = pickle.dumps(configs, protocol=4)
         if len(metadata) > MAX_CONFIG_BYTES:
             raise ValueError("Faceset metadata exceeds the supported limit")
-        pending = destination.with_suffix(destination.suffix + ".tmp")
-        try:
+        originals = {}
+
+        def read_image(sample):
+            path = _target(directory, sample)
+            data = path.read_bytes()
+            originals[path] = hashlib.sha256(data).hexdigest()
+            return data
+
+        with tempfile.TemporaryDirectory(dir=directory.parent, prefix='.pack-') as temp:
+            pending = Path(temp) / destination.name
             if ext == "pak":
                 with pending.open("wb") as stream:
                     stream.write(struct.pack("<QQ", PackedFaceset.VERSION, len(metadata)))
@@ -89,7 +103,7 @@ class PackedFaceset:
                     offsets = []
                     for sample in io.progress_bar_generator(samples, "Packing"):
                         offsets.append(stream.tell() - data_start)
-                        stream.write(_target(directory, sample).read_bytes())
+                        stream.write(read_image(sample))
                     offsets.append(stream.tell() - data_start)
                     stream.seek(table_start)
                     for offset in offsets:
@@ -98,51 +112,67 @@ class PackedFaceset:
                 with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     archive.writestr(packed_faceset_filename_config, metadata)
                     for sample in io.progress_bar_generator(samples, "Packing"):
-                        archive.write(_target(directory, sample), _member(sample))
+                        archive.writestr(_member(sample), read_image(sample))
                     archive.comment = hashlib.md5(str(archive.namelist()).encode()).digest()
-            os.replace(pending, destination)
-        finally:
-            pending.unlink(missing_ok=True)
-        if delete_original is None:
-            delete_original = io.input_bool("Delete original images?", True)
-        if delete_original:
-            for filename in image_paths:
-                Path(filename).unlink()
-            if as_person:
-                for name in subdirectories:
-                    try:
-                        (directory / name).rmdir()
-                    except OSError:
-                        pass
+            expected = file_sha256(pending)
+            media_safety.publish(directory, 'pack_overwrite', previous, {destination: pending})
+        if delete_original is None or delete_original is True:
+            io.log_info(f'已打包 {destination}，原件目录 {directory}')
+            if media_safety.confirm('pack_delete', f'归档并删除已打包的 {len(originals)} 张原图？', optional=True):
+                if media_safety.snapshot([destination])[destination] != expected:
+                    raise ValueError('人脸包已改变，保留全部原件。')
+                media_safety.remove_originals('pack_delete', originals)
         return destination
 
     @staticmethod
     def unpack(samples_path, pak_name=None):
-        directory = Path(samples_path)
-        samples = PackedFaceset.load(directory, pak_name=pak_name)
-        if samples is None:
+        directory = media_safety.ordinary_directory(samples_path)
+        base = pak_name or 'faceset'
+        if Path(base).name != base or any(char in base for char in '<>:"/\\|?*'):
+            raise ValueError("Invalid faceset archive name")
+        archives = [directory / f'{base}.{ext}' for ext in ('pak', 'zip')]
+        archives = [path for path in archives if path.exists()]
+        if not archives:
             raise FileNotFoundError(f"No packed faceset found in {directory}")
-        archive_path = Path(samples[0]._filename_offset_size[0]) if samples else (
-            directory / f"{pak_name or 'faceset'}.pak")
-        restored = []
-        try:
+        if len(archives) != 1:
+            raise ValueError('同时存在 PAK 和 ZIP，请先将两个包分开放置。')
+        original = media_safety.snapshot(archives)
+        samples = PackedFaceset.load(directory, archive_path=archives[0])
+        if not samples:
+            raise ValueError('人脸包为空，已保留原包。')
+        io.log_info(f'人脸包 {archives[0]}，共 {len(samples)} 张，目标目录 {directory}')
+        if not media_safety.confirm('unpack_archive', '解出图片，核对成功后归档原包并从当前目录移出？'):
+            return False
+
+        # Stage the full set before publishing. Never borrow a temporary name
+        # beside an existing image, or overwrite a file created during unpack.
+        expected, outputs = {}, {}
+        with tempfile.TemporaryDirectory(dir=directory.parent, prefix='.unpack-') as temp:
             for sample in io.progress_bar_generator(samples, "Unpacking"):
                 target = _target(directory, sample)
+                if target in expected or target.suffix.lower() not in pathex.image_extensions:
+                    raise ValueError(f'人脸包包含重复或不支持的图片名称：{target}')
                 payload = sample.read_raw_file()
+                if not payload:
+                    raise ValueError(f'人脸包中图片为空：{target}')
+                expected[target] = hashlib.sha256(payload).hexdigest()
                 if target.exists():
-                    if target.read_bytes() != payload:
+                    if media_safety.snapshot([target])[target] != expected[target]:
                         raise FileExistsError(f"Refusing to overwrite a different image: {target}")
                     continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                pending = target.with_name(target.name + ".unpack.tmp")
-                pending.write_bytes(payload)
-                restored.append((pending, target))
-            for pending, target in restored:
-                os.replace(pending, target)
-            archive_path.unlink()
-        finally:
-            for pending, _ in restored:
-                pending.unlink(missing_ok=True)
+                staged = Path(temp) / str(len(expected))
+                staged.write_bytes(payload)
+                outputs.setdefault(target.parent, {})[target] = staged
+            if media_safety.snapshot(archives) != original:
+                raise ValueError('解包过程中人脸包已改变，已停止解包。')
+            for folder, files in outputs.items():
+                media_safety.ordinary_directory(folder)
+                folder.mkdir(exist_ok=True)
+                media_safety.publish(folder, 'unpack_archive', {}, files)
+        if media_safety.snapshot(expected) != expected:
+            raise ValueError('解包后的图片已改变，已保留原包。')
+        media_safety.remove_originals('unpack_archive', original)
+        return True
 
     @staticmethod
     def path_contains(samples_path):

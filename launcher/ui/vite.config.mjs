@@ -8,7 +8,7 @@ export default defineConfig({
     assetsDir: "assets/app",
   },
   optimizeDeps: {
-    include: ["react", "react-dom/client"],
+    include: ["react", "react-dom/client", "@xterm/xterm", "@xterm/addon-fit"],
   },
   server: {
     host: "0.0.0.0",

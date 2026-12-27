@@ -4,9 +4,12 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 function New-ProjectSourceFixture([string]$Archive, [string]$Missing='', [object[]]$Extra=@(), [string]$Product='DFL-PT-WEBUI', [string]$ArchiveRoot='DFL-PT-WEBUI-main') {
+    $version = if($ArchiveRoot -eq 'DFL-PT-WEBUI-main'){'0.1.6-preview'}else{'0.1.7-preview'}
     $files = [ordered]@{
-        'release/version.json' = ('{"schemaVersion":1,"version":"fixture","product":"' + $Product + '"}')
+        'release/source-files.json' = '{"schemaVersion":1,"product":"DFL-PT-WEBUI","files":[]}'
+        'release/version.json' = ('{"schemaVersion":1,"version":"' + $version + '","product":"' + $Product + '"}')
         'requirements.txt' = 'numpy==2.2.6'
+        '_internal/setenv.bat' = '@echo off'
         '_internal/DeepFaceLab/me.py' = "import torch`nfrom me_backend.engine import MEEngine`n"
         '_internal/DeepFaceLab/me_backend/engine.py' = "import torch`nclass MEEngine: pass`n"
         '_internal/DeepFaceLab/me_backend/network.py' = "import torch`nclass MENetwork(torch.nn.Module): pass`n"
@@ -62,8 +65,18 @@ function New-ProjectUpgradeFixture([string]$Base, [string]$Label, [object[]]$Ext
     $sourceRoot = 'DFL-PT-WEBUI-' + ('a'*40)
     $archive = New-ProjectSourceFixture (Join-Path $Base ($Label+'-new.zip')) -ArchiveRoot $sourceRoot -Extra $Extra
     $pin = Join-Path $Base ($Label+'-pin.json')
-    @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='fixture';sourceCommit=('a'*40);archiveRoot=$sourceRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
+    @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='0.1.7-preview';sourceCommit=('a'*40);archiveRoot=$sourceRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
     return @{target=$target;archive=$archive;pin=$pin}
+}
+
+function New-RetirementFixture([string]$Base,[string]$Label) {
+    $fixture=New-ProjectUpgradeFixture $Base $Label
+    $fixture.old=Join-Path $fixture.target 'obsolete-owned.txt'
+    [IO.File]::WriteAllText($fixture.old,'initial')
+    $digest=(Get-FileHash -LiteralPath $fixture.old -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-ProjectInstallJson (Join-Path $fixture.target 'release/source-files.json') @{schemaVersion=1;product='DFL-PT-WEBUI';files=@(@{path='obsolete-owned.txt';sha256=$digest})}
+    $fixture.retired=Join-Path $fixture.target '.launcher-install/upgrade-current/retired/obsolete-owned.txt'
+    return $fixture
 }
 
 Describe 'fixed source upgrade transactions' {
@@ -89,8 +102,10 @@ Describe 'fixed source upgrade transactions' {
         $sourceRoot = 'DFL-PT-WEBUI-' + ('a' * 40)
         $archive = New-ProjectSourceFixture (Join-Path $TestDrive 'upgrade-new.zip') -ArchiveRoot $sourceRoot
         $pin = Join-Path $TestDrive 'upgrade-pin.json'
-        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='fixture';sourceCommit=('a'*40);archiveRoot=$sourceRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
+        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='0.1.7-preview';sourceCommit=('a'*40);archiveRoot=$sourceRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
         Invoke-ProjectUpgrade $target 'apply' $pin $archive
+        $receipt = Get-Content -LiteralPath (Join-Path $target 'release/installation.json') -Raw | ConvertFrom-Json
+        $receipt.manifestSha256 | Should Be (Get-FileHash -LiteralPath (Join-Path $target 'release/source-files.json')).Hash.ToLowerInvariant()
         [IO.File]::ReadAllText((Join-Path $target 'README.md')) | Should Match 'Fixture source'
         Test-Path (Join-Path $target '.launcher-install/upgrade-current/original-node_modules/original.txt') | Should Be $true
         Test-Path (Join-Path $target 'webui/node_modules') | Should Be $false
@@ -109,7 +124,7 @@ Describe 'fixed source upgrade transactions' {
         $archive = New-ProjectSourceFixture (Join-Path $TestDrive 'upgrade-hash.zip')
         Invoke-ProjectSourceInstall -ProjectRoot $target -SourceArchivePath $archive -NoNetwork | Should Be 0
         $pin = Join-Path $TestDrive 'wrong-pin.json'
-        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='fixture';sourceCommit=('a'*40);archiveRoot=('DFL-PT-WEBUI-'+('a'*40));archiveSha256=('0'*64)} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
+        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='0.1.7-preview';sourceCommit=('a'*40);archiveRoot=('DFL-PT-WEBUI-'+('a'*40));archiveSha256=('0'*64)} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
         { Invoke-ProjectUpgrade $target 'apply' $pin $archive } | Should Throw
         Test-Path (Join-Path $target '.launcher-install/upgrade-current') | Should Be $false
         @(Get-ChildItem (Join-Path $target '.launcher-install') -Filter 'upgrade-rejected-*').Count | Should Be 1
@@ -127,7 +142,7 @@ Describe 'fixed source upgrade transactions' {
         $sourceRoot = 'DFL-PT-WEBUI-' + ('a' * 40)
         $archive = New-ProjectSourceFixture (Join-Path $TestDrive 'upgrade-corrupt-new.zip') -ArchiveRoot $sourceRoot
         $pin = Join-Path $TestDrive 'upgrade-corrupt-pin.json'
-        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='fixture';sourceCommit=('a'*40);archiveRoot=$sourceRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
+        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='0.1.7-preview';sourceCommit=('a'*40);archiveRoot=$sourceRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
         Invoke-ProjectUpgrade $target 'apply' $pin $archive
         $currentDependencies = Join-Path $target 'webui/node_modules/current.txt'
         New-Item -ItemType Directory -Path (Split-Path -Parent $currentDependencies) -Force | Out-Null
@@ -188,6 +203,55 @@ Describe 'fixed source upgrade transactions' {
         { Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive } | Should Throw
         Test-Path -LiteralPath (Join-Path $fixture.target '.runtime/torch-variants/switch.json') | Should Be $false
     }
+    It 'keeps the actual file swapped out between staging and publication' {
+        $fixture=New-ProjectUpgradeFixture $TestDrive 'apply-race'
+        $script:live=Join-Path $fixture.target 'README.md'
+        [IO.File]::WriteAllText($script:live,'before')
+        Mock Get-UpgradeCapturePath {
+            [IO.File]::WriteAllText($script:live,'concurrent edit')
+            Join-Path $Transaction 'actual-replaced.txt'
+        } -ParameterFilter {$Relative -eq 'README.md' -and $Transaction -like '*apply-race-target*'}
+        {Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive} | Should Throw '替换时'
+        $state=Join-Path $fixture.target '.launcher-install'
+        $history=(Get-Content -LiteralPath (Join-Path $state 'upgrade-last.json') -Raw | ConvertFrom-Json).history
+        [IO.File]::ReadAllText((Join-Path $state ($history+'/actual-replaced.txt'))) | Should Be 'concurrent edit'
+        [IO.File]::ReadAllText($script:live) | Should Be 'before'
+    }
+    It 'never replaces a late arrival at a new publication path' {
+        $fixture=New-ProjectUpgradeFixture $TestDrive 'new-race' -Extra @(@{name=('DFL-PT-WEBUI-'+('a'*40)+'/new.txt');content='package'})
+        Mock Move-ProjectInstallEntry {
+            [IO.File]::WriteAllText($Destination,'late arrival')
+            [IO.File]::Move($Source,$Destination)
+        } -ParameterFilter {$Source -like '*new-race-target*' -and $Source -match '[\\/]publish[\\/]new.txt$'}
+        {Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive} | Should Throw
+        [IO.File]::ReadAllText((Join-Path $fixture.target 'new.txt')) | Should Be 'late arrival'
+    }
+    It 'retains a concurrent edit during rollback and allows retry' {
+        $fixture=New-ProjectUpgradeFixture $TestDrive 'undo-race'
+        $script:live=Join-Path $fixture.target 'README.md'
+        [IO.File]::WriteAllText($script:live,'before')
+        Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive
+        Mock Get-UpgradeCapturePath {
+            [IO.File]::WriteAllText($script:live,'new user edit')
+            Join-Path $Transaction 'actual-replaced.txt'
+        } -ParameterFilter {$Relative -eq 'rollback/README.md' -and $Transaction -like '*undo-race-target*'}
+        {Invoke-ProjectUpgrade $fixture.target 'rollback' '' ''} | Should Throw '替换时'
+        [IO.File]::ReadAllText((Join-Path $fixture.target '.launcher-install/upgrade-current/actual-replaced.txt')) | Should Be 'new user edit'
+        Invoke-ProjectUpgrade $fixture.target 'rollback' '' ''
+        [IO.File]::ReadAllText($script:live) | Should Be 'before'
+    }
+    It 'checks the actual new file removed on rollback and preserves both sides of a race' {
+        $fixture=New-ProjectUpgradeFixture $TestDrive 'remove-race' -Extra @(@{name=('DFL-PT-WEBUI-'+('a'*40)+'/new.txt');content='package'})
+        Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive
+        Mock Move-ProjectInstallEntry {
+            [IO.File]::WriteAllText($Source,'first edit')
+            [IO.File]::Move($Source,$Destination)
+            [IO.File]::WriteAllText($Source,'second edit')
+        } -ParameterFilter {$Destination -like '*remove-race-target*' -and $Destination -match '[\\/]removed[\\/]new.txt$'}
+        {Invoke-ProjectUpgrade $fixture.target 'rollback' '' ''} | Should Throw '移存时'
+        [IO.File]::ReadAllText((Join-Path $fixture.target '.launcher-install/upgrade-current/displaced/removed/new.txt')) | Should Be 'first edit'
+        [IO.File]::ReadAllText((Join-Path $fixture.target 'new.txt')) | Should Be 'second edit'
+    }
     It 'does not reset a Git working copy or its edited source' {
         $fixture=New-ProjectUpgradeFixture $TestDrive 'git-protection'
         New-Item -ItemType Directory -Path (Join-Path $fixture.target '.git') | Out-Null
@@ -227,6 +291,27 @@ Describe 'fixed source upgrade transactions' {
             {Invoke-ProjectUpgrade $fixture.target 'complete' '' ''} | Should Not Throw
             (Invoke-ProjectUpgrade $fixture.target 'status' '' '').status | Should Be 'none'
         }
+    }
+    It 'recovers an interruption after journal completion but before the last pointer without skipping health checks' {
+        $fixture=New-ProjectUpgradeFixture $TestDrive 'finish-last-write'
+        Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive
+        { Invoke-ProjectUpgrade $fixture.target 'finish' '' '' } | Should Throw
+        $script:failLastWrite=$true
+        Mock Write-ProjectUpgradePointer {
+            if ($Status -eq 'complete' -and $script:failLastWrite) {
+                $script:failLastWrite=$false
+                throw 'synthetic final pointer failure'
+            }
+            Write-ProjectInstallJson (Resolve-ProjectInstallChild $State 'upgrade-last.json') @{schemaVersion=1;product='DFL-PT-WEBUI';status=$Status;history=$History}
+        }
+        { Invoke-ProjectUpgrade $fixture.target 'complete' '' '' } | Should Throw 'synthetic'
+        $state=Invoke-ProjectUpgrade $fixture.target 'status' '' ''
+        $state.status | Should Be 'completed'
+        $state.canComplete | Should Be $true
+        $state.canRollback | Should Be $false
+        Invoke-ProjectUpgrade $fixture.target 'finish' '' ''
+        Invoke-ProjectUpgrade $fixture.target 'finish' '' ''
+        (Invoke-ProjectUpgrade $fixture.target 'status' '' '').status | Should Be 'none'
     }
     It 'keeps a completed upgrade committed when the notification consumer disconnects' {
         $fixture=New-ProjectUpgradeFixture $TestDrive 'complete-notification'
@@ -278,6 +363,41 @@ Describe 'fixed source upgrade transactions' {
         {Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive} | Should Throw '修改'
         [IO.File]::ReadAllText($obsolete) | Should Be 'user modified obsolete source'
     }
+    It 'recovers an edit made after backup by checking the bytes actually moved' {
+        $fixture=New-RetirementFixture $TestDrive 'retire-changed'
+        Mock Move-ProjectInstallEntry {
+            [IO.File]::WriteAllText($Source,'changed')
+            [IO.File]::Move($Source,$Destination)
+        } -ParameterFilter { $Destination -like '*retire-changed-target*' -and $Destination -match '[\\/]retired[\\/]obsolete-owned.txt$' }
+        {Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive} | Should Throw
+        [IO.File]::ReadAllText($fixture.old) | Should Be 'changed'
+        (Invoke-ProjectUpgrade $fixture.target 'status' '' '').status | Should Be 'none'
+    }
+    It 'recovers an interrupted rename before verification without replacing a later file' {
+        $fixture=New-RetirementFixture $TestDrive 'retire-interrupted'
+        Mock Assert-RetiredSource { throw 'interrupted after move' } -ParameterFilter { $Transaction -like '*retire-interrupted-target*' }
+        Mock Restore-ProjectUpgrade { throw 'interrupted before rollback' } -ParameterFilter { $Transaction -like '*retire-interrupted-target*' -and $Journal.status -eq 'applying' -and $script:blockRollback }
+        $script:blockRollback=$true
+        {Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive} | Should Throw 'interrupted after move'
+        $script:blockRollback=$false
+        (Invoke-ProjectUpgrade $fixture.target 'status' '' '').canRollback | Should Be $true
+        [IO.File]::ReadAllText($fixture.retired) | Should Be 'initial'
+        [IO.File]::WriteAllText($fixture.old,'new local content')
+        Invoke-ProjectUpgrade $fixture.target 'rollback' '' ''
+        Invoke-ProjectUpgrade $fixture.target 'rollback' '' ''
+        [IO.File]::ReadAllText($fixture.old) | Should Be 'new local content'
+        $state=Join-Path $fixture.target '.launcher-install'
+        $history=(Get-Content -LiteralPath (Join-Path $state 'upgrade-last.json') -Raw | ConvertFrom-Json).history
+        [IO.File]::ReadAllText((Join-Path $state ($history+'/retired/obsolete-owned.txt'))) | Should Be 'initial'
+    }
+    It 'rejects completion if an archived obsolete file changes after application' {
+        $fixture=New-RetirementFixture $TestDrive 'retire-complete'
+        Invoke-ProjectUpgrade $fixture.target 'apply' $fixture.pin $fixture.archive
+        [IO.File]::WriteAllText($fixture.retired,'changed')
+        {Invoke-ProjectUpgrade $fixture.target 'complete' '' ''} | Should Throw
+        Invoke-ProjectUpgrade $fixture.target 'rollback' '' ''
+        [IO.File]::ReadAllText($fixture.old) | Should Be 'changed'
+    }
     It 'accepts the canonical source hash of an unchanged obsolete Windows script' {
         $fixture=New-ProjectUpgradeFixture $TestDrive 'canonical-obsolete'
         $obsolete=Join-Path $fixture.target 'obsolete-owned.ps1'
@@ -300,6 +420,35 @@ Describe 'fixed source upgrade transactions' {
             {Invoke-ProjectUpgrade $fixture.target 'complete' '' ''} | Should Throw
             Test-Path -LiteralPath (Join-Path $fixture.target '.launcher-install/upgrade-current/journal.json') | Should Be $true
         }
+    }
+    It 'allows only explicit same-number forward edges and restores their original identity on rollback' {
+        $fixture=New-ProjectUpgradeFixture $TestDrive 'same-version'
+        $root=$fixture.target
+        $version=Join-Path $root 'release/version.json'
+        Write-ProjectInstallJson $version @{schemaVersion=1;product='DFL-PT-WEBUI';version='0.1.7-preview'}
+        $manifest=Join-Path $root 'release/source-files.json'
+        Write-ProjectInstallJson $manifest @{schemaVersion=1;product='DFL-PT-WEBUI';files=@(@{path='release/version.json';sha256=(Get-FileHash $version).Hash.ToLowerInvariant()})}
+        $previous=@{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='0.1.7-preview';sourceCommit=('f'*40);archiveSha256=('b'*64)}
+        $receipt=Join-Path $root 'release/installation.json'
+        {Invoke-ProjectUpgrade $root 'apply' $fixture.pin $fixture.archive} | Should Throw '缺少'
+        Write-ProjectInstallationRecord $root $previous
+        {Invoke-ProjectUpgrade $root 'apply' $fixture.pin $fixture.archive} | Should Throw '未知方向'
+        $target=Get-Content -LiteralPath $fixture.pin -Raw | ConvertFrom-Json
+        $target | Add-Member NoteProperty upgradeFrom @($previous.sourceCommit)
+        Write-ProjectInstallJson $fixture.pin $target
+        [IO.File]::AppendAllText($manifest,' ')
+        {Invoke-ProjectUpgrade $root 'apply' $fixture.pin $fixture.archive} | Should Throw '清单不符'
+        Write-ProjectInstallationRecord $root $previous
+        $before=(Get-FileHash $receipt).Hash
+        [IO.File]::AppendAllText($version,' ')
+        {Invoke-ProjectUpgrade $root 'apply' $fixture.pin $fixture.archive} | Should Throw '已变化'
+        Write-ProjectInstallJson $version @{schemaVersion=1;product='DFL-PT-WEBUI';version='0.1.7-preview'}
+        Test-Path -LiteralPath (Join-Path $root '.launcher-install/upgrade-current') | Should Be $false
+        Invoke-ProjectUpgrade $root 'apply' $fixture.pin $fixture.archive
+        {Assert-UpgradeDirection $root $previous} | Should Throw '反向'
+        {Assert-UpgradeDirection $root $target} | Should Throw '无需升级'
+        Invoke-ProjectUpgrade $root 'rollback' '' ''
+        (Get-FileHash $receipt).Hash | Should Be $before
     }
     It 'rejects an older fixed application version before downloading or moving dependencies' {
         $fixture=New-ProjectUpgradeFixture $TestDrive 'reject-downgrade'
@@ -347,7 +496,7 @@ Describe 'bounded PT first-install source acquisition' {
         $archiveRoot='DFL-PT-WEBUI-'+('a'*40)
         $archive=New-ProjectSourceFixture (Join-Path $TestDrive 'network-failure.zip') -ArchiveRoot $archiveRoot
         $pin=Join-Path $TestDrive 'network-failure-pin.json'
-        Write-ProjectInstallJson $pin @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='fixture';sourceCommit=('a'*40);archiveRoot=$archiveRoot;archiveSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()}
+        Write-ProjectInstallJson $pin @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='0.1.7-preview';sourceCommit=('a'*40);archiveRoot=$archiveRoot;archiveSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()}
         $target=Join-Path $TestDrive 'network-failure-target';$state=New-OwnedProjectInstallTarget $target
         $keep=Join-Path $state 'earlier-diagnostic.txt';[IO.File]::WriteAllText($keep,'preserve earlier diagnostic')
         $script:failedSourceRequest=New-Object PSObject -Property @{Aborted=$false}
@@ -364,7 +513,7 @@ Describe 'bounded PT first-install source acquisition' {
         $archiveRoot='DFL-PT-WEBUI-'+('a'*40)
         $archive=New-ProjectSourceFixture (Join-Path $TestDrive 'foreign-modules.zip') -ArchiveRoot $archiveRoot
         $pin=Join-Path $TestDrive 'foreign-modules-pin.json'
-        Write-ProjectInstallJson $pin @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='fixture';sourceCommit=('a'*40);archiveRoot=$archiveRoot;archiveSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()}
+        Write-ProjectInstallJson $pin @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='0.1.7-preview';sourceCommit=('a'*40);archiveRoot=$archiveRoot;archiveSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()}
         $target=Join-Path $TestDrive 'foreign-modules-target'
         $start=New-Object Diagnostics.ProcessStartInfo
         $start.FileName=Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -425,7 +574,7 @@ exit $code
         $archiveRoot='DFL-PT-WEBUI-'+('a'*40)
         $archive=New-ProjectSourceFixture (Join-Path $TestDrive 'cached-publication.zip') -ArchiveRoot $archiveRoot
         $pin=Join-Path $TestDrive 'cached-publication-pin.json'
-        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='fixture';sourceCommit=('a'*40);archiveRoot=$archiveRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
+        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='0.1.7-preview';sourceCommit=('a'*40);archiveRoot=$archiveRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pin -Encoding UTF8
         $target=Join-Path $TestDrive 'cached-publication-target';$script:publicationFailed=$false
         Mock Move-ProjectInstallEntry {
             if(-not $script:publicationFailed){$script:publicationFailed=$true;throw 'synthetic publication interruption'}
@@ -434,7 +583,18 @@ exit $code
         Invoke-ProjectSourceInstall -ProjectRoot $target -SourceArchivePath $archive -SourcePinPath $pin -NoNetwork | Should Be 1
         Remove-Item -LiteralPath $archive -Force
         Invoke-ProjectSourceInstall -ProjectRoot $target -SourceArchivePath $archive -SourcePinPath $pin -NoNetwork | Should Be 0
+        $receipt = Get-Content -LiteralPath (Join-Path $target 'release/installation.json') -Raw | ConvertFrom-Json
+        $receipt.manifestSha256 | Should Be (Get-FileHash -LiteralPath (Join-Path $target 'release/source-files.json')).Hash.ToLowerInvariant()
     }
+    It 'installs fixed source in an empty path containing spaces and Unicode' {
+        $archive = New-ProjectSourceFixture (Join-Path $TestDrive 'clean kit.zip')
+        $target = Join-Path $TestDrive ("DFL " + [char]0x6D4B + [char]0x8BD5 + " folder")
+        Invoke-ProjectSourceInstall -ProjectRoot $target -SourceArchivePath $archive -NoNetwork | Should Be 0
+        [IO.File]::ReadAllText((Join-Path $target 'README.md')) | Should Match 'Fixture source'
+        Test-Path -LiteralPath (Join-Path $target '.git') | Should Be $false
+        Test-Path -LiteralPath (Join-Path $target '.venv') | Should Be $false
+    }
+
     It 'installs the native PT archive without Git or runtime dependencies' {
         $archive = New-ProjectSourceFixture (Join-Path $TestDrive 'source.zip')
         $target = Join-Path $TestDrive 'clean-target'
@@ -468,6 +628,13 @@ exit $code
         Invoke-ProjectSourceInstall -ProjectRoot $target -SourceArchivePath (Join-Path $TestDrive 'missing.zip') -NoNetwork | Should Be 0
         [IO.File]::ReadAllText((Join-Path $target 'README.md')) | Should Be 'user edited README'
         [IO.File]::ReadAllText((Join-Path $target 'personal.txt')) | Should Be 'user original'
+    }
+
+    It 'requires the environment script before publishing a new checkout' {
+        $archive = New-ProjectSourceFixture (Join-Path $TestDrive 'missing-env.zip') -Missing '_internal/setenv.bat'
+        $target = Join-Path $TestDrive 'missing-env'
+        Invoke-ProjectSourceInstall -ProjectRoot $target -SourceArchivePath $archive -NoNetwork | Should Be 1
+        Test-Path -LiteralPath (Join-Path $target 'release') | Should Be $false
     }
 
     It 'refuses old DFL product identity and missing PT source before publication' {
@@ -546,7 +713,7 @@ exit $code
         $archiveRoot = 'DFL-PT-WEBUI-' + ('a' * 40)
         $archive = New-ProjectSourceFixture (Join-Path $TestDrive 'host-exit.zip') -ArchiveRoot $archiveRoot
         $pinPath = Join-Path $TestDrive 'source-pin.json'
-        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='fixture';sourceCommit=('a'*40);archiveRoot=$archiveRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pinPath -Encoding UTF8
+        @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion='0.1.7-preview';sourceCommit=('a'*40);archiveRoot=$archiveRoot;archiveSha256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content -LiteralPath $pinPath -Encoding UTF8
         foreach ($case in @('success','failure')) {
             $target = Join-Path $TestDrive ('host-' + $case)
             $start = New-Object Diagnostics.ProcessStartInfo

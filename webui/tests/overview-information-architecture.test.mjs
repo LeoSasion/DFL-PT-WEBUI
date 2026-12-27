@@ -110,12 +110,13 @@ test("workflow uses current job evidence before historical artifacts and protect
   assert.match(workflowSource, /if \(isFailedJob\(job\)\) return "failed"/);
   assert.match(workflowSource, /if \(artifactReady\) return "available"/);
   assert.ok(workflowSource.indexOf('if (isFailedJob(job))') < workflowSource.indexOf('if (artifactReady) return "available"'));
-  assert.ok(workflowSource.indexOf('if (states.includes("failed"))') < workflowSource.indexOf('if (artifactReady) return requiresReview'));
+  assert.match(workflowSource, /const attention = workflowAttention\(states\);\s+if \(attention\) return attention;/);
+  assert.ok(workflowSource.indexOf("workflowAttention(states)") < workflowSource.indexOf('if (artifactReady) return requiresReview'));
   assert.match(source, /if \(!workspaceSnapshot \|\| navigationTouchedRef\.current \|\| newTaskOpen\) return;/);
 });
 
 test("tool lab primary navigation has English labels", async () => {
-  const translations = await readFile(new URL("../src/i18n.jsx", import.meta.url), "utf8");
+  const translations = await readFile(new URL("../src/english-catalog.mjs", import.meta.url), "utf8");
   for (const key of [
     "工具实验室视图",
     "数据审计",

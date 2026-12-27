@@ -1,3 +1,4 @@
+import { LEGACY_METADATA_LIMIT, pendingSaveInfo } from "./checkpoint-metadata.mjs";
 import { execFile } from "node:child_process";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -69,7 +70,7 @@ export class ModelBackupManager {
         continue;
       }
       if (family) pending.add(family);
-      if (info.size <= 65536) {
+      if (info.size <= (family ? 65536 : LEGACY_METADATA_LIMIT)) {
         // Recovery must still work if metadata is torn. An intact checkpoint
         // filename can identify the family, but contradictory evidence cannot.
         let metadata;
@@ -102,23 +103,56 @@ export class ModelBackupManager {
     return family === "TAE" ? this.taeMain : this.meMain;
   }
 
-  async run(command, model, backupId, family) {
-    const args = [await this.modelEntry(model, family), command, "--model", model];
+  async recoverSave(name, journal) {
+    const model = await this.modelDirectory(name);
+    const pending = await pendingSaveInfo(model);
+    if (!pending.journal || pending.journal !== journal) {
+      throw new ModelBackupError("保存记录已变化，请刷新模型列表。", "SAVE_GENERATION_CHANGED", 409);
+    }
+    // A first save may have no primary files. Only the journal identifies the CLI.
+    return this.run("recover-save", model, null, pending.family, { journal });
+  }
+
+  async run(command, model, backupId, family, { evaluation, journal } = {}) {
+    const entry = journal ? (family === "TAE" ? this.taeMain : this.meMain) : await this.modelEntry(model, family);
+    const args = [entry, command, "--model", model];
+    if (journal) args.push("--expected-journal", journal);
     if (backupId != null) args.push("--backup-id", backupId);
+    if (evaluation) args.push("--snapshot-id", evaluation.snapshotId,
+      "--checkpoint-sha256", evaluation.evaluation.checkpointSha256);
     try {
       const result = await this.executor(this.python, args, {
         windowsHide: true,
-        timeout: command === "restore-backup" ? 600_000 : 60_000,
+        timeout: command === "list-backups" ? 60_000 : 600_000,
         maxBuffer: 4 * 1024 * 1024,
         env: buildDflEnvironment("pytorch"),
       });
       return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
     } catch (error) {
+      if (journal) throw new ModelBackupError("保存未确认，请刷新核对。若仍无法恢复，请保留模型目录和保存记录。", "SAVE_RECOVERY_UNCONFIRMED", 503);
+      if (evaluation && error?.stderr?.includes("EVALUATION_GENERATION_UNAVAILABLE")) {
+        throw new ModelBackupError("当前模型及备份中找不到与该评测完全匹配的权重。", "EVALUATION_GENERATION_UNAVAILABLE", 409);
+      }
       throw new ModelBackupError(
         error?.stderr?.trim().split(/\r?\n/).at(-1) || error?.message || "备份命令失败",
         "MODEL_BACKUP_COMMAND_FAILED", 422,
       );
     }
+  }
+
+  async retain(name, snapshot) {
+    if (snapshot?.integrityStatus !== "summary-verified" || snapshot.modelSignature?.modelClass !== "TAE"
+        || !/^iter-\d{8,12}-[a-f0-9]{24}$/.test(snapshot.snapshotId)
+        || !/^[a-f0-9]{64}$/.test(snapshot.evaluation?.checkpointSha256)) {
+      throw new ModelBackupError("评测记录缺少可核对的权重摘要。", "SNAPSHOT_INTEGRITY_INVALID", 409);
+    }
+    const result = await this.run("retain-evaluation", await this.modelDirectory(name), null, "TAE", { evaluation: snapshot });
+    if (result?.kind !== "manual" || !result.id?.startsWith("manual/") || !BACKUP_ID.test(result.id)
+        || result.iteration !== snapshot.iteration || result.evaluationSnapshotId !== snapshot.snapshotId
+        || result.sha256?.["tae.pt"] !== snapshot.evaluation.checkpointSha256) {
+      throw new ModelBackupError("留存结果待核对，请先查看模型恢复点。", "RETENTION_UNCONFIRMED", 409);
+    }
+    return result;
   }
 
   async list(name, family) {

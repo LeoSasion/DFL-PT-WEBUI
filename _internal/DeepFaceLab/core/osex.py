@@ -22,6 +22,23 @@ def set_process_lowest_prio():
     except:
         print("Unable to set lowest process priority")
 
+def set_delivery_priority():
+    """Keep video and faceset I/O below interactive work without starving it."""
+    if sys.platform == 'win32':
+        from subprocess import BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS
+
+        # FFmpeg and ffprobe inherit the class. Respect a caller that already
+        # placed this command at idle priority. Never change the parent process.
+        process = wintypes.HANDLE(-1)  # Windows current-process pseudo-handle
+        kernel = windll.kernel32
+        priority = kernel.GetPriorityClass(process)
+        if priority in (IDLE_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS):
+            return
+        if priority and kernel.SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS):
+            return
+    set_process_lowest_prio()
+
+
 def set_process_dpi_aware():
     if sys.platform[0:3] == 'win':
         windll.user32.SetProcessDPIAware(True)

@@ -7,7 +7,7 @@ import { commandModelFamily, taskModels } from "../domain/task-configuration.js"
 import { MergeFrameReview } from "./MergeFrameReview.jsx";
 import "./MergePreviewPanel.css";
 
-export function MergePreviewPanel({ workspace, modelFamily, selectedModel, jobs = [], initialJobId = null, onOpenCommand, onOpenJob, onError }) {
+export function MergePreviewPanel({ issue, onResolveIssue, workspace, modelFamily, selectedModel, jobs = [], initialJobId = null, onOpenCommand, onOpenJob, onError }) {
   const { t, language } = useI18n();
   const previewJobs = jobs.filter(job => ["merge.preview_me", "merge.preview_tae"].includes(job.commandId))
     .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
@@ -15,7 +15,9 @@ export function MergePreviewPanel({ workspace, modelFamily, selectedModel, jobs 
   const [receipt, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [retry, setRetry] = useState(0);
-  const selectedJob = selectedId ? previewJobs.find(job => job.id === selectedId) : previewJobs[0];
+  const selectedJob = selectedId ? previewJobs.find(job => job.id === selectedId)
+    : selectedModel ? previewJobs.find(job => commandModelFamily({ id: job.commandId }) === modelFamily
+      && job.parameters?.forceModelName === selectedModel.name) : previewJobs[0];
   const result = receipt && receipt.jobId === selectedJob?.id ? receipt : null;
   const family = commandModelFamily({ id: selectedJob?.commandId });
   const presentation = jobPresentation(selectedJob);
@@ -50,14 +52,22 @@ export function MergePreviewPanel({ workspace, modelFamily, selectedModel, jobs 
   const hasModel = Boolean(modelFamily && candidates.some(model => !selectedModel || model.name === selectedModel.name));
   const canChooseModel = candidates.length > 0 || taskModels({ id: modelFamily === "TAE" ? "merge.preview_me" : "merge.preview_tae" }, workspace?.models).length > 0;
   const mergeCommand = family === "TAE" ? "merge.tae" : "merge.me";
-  const canReuse = result?.status === "complete" && result.items.length >= 1 && result.items.length <= 20
+  // The preview endpoint verifies the recorded faceset, which may be a
+  // custom selection unrelated to the default aligned directory or label.
+  const custom = result?.preview.alignedPath && !/(^|[\\/])data_dst[\\/]aligned[\\/]?$/i.test(result.preview.alignedPath);
+  const reviewFirst = issue && issue.target !== "roles" && !(custom && ["faces", "clean"].includes(issue.stage));
+  const canReuse = !reviewFirst && result?.status === "complete" && result.items.length >= 1 && result.items.length <= 20
     && result.completeCount === result.items.length && result.preview.frameCount === result.items.length
     && taskModels({ id: mergeCommand }, workspace?.models).some(model => model.name === result.preview.modelName);
   return <section className="merge-preview-panel" aria-label={t("独立合成小样")}>
     <header><div><h3><IconPhoto size={18}/>{t("先检查独立小样")}</h3><p>{t("明确选择 1–20 帧，使用本次合成参数生成独立结果与遮罩。检查后可将相同参数填入全片合成。")}</p></div>
-      <button type="button" className="button primary" disabled={!hasModel} title={!hasModel ? t("请选择要使用的模型") : undefined}
+      {issue && <button type="button" className="button primary" disabled={issue.pending} onClick={onResolveIssue}>{t(issue.label)}</button>}
+      <button type="button" className={issue ? "button secondary" : "button primary"} disabled={!hasModel || issue?.pending} title={!hasModel ? t("请选择要使用的模型") : undefined}
         onClick={() => onOpenCommand(previewCommand, selectedModel ? { forceModelName: selectedModel.name } : {})}>{t("配置合成小样")}</button>
+      {hasModel && <button type="button" className="button secondary" disabled={issue?.pending}
+        onClick={() => onOpenCommand("merge")}>{t("直接配置全片")}</button>}
     </header>
+    {issue && !issue.pending && ["faces", "frames", "material", "clean"].includes(issue.stage) && <p className="merge-model-hint" role="status">{t("请先核对默认 DST。使用自定义人脸集时，请在参数页指定并预检。")}</p>}
     {!hasModel && workspace && <p className="merge-model-hint">{t(canChooseModel
       ? "请先在下方选择可用模型，再配置小样。" : "当前项目没有可用于合成的 ME 或 TAEQI2.1 模型。")}</p>}
     <details className="merge-preview-policy"><summary>{t("小样用途与保存位置")}</summary>
@@ -81,7 +91,7 @@ export function MergePreviewPanel({ workspace, modelFamily, selectedModel, jobs 
       </details> : null}
       <MergeFrameReview key={result.jobId + ":" + retry} items={result.items} frameStart={result.preview.frameStart} />
       <div className="merge-preview-footer">
-        <span>{canReuse ? t("将沿用小样模型 {model} 和合成参数，启动前仍需预检。", { model: result.preview.modelName })
+        <span>{reviewFirst ? t(issue.label) : canReuse ? t("将沿用小样模型 {model} 和合成参数，启动前仍需预检。", { model: result.preview.modelName })
           : t("仅完整小样和对应的可用模型可以复用参数。")}</span>
         <button type="button" className="button primary" disabled={!canReuse} onClick={() => onOpenCommand(mergeCommand, finalParameters)}>{t("按相同参数配置全片合成")}</button>
       </div>

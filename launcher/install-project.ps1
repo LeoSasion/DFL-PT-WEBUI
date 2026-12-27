@@ -72,8 +72,11 @@ function Write-ProjectInstallationRecord([string]$Root, [object]$Pin) {
     $version = Get-Content -LiteralPath (Join-Path $Root 'release/version.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($version.version -cne $Pin.applicationVersion) { throw '源码应用版本与固定来源记录不一致。' }
     $launcherVersion = if ($version.PSObject.Properties.Name -contains 'launcherVersion') { $version.launcherVersion } else { 'unknown' }
+    $inventory = Resolve-ProjectInstallChild $Root 'release/source-files.json'
     $record = @{schemaVersion=1;product='DFL-PT-WEBUI';applicationVersion=$version.version;launcherVersion=$launcherVersion;
+        manifestSha256=(Get-FileHash -LiteralPath $inventory -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
         installationSource='official-source';sourceCommit=$Pin.sourceCommit;archiveSha256=$Pin.archiveSha256;installedAt=[DateTime]::UtcNow.ToString('o')}
+    if ($Pin.PSObject.Properties.Name -contains 'sourceTree' -and $Pin.sourceTree -cmatch '^[0-9a-f]{40}$') { $record.sourceTree=$Pin.sourceTree }
     [IO.File]::WriteAllText((Resolve-ProjectInstallChild $Root 'release/installation.json'), ($record | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 }
 
@@ -111,7 +114,7 @@ function Resolve-ProjectInstallChild([string]$Base, [string]$Relative) {
 
 function Assert-ProjectInstallIdentity([string]$Path) {
     foreach ($relative in @(
-        'release/version.json', 'requirements.txt', '_internal/DeepFaceLab/me.py',
+        'release/version.json', 'requirements.txt', '_internal/setenv.bat', '_internal/DeepFaceLab/me.py',
         '_internal/DeepFaceLab/me_backend/engine.py', '_internal/DeepFaceLab/me_backend/network.py',
         '_internal/DeepFaceLab/core/leras/nn.py', 'webui/package.json', 'webui/pnpm-lock.yaml',
         'webui/pnpm-workspace.yaml', 'webui/scripts/local-manager.mjs', 'webui/server/index.mjs',

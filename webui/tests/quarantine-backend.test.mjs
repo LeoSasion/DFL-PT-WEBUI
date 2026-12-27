@@ -20,6 +20,7 @@ import {
   resolveAlignedImage,
   resolveQuarantinedImage,
   restoreAlignedImage,
+  previewAlignedRestore,
   streamAlignedImage,
   streamQuarantinedImage,
 } from "../server/asset-manager.mjs";
@@ -231,7 +232,11 @@ test("quarantine restore atomically installs a complete image without overwritin
     }
   });
 
-  const result = await restoreAlignedImage("src", token, encodeURIComponent(restoredName));
+  const preview = await previewAlignedRestore("src",token,encodeURIComponent(restoredName));
+  assert.equal(preview.originStatus,"unknown");
+  await assert.rejects(restoreAlignedImage("src",token,encodeURIComponent(restoredName),preview),{code:"RESTORE_IMPORT_REQUIRED"});
+  const result = await restoreAlignedImage("src", token, encodeURIComponent(restoredName),{...preview,confirmImport:true});
+  assert.equal(result.cleaning.verified,false);
   assert.equal(result.restored, true);
   assert.equal(result.name, restoredName);
   assert.equal(await pathExists(quarantinedFile), false);

@@ -5,7 +5,8 @@ import { RuntimeServer } from "../server/app-server.mjs";
 
 async function call(server, method, url, body, authenticated = true) {
   const request = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
-  Object.assign(request, { method, url, headers: { host: "127.0.0.1:4174", ...(authenticated ? {cookie:`dfl_web_session=${server.sessionToken}`} : {}) } });
+  Object.assign(request, { method, url, headers: { host: "127.0.0.1:4174", "x-dfl-project":"default",
+    "x-dfl-instance":server.instanceId, ...(authenticated ? {cookie:`dfl_web_session=${server.sessionToken}`} : {}) } });
   const chunks = [];
   const response = new Writable({ write(chunk, _, done) { chunks.push(Buffer.from(chunk)); done(); } });
   response.writeHead = (status, headers) => { response.status = status; response.headers = headers; };

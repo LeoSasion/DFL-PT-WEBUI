@@ -1,0 +1,85 @@
+{
+  "scope": "Local synthetic isolated runs on Windows. Unit selections overlap. No training or user media.",
+  "node": "v24.19.0",
+  "browser": "159.0.8154.113",
+  "build": "5ac3c95300e242c9d77a20f3eef098ffbf612e80006fcd7b863de81a56e6c345",
+  "i18n": "i18n check passed: 1972 literal UI keys, 3260 English entries, 0 known untranslated keys pinned by baseline",
+  "browserCommand": "_internal/node/bin/node.exe webui/tests/run-isolated.mjs <case> --no-guide",
+  "browserCompleted": {
+    "--workflow-safety": [
+      "PASS space exhausted between confirmation and admission, no cursor or job changes",
+      "PASS empty preview ID blocked in browser, no dispatch"
+    ],
+    "--workflow-navigation": [
+      "PASS role draft, stale selection, per-side assignment, pending review, preview/reuse/full setup, stale DST routes; no task submission"
+    ],
+    "--frame-recovery": [
+      "PASS two live windows reject stale save and extraction without dropping draft or modifying frames",
+      "PASS dropped extraction response -> original receipt -> byte-exact undo without duplicate submission",
+      "PASS killed extraction and material replacement, fresh server, explicit read-only review then rollback by original id"
+    ],
+    "--roles-recovery": [
+      "interrupted role assignment and failed rollback recovered from two windows",
+      "project switch acknowledgement and opt-in tab draft after a full service process restart passed",
+      "stale undo 409, lost successful response and two-window receipt replay passed",
+      "stale draft did not submit or reuse a selection",
+      "502-file real similarity windows, pending safeguards, quarantine receipt and progress reset passed"
+    ],
+    "--delivery-recovery": [
+      "PASS empty outputs -> export -> ME / TAEQI2.1 presets, existing AVI template",
+      "PASS project + ID -> resume and locate, partial excluded from publication",
+      "PASS two native exports -> verify and copy old 8 files with exact bytes, current untouched",
+      "PASS interrupted history copy bound to its source, same-ID replay blocked, hard links deduplicated",
+      "PASS wrong project, stale selection, tampering and genuinely mixed native batches blocked"
+    ]
+  },
+  "isolatedSelections": {
+    "recovery-unit": {
+      "tests": 47.0,
+      "pass": 47.0,
+      "fail": 0.0,
+      "skipped": 0.0,
+      "duration_ms": 45751.1395
+    },
+    "recovery-runtime": {
+      "tests": 23.0,
+      "pass": 23.0,
+      "fail": 0.0,
+      "skipped": 0.0,
+      "duration_ms": 472.3912
+    },
+    "check-output": {
+      "tests": 24.0,
+      "pass": 24.0,
+      "fail": 0.0,
+      "skipped": 0.0,
+      "duration_ms": 206.105
+    },
+    "recovery-media-fast": {
+      "tests": 10.0,
+      "pass": 10.0,
+      "fail": 0.0,
+      "skipped": 0.0,
+      "duration_ms": 32045.0728
+    },
+    "recovery-state": {
+      "tests": 106.0,
+      "pass": 105.0,
+      "fail": 1.0,
+      "skipped": 0.0,
+      "duration_ms": 563499.8945
+    },
+    "recovery-vfr-final": {
+      "tests": 1.0,
+      "pass": 1.0,
+      "fail": 0.0,
+      "skipped": 0.0,
+      "duration_ms": 44726.5945
+    }
+  },
+  "notes": [
+    "recovery-state reached the 60 s encoder subprocess limit on video-role-delivery in a mixed workload. The outer test cleanup also reported EBUSY. No other failed case in that selection.",
+    "recovery-vfr-final reran that case in isolation with the original encoder timeout after deferring unused imports. The video, mask and timeline checks passed.",
+    "The storage admission test injected zero free bytes. The merge check uses a malformed preview record and aborts before dispatch. No real training or merge job ran."
+  ]
+}

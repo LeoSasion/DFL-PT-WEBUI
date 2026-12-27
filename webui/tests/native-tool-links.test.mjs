@@ -37,6 +37,7 @@ test("traditional tool checks resolve the registered project without starting ap
   const { mapPythonRuntime, probePythonRuntime } = await import("./python-runtime.mjs");
   await mapPythonRuntime(probePythonRuntime(process.env.DFLSN_TEST_PYTHON ?? PATHS.python), root);
   const registry = path.join(root, "webui/.runtime/projects.json");
+  await mkdir(path.join(root, "workspaces/interview"), {recursive:true});
   await writeFile(registry, JSON.stringify({ activeId: "interview", projects: [{ id: "interview", name: "访谈" }] }));
   for (const [view, side] of [["aligned", "src"], ["aligned", "dst"], ["similarity", "src"]]) {
     const result = spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", path.join(root, "legacy-cli/open-native-tool.ps1"), "-View", view, "-Side", side, "-Check"], { encoding: "utf8", windowsHide: true, timeout: 15_000 });

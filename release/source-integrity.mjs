@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 
+const rootEntries = new Set(["requirements.txt", "install-source.bat", "启动 WebUI.bat", "传统命令菜单.bat", "_internal/setenv.bat"]);
+
 export function isSourceSnapshotPath(file) {
+  if (rootEntries.has(file)) return true;
   return typeof file === "string" && !/[\\:\x00-\x1f]/.test(file)
     && !file.split("/").some(part => !part || part === "." || part === "..")
-    && /^(?:webui\/(?:src|shared|server|scripts|public|worker|python)\/|webui\/(?:index\.html|package\.json|pnpm-lock\.yaml|vite\.config\.mjs)$|release\/|launcher\/|tools\/|_internal\/DeepFaceLab\/|legacy-cli\/)/.test(file);
+    && /^(?:webui\/(?:src|shared|server|scripts|public|worker|python)\/|webui\/(?:index\.html|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.mjs)$|release\/|launcher\/|tools\/|_internal\/DeepFaceLab\/|legacy-cli\/)/.test(file);
 }
 
 // Git archives store LF while Windows checkouts may use CRLF for scripts.

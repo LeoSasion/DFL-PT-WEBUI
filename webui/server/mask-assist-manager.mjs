@@ -193,7 +193,7 @@ export async function resolveMaskAssistFile(side, id, entryIndex, kind) {
   return file;
 }
 
-export async function publishMaskAssistCopies(side, id, { reviewed = false, signal, onProgress, runProcess = runHelperProcess } = {}) {
+export async function publishMaskAssistCopies(side, id, { reviewed = false, signal, onProgress, beginCommit, runProcess = runHelperProcess } = {}) {
   if (reviewed !== true) throw new MaskAssistError("请先复查遮挡、眼睛与嘴部预览", "MASK_REVIEW_REQUIRED", 409);
   checkAbort(signal);
   const report = await readMaskAssistDraft(side, id);
@@ -256,6 +256,9 @@ export async function publishMaskAssistCopies(side, id, { reviewed = false, sign
     await writeFile(path.join(staging, "mask-assist-provenance.json"), JSON.stringify(receipt, null, 2) + "\n");
     checkAbort(signal);
     await plainPath(root.published, { directory: true });
+    // No await between the final abort check and closing cancellation.
+    checkAbort(signal);
+    beginCommit?.();
     await rename(staging, target);
     return receipt;
   } catch (error) {

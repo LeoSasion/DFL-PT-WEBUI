@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { EventEmitter, once } from "node:events";
+import { connect } from "node:net";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,6 +11,10 @@ import {
   RuntimeServer,
 } from "../server/app-server.mjs";
 import { JobManager } from "../server/job-manager.mjs";
+import { loadJobRecord } from "../server/job-occupancy.mjs";
+import { PATHS, jobDirectory } from "../server/paths.mjs";
+import { readUtf8Tail } from "../server/job-logs.mjs";
+import { OutputParser } from "../server/output-parser.mjs";
 import { ProjectManager } from "../server/project-manager.mjs";
 import {
   classifyServiceExit,
@@ -137,6 +142,56 @@ test("job logs rotate and reconnect reads remain bounded to the newest events", 
   assert.deepEqual(events.map((event) => event.payload.index), [16, 17, 18, 19, 20]);
 });
 
+test("raw typing cannot answer a later question or paste multiple lines into the PTY", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dfl-question-"));
+  t.after(() => rm(root, {recursive:true,force:true}));
+  const manager = new JobManager({metadataWriter:async()=>{}});
+  const writes = [];
+  const job = createStoredJob(root,{runner:{write:data=>writes.push(data)},parser:new OutputParser()});
+  manager.jobs.set(job.id,job);
+  await manager.sendInput(job.id,"a");
+  manager.handleOutput(job,"[5] : ");
+  const first = job.promptInfo.id;
+  await manager.sendInput(job.id,"4",{promptId:first});
+  await manager.sendInput(job.id,"\r",{promptId:first});
+  manager.handleOutput(job,"[5] : ");
+  const second = job.promptInfo.id;
+  assert.notEqual(first,second);
+  await assert.rejects(manager.sendInput(job.id,"\r"),{code:"STALE_PROMPT"});
+  await assert.rejects(manager.sendInput(job.id,"2\r",{promptId:first}),{code:"STALE_PROMPT"});
+  for (const input of ["1\r2","1\n2\n","1\r\n2\r\n","\r\r"])
+    await assert.rejects(manager.sendInput(job.id,input,{promptId:second}),{code:"MULTILINE_INPUT"});
+  await manager.sendInput(job.id,"6\r\n",{promptId:second});
+  assert.deepEqual(writes,["a","4","\r","6\r"]);
+  job.state = "waiting_input";
+  job.promptInfo = {kind:"number"};
+  await assert.rejects(manager.sendInput(job.id,"9\r"),{code:"STALE_PROMPT"});
+  await manager.waitForWrites(job.id);
+});
+
+test("accepted confirmation survives metadata failure and duplicate delivery", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dfl-input-receipt-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const manager = new JobManager({ metadataWriter: async () => { throw new Error("disk full"); } });
+  const warnings = [], writes = [];
+  manager.on("warning", message => warnings.push(message));
+  const job = createStoredJob(root, {
+    runner: { write: data => writes.push(data) }, state: "waiting_input",
+    promptInfo: { kind: "confirm", id: 1 }, confirmationToken: "1234abcd",
+  });
+  manager.jobs.set(job.id, job);
+  const answer = { requestId: "same", promptId: 1, answer: true };
+  const result = await manager.sendInput(job.id, undefined, answer);
+  assert.equal(result.lastInputId, "same");
+  assert.equal(result.promptInfo, null);
+  await manager.sendInput(job.id, undefined, answer);
+  await assert.rejects(manager.sendInput(job.id, undefined, { ...answer, requestId: "late" }),
+    { code: "STALE_PROMPT" });
+  assert.deepEqual(writes, ["y:1234abcd\r"]);
+  assert.equal(warnings[0].error.message, "disk full");
+  await job.writeChain;
+});
+
 test("metadata writes coalesce during output bursts and force-flush terminal state", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dfl-job-metadata-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -181,6 +236,47 @@ class StubJobManager extends EventEmitter {
   }
 }
 
+test("analysis stays cancellable on the original project until activation is safe", async () => {
+  const rows = [{id:"analysis-1",status:"running",kind:"roles",label:"SRC 角色分组"}];
+  let writes = 0;
+  const server = new RuntimeServer({
+    jobManager:new StubJobManager(),
+    operationManager:{ list:()=>rows, cancel:async () => {rows.length=0;} },
+    projectManager:{ activate:async id => {writes++; return {id,restartRequired:false};} },
+  });
+  const activate = () => server.handleApi({method:"POST"},{
+    writeHead(){},setHeader(){},end(){},
+  },new URL("http://127.0.0.1/api/projects/other/activate"));
+  await assert.rejects(activate, e => e.code==="PROJECT_OPERATION_BUSY" && e.details.operationIds[0]==="analysis-1");
+  assert.equal(writes,0);
+  assert.equal(Boolean(server.projectRestartPending),false);
+  await server.operationManager.cancel("analysis-1");
+  await activate();
+  assert.equal(writes,1);
+});
+
+test("bounded history retains active and selected jobs, invalidating a full view after archive or restart", () => {
+  const manager = new JobManager();
+  for (let i=0;i<1005;i++) {
+    const id = "history-"+i;
+    manager.jobs.set(id,{id, commandId:"src.extract_faces", state:i===0?"running":"succeeded",
+      historyOnly:i>=3, createdAt:new Date(1700000000000+i).toISOString()});
+  }
+  const first=manager.recent("history-1");
+  assert.equal(first.total,1005);
+  assert.equal(first.jobs.length,122);
+  assert.ok(first.jobs.some(row=>row.id==="history-0"));
+  assert.ok(first.jobs.some(row=>row.id==="history-1"));
+  const full=manager.history(null,"one");
+  assert.equal(full.jobs.length,1005);
+  assert.deepEqual(manager.history(full.version,"one").jobs.map(row=>row.id),["history-0","history-1","history-2"]);
+  assert.equal(manager.history(full.version,"two").retained,false);
+  manager.jobs.delete("history-2");
+  const updated=manager.history(full.version,"one");
+  assert.equal(updated.retained,false);
+  assert.equal(updated.jobs.length,1004);
+});
+
 const stubOperationManager = () => ({
   initialize: async () => {},
   list: () => [],
@@ -199,6 +295,41 @@ test("runtime grants loopback video imports a long request window", async (t) =>
   await server.start({ host: "127.0.0.1", port: 0 });
   assert.equal(server.httpServer.requestTimeout, LARGE_UPLOAD_REQUEST_TIMEOUT_MS);
   assert.ok(server.httpServer.requestTimeout > 5 * 60 * 1000);
+});
+
+test("planned restart releases unused TCP connections and drains active HTTP responses", async (t) => {
+  const server = new RuntimeServer({
+    jobManager: new StubJobManager(),
+    operationManager: stubOperationManager(),
+    trainingEvaluationManager: { initialize: async () => {} },
+  });
+  let response, stopping;
+  server.handleRequest = (_request, res) => {
+    response = res;
+    res.write("first");
+  };
+  const { port } = await server.start({ port: 0 });
+  const accepted = once(server.httpServer, "connection");
+  const idle = connect(port, "127.0.0.1");
+  t.after(async () => {
+    idle.destroy();
+    response?.end();
+    await (stopping ?? server.stop());
+  });
+  idle.resume();
+  await accepted;
+  const active = await fetch(`http://127.0.0.1:${port}/stream`);
+  assert.equal(active.headers.get("connection"), "keep-alive");
+  const closed = once(idle, "close", { signal: AbortSignal.timeout(3000) });
+  stopping = server.stop({ plannedRestart: true });
+  await closed;
+  assert.equal(server.httpServer.listening, false);
+  assert.equal(response.destroyed, false);
+  const drained = once(response.socket, "close", { signal: AbortSignal.timeout(3000) });
+  response.end("-last");
+  assert.equal(await active.text(), "first-last");
+  await drained;
+  await stopping;
 });
 
 test("planned runtime restart refuses to abandon active jobs", async () => {
@@ -280,4 +411,154 @@ test("planned runtime restart refuses to interrupt background operations", async
     (error) => error.code === "RUNTIME_RESTART_OPERATION_BUSY"
       && error.details.operationIds[0] === "op-active",
   );
+});
+
+test("history cursors serve each terminal transition once, even with multiple viewers",()=>{
+  const m=new JobManager();
+  const before=m.history(null,"a");
+  const job={id:"job-1",createdAt:new Date().toISOString(),state:"running"};
+  m.jobs.set(job.id,job);
+  const running=m.history(before.version,"a");
+  assert.equal(running.retained,true);
+  assert.equal(running.jobs[0].state,"running");
+  job.state="succeeded"; job.historyOnly=true; m.jobs.touch(job);
+  const done=m.history(running.version,"a");
+  assert.equal(done.jobs[0].state,"succeeded");
+  assert.equal(m.history(before.version,"a").jobs[0].state,"succeeded");
+  assert.deepEqual(m.history(done.version,"a").jobs,[]);
+  m.jobs.delete(job.id);
+  m.jobs.set("job-2",{...job,id:"job-2"});
+  assert.equal(m.history(done.version,"a").retained,false);
+});
+
+
+test("an expired history cursor resyncs without losing active jobs outside the delta window",async()=>{
+  const {JobHistory}=await import("../server/job-history.mjs");
+  const history=new JobHistory();
+  const read=cursor=>history.snapshot(cursor,"server",job=>job.id,()=>[...history.keys()]);
+  const running={id:"active",historyOnly:false};
+  history.set(running.id,running);
+  const expired=read(null);
+  for(let i=0;i<4100;i++){
+    const id=String(i);
+    history.set(id,{id,historyOnly:true});
+  }
+  const full=read(expired.version);
+  assert.equal(full.retained,false);
+  assert.equal(full.jobs.length,4101);
+  assert.equal(new Set(full.jobs).size,full.total);
+  assert.deepEqual(read(full.version).jobs,["active"]);
+  running.historyOnly=true;
+  history.touch(running);
+  const final=read(full.version);
+  assert.deepEqual(final.jobs,["active"]);
+  assert.deepEqual(read(final.version).jobs,[]);
+  assert.equal(read(final.version+"0").retained,false);
+  history.clear();
+  assert.equal(read(final.version).retained,false);
+  assert.equal(read(final.version).total,0);
+});
+
+test("a byte-limited log keeps a complete boundary line and removes partial UTF-8", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dfl-log-tail-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "events.ndjson");
+  const last = "中文\r\nlast\r\n";
+  await writeFile(file, "first\r\n" + last);
+  assert.equal(await readUtf8Tail(file, Buffer.byteLength(last)), last);
+  assert.equal(await readUtf8Tail(file, Buffer.byteLength(last)-1), "last\r\n");
+});
+
+test("foreign, duplicate and broken log records cannot displace this job's recent output", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dfl-log-tail-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const manager = new JobManager({eventReadLimit: 3, metadataWriter:async()=>{}});
+  const job = createStoredJob(root, {sequence:7});
+  manager.jobs.set(job.id, job);
+  const line = (sequence, jobId=job.id) => JSON.stringify({sequence,jobId,type:"terminal.output",payload:{data:String(sequence)}});
+  await writeFile(path.join(root,"events.000001.ndjson"), [1,2,3,4,5].map(n=>line(n)).join("\r\n")+"\r\n");
+  await writeFile(job.eventsFile,[line(6),line(6),line(7),line(7,"unrelated"),line(900),"{", "null",line(0,"other"),line(5)].join("\n"));
+  assert.deepEqual((await manager.eventsAfter(job.id)).map(e=>[e.jobId,e.sequence]), [[job.id,5],[job.id,6],[job.id,7]]);
+  assert.deepEqual((await manager.eventsAfter(job.id,5)).map(e=>e.sequence), [6,7]);
+  assert.deepEqual(await manager.eventsAfter(job.id,7), []);
+  // The duplicated cursor may be the only complete row after log rotation.
+  await writeFile(path.join(root,"events.000002.ndjson"), [line(6),line(7)].join("\n"));
+  await writeFile(job.eventsFile, line(5)+"\n{");
+  assert.deepEqual((await manager.eventsAfter(job.id,5)).map(e=>e.sequence), [6,7]);
+  job.state = "orphaned";
+  assert.deepEqual((await manager.eventsAfter(job.id,5)).map(e=>e.sequence), [6,7]);
+});
+
+
+test("a missing or stale descriptor still serves matching output without confirming success", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dfl-log-recovery-"));
+  t.after(() => rm(root, { recursive:true, force:true }));
+  const manager = new JobManager({ metadataWriter:async()=>{} });
+  const job = createStoredJob(root, { sequence:0, recoveryOnly:true, state:"orphaned", exitUnconfirmed:true });
+  manager.jobs.set(job.id, job);
+  const records = [
+    {jobId:job.id, sequence:45, type:"terminal.output", payload:{data:"last known output"}},
+    {jobId:"another", sequence:46, type:"terminal.output", payload:{data:"other task"}},
+    {jobId:job.id, sequence:46, type:"job.finished", payload:{state:"succeeded"}}
+  ].map(e => JSON.stringify(e)).join("\n");
+  await writeFile(job.eventsFile,records);
+  for (const [recoveryOnly,sequence] of [[true,0],[false,44]]) {
+    Object.assign(job,{recoveryOnly,sequence});
+    const events = await manager.eventsAfter(job.id,sequence);
+    assert.equal(events.length,2);
+    assert.equal(events[0].payload.data,"last known output");
+    assert.equal(events[1].type,"terminal.incomplete");
+    assert.deepEqual(await manager.eventsAfter(job.id,46),[]);
+    assert.equal(job.state,"orphaned");
+    assert.equal(job.exitUnconfirmed,true);
+  }
+  assert.equal(await readFile(job.eventsFile,"utf8"),records);
+});
+
+
+
+test("a torn or out-of-order legacy tail cannot release a workspace using an older receipt", {
+  skip: !process.env.DFLSN_ISOLATED_TEST_ROOT,
+}, async () => {
+  const id = "torn-log-legacy";
+  const folder = jobDirectory(id);
+  assert.ok(PATHS.jobsRoot.startsWith(path.resolve(process.env.DFLSN_ISOLATED_TEST_ROOT)+path.sep));
+  await mkdir(PATHS.jobsRoot,{recursive:true});
+  await mkdir(folder);
+  await writeFile(path.join(folder,"metadata.json"),"{",{flag:"wx"});
+  const output = JSON.stringify({jobId:id,sequence:5,type:"terminal.output",payload:{data:"final line"}});
+  const receipt = (sequence,jobId=id) => JSON.stringify({jobId,sequence,type:"job.finished",payload:{state:"succeeded"}});
+  const file = path.join(folder,"events.ndjson");
+  for (const [tail,held] of [[receipt(6)+"\r\n",false],[receipt(6),false],
+    [receipt(6)+"\n{",true],[receipt(6)+"\n"+receipt(7,"other"),true],[receipt(4),true],[receipt(5),true]]) {
+    await writeFile(file,output+"\n"+tail);
+    const job = await loadJobRecord({id,claimed:false});
+    assert.equal(job.recoveryOnly,true);
+    assert.equal(job.exitUnconfirmed,held,tail);
+    assert.equal(job.inputAllowed,false);
+  }
+});
+
+
+test("the log byte budget is shared across segments and leaves complete recent lines on disk", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),"dfl-wide-tail-"));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const manager = new JobManager({metadataWriter:async()=>{}});
+  const job = createStoredJob(root,{sequence:96});
+  manager.jobs.set(job.id,job);
+  const text = "汉".repeat(21000);
+  for (let segment=0;segment<3;segment++) {
+    const file = segment===2 ? job.eventsFile : path.join(root,"events.00000"+(segment+1)+".ndjson");
+    const lines = Array.from({length:32},(_,i)=>JSON.stringify({
+      jobId:job.id,sequence:segment*32+i+1,type:"terminal.output",payload:{data:text}
+    }));
+    await writeFile(file,lines.join("\n")+"\n");
+  }
+  const rows = await manager.eventsAfter(job.id);
+  assert.ok(Buffer.byteLength(JSON.stringify(rows)) <= 4*1024*1024);
+  assert.equal(rows.at(-1).sequence,96);
+  assert.ok(rows.length>64 && rows.length<96);
+  assert.ok(rows.every((row,i)=>row.sequence === 97-rows.length+i && row.payload.data===text));
+  assert.deepEqual((await manager.eventsAfter(job.id,94)).map(row=>row.sequence),[95,96]);
+  assert.equal((await readFile(path.join(root,"events.000001.ndjson"),"utf8")).trimEnd().split("\n").length,32);
 });

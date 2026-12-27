@@ -27,7 +27,7 @@ test("Best Faceset HTTP API retains session protection, global category position
   const health = await fetch(`${base}/api/health`), cookie = health.headers.get("set-cookie").split(";", 1)[0];
   const request = async (url, body, authenticated = true) => {
     const response = await fetch(`${base}${url}`, { ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
-      headers: { ...(authenticated ? { Cookie: cookie } : {}), ...(body ? { "Content-Type": "application/json" } : {}) } });
+      headers: { ...(authenticated ? { Cookie: cookie, "X-DFL-Project":"default", "X-DFL-Instance":server.instanceId } : {}), ...(body ? { "Content-Type": "application/json" } : {}) } });
     return { status: response.status, payload: await response.json() };
   };
   const unauthorized = await request("/api/operations", { kind: "best-faceset-init", side: "src" }, false);

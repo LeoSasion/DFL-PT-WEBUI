@@ -1,0 +1,1157 @@
+{
+  "reference": "08d5d63 + pre-development local working tree",
+  "snapshotSha256": "3a0107e8239d219505931d00efd111503ab347df671a78115222d0e74de15de2",
+  "units": "ms / MiB. Browser heap samples, main Node RSS. Three-run medians. Host caches and load not isolated.",
+  "notes": {
+    "desk": "Four actual project changes, restart supervised by test driver. Median POST from 10k, sum of four switches including reopening queue, median of 24 refreshes on 10k, peak across five processes.",
+    "draft": "Old version replays analysis, label and group selection manually. Current version rechecks fingerprint and content before user-initiated draft restore. One tab, same service. bytes field is JSON character count.",
+    "review": "500 DOM clicks. MutationObserver until aria-pressed is updated. ms field includes two requestAnimationFrame callbacks per action. 10k files, 2k analysis window, 100 visible faces.",
+    "excluded": "Two incomplete draft attempts were excluded after reaching a 150s driver timeout at 1551/2000 and 1561/1999. Reran from scratch with 600s test timeout. Initial paint-only sessions were superseded by measurements of both DOM updates and paint callbacks."
+  },
+  "desk": {
+    "before": {
+      "median": {
+        "activateMs": 57.78,
+        "switchesMs": 6201.98,
+        "refreshMs": 405.92,
+        "nodePeakMiB": 244.32,
+        "jsHeapPeakMiB": 68.43
+      },
+      "runs": [
+        {
+          "before": true,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "project": "default",
+              "openMs": 3861.39,
+              "refreshMs": [
+                198.42,
+                1064.8,
+                541.52,
+                441.97,
+                449.75,
+                403.32,
+                400.55,
+                441.82
+              ],
+              "jsHeapPeakMiB": 34.13,
+              "jsHeapEndMiB": 31.48,
+              "activateMs": 87.44,
+              "nodePeakMiB": 242.3
+            },
+            {
+              "project": "alternate",
+              "openMs": 874.12,
+              "refreshMs": [
+                216.62,
+                216.97,
+                116.31,
+                108.58,
+                103.89,
+                176.24,
+                221.02,
+                115.09
+              ],
+              "jsHeapPeakMiB": 40.32,
+              "jsHeapEndMiB": 35.17,
+              "activateMs": 12.91,
+              "nodePeakMiB": 108.05
+            },
+            {
+              "project": "default",
+              "openMs": 1984.6,
+              "refreshMs": [
+                165.3,
+                408.13,
+                399.95,
+                305.23,
+                319.85,
+                416.51,
+                412.43,
+                527.91
+              ],
+              "jsHeapPeakMiB": 43.04,
+              "jsHeapEndMiB": 43.04,
+              "activateMs": 28.12,
+              "nodePeakMiB": 244.32
+            },
+            {
+              "project": "alternate",
+              "openMs": 996.89,
+              "refreshMs": [
+                387.36,
+                217.48,
+                274.1,
+                217.03,
+                125,
+                120.56,
+                217.05,
+                278.69
+              ],
+              "jsHeapPeakMiB": 54.58,
+              "jsHeapEndMiB": 32.2,
+              "activateMs": 19.01,
+              "nodePeakMiB": 102.65
+            },
+            {
+              "project": "default",
+              "openMs": 2649.73,
+              "refreshMs": [
+                262.61,
+                399.96,
+                407.04,
+                413.9,
+                416.5,
+                394.25,
+                405.67,
+                499.91
+              ],
+              "jsHeapPeakMiB": 84.25,
+              "jsHeapEndMiB": 37.04,
+              "nodePeakMiB": 242.58
+            }
+          ]
+        },
+        {
+          "before": true,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "project": "default",
+              "openMs": 4423.74,
+              "refreshMs": [
+                165.96,
+                434.11,
+                433.56,
+                307.86,
+                558.14,
+                505.33,
+                339.82,
+                387.43
+              ],
+              "jsHeapPeakMiB": 35.7,
+              "jsHeapEndMiB": 30.18,
+              "activateMs": 23.38,
+              "nodePeakMiB": 250.44
+            },
+            {
+              "project": "alternate",
+              "openMs": 1054.21,
+              "refreshMs": [
+                341.48,
+                216.87,
+                223.68,
+                101.68,
+                99.57,
+                104,
+                170.76,
+                121.25
+              ],
+              "jsHeapPeakMiB": 40.33,
+              "jsHeapEndMiB": 33.6,
+              "activateMs": 17.58,
+              "nodePeakMiB": 107.79
+            },
+            {
+              "project": "default",
+              "openMs": 2184.09,
+              "refreshMs": [
+                234.28,
+                397.75,
+                299.27,
+                409.81,
+                403.32,
+                408.52,
+                416.49,
+                399.69
+              ],
+              "jsHeapPeakMiB": 44.06,
+              "jsHeapEndMiB": 44.06,
+              "activateMs": 27.9,
+              "nodePeakMiB": 243.12
+            },
+            {
+              "project": "alternate",
+              "openMs": 825.39,
+              "refreshMs": [
+                284.88,
+                259.57,
+                63.61,
+                91.62,
+                91.6,
+                133.22,
+                200.03,
+                108.29
+              ],
+              "jsHeapPeakMiB": 54.18,
+              "jsHeapEndMiB": 32.81,
+              "activateMs": 14.5,
+              "nodePeakMiB": 100.78
+            },
+            {
+              "project": "default",
+              "openMs": 1845.4,
+              "refreshMs": [
+                125.02,
+                479.1,
+                366.85,
+                478.87,
+                446.05,
+                441.5,
+                1005.21,
+                227.93
+              ],
+              "jsHeapPeakMiB": 68.43,
+              "jsHeapEndMiB": 42.14,
+              "nodePeakMiB": 250.22
+            }
+          ]
+        },
+        {
+          "before": true,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "project": "default",
+              "openMs": 4325.25,
+              "refreshMs": [
+                119.46,
+                399.99,
+                280.61,
+                487.5,
+                319.18,
+                387.59,
+                283.21,
+                275.19
+              ],
+              "jsHeapPeakMiB": 33.8,
+              "jsHeapEndMiB": 30.35,
+              "activateMs": 18.87,
+              "nodePeakMiB": 238.29
+            },
+            {
+              "project": "alternate",
+              "openMs": 670.84,
+              "refreshMs": [
+                379.2,
+                216.78,
+                58.56,
+                81.68,
+                73.77,
+                106.55,
+                97.22,
+                108.88
+              ],
+              "jsHeapPeakMiB": 40.38,
+              "jsHeapEndMiB": 33.74,
+              "activateMs": 11.56,
+              "nodePeakMiB": 108.89
+            },
+            {
+              "project": "default",
+              "openMs": 1951.7,
+              "refreshMs": [
+                137.39,
+                275.03,
+                411.51,
+                317.67,
+                400.15,
+                399.92,
+                320.83,
+                420.63
+              ],
+              "jsHeapPeakMiB": 42.95,
+              "jsHeapEndMiB": 42.95,
+              "activateMs": 105.79,
+              "nodePeakMiB": 239.37
+            },
+            {
+              "project": "alternate",
+              "openMs": 957.41,
+              "refreshMs": [
+                540.71,
+                169.99,
+                124.93,
+                136.56,
+                152.33,
+                97.18,
+                88.36,
+                102.92
+              ],
+              "jsHeapPeakMiB": 54.11,
+              "jsHeapEndMiB": 31.35,
+              "activateMs": 17.94,
+              "nodePeakMiB": 108.2
+            },
+            {
+              "project": "default",
+              "openMs": 2622.03,
+              "refreshMs": [
+                241.9,
+                410.84,
+                383.58,
+                416.6,
+                397.42,
+                290.07,
+                383.29,
+                399.14
+              ],
+              "jsHeapPeakMiB": 47.65,
+              "jsHeapEndMiB": 47.65,
+              "nodePeakMiB": 193.54
+            }
+          ]
+        }
+      ]
+    },
+    "after": {
+      "median": {
+        "activateMs": 14.605,
+        "switchesMs": 6762.93,
+        "refreshMs": 371.355,
+        "nodePeakMiB": 228.27,
+        "jsHeapPeakMiB": 70.88
+      },
+      "runs": [
+        {
+          "before": false,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "project": "default",
+              "openMs": 3625.01,
+              "refreshMs": [
+                132.89,
+                308.54,
+                332.83,
+                308.57,
+                308.51,
+                316.29,
+                309.6,
+                341.74
+              ],
+              "jsHeapPeakMiB": 33.1,
+              "jsHeapEndMiB": 24.11,
+              "activateMs": 17.08,
+              "nodePeakMiB": 202.54
+            },
+            {
+              "project": "alternate",
+              "openMs": 743.81,
+              "refreshMs": [
+                220.67,
+                216.9,
+                119.29,
+                86.29,
+                73.49,
+                83.54,
+                70.63,
+                87.65
+              ],
+              "jsHeapPeakMiB": 36.59,
+              "jsHeapEndMiB": 36.59,
+              "activateMs": 17.87,
+              "nodePeakMiB": 92.21
+            },
+            {
+              "project": "default",
+              "openMs": 2124.68,
+              "refreshMs": [
+                152.82,
+                447.44,
+                303.7,
+                425.17,
+                263.53,
+                399.47,
+                204.22,
+                323.94
+              ],
+              "jsHeapPeakMiB": 70.88,
+              "jsHeapEndMiB": 70.88,
+              "activateMs": 11.32,
+              "nodePeakMiB": 227.66
+            },
+            {
+              "project": "alternate",
+              "openMs": 713.83,
+              "refreshMs": [
+                236.26,
+                233.13,
+                112.62,
+                122.07,
+                91.63,
+                246.23,
+                98.5,
+                213.34
+              ],
+              "jsHeapPeakMiB": 59.29,
+              "jsHeapEndMiB": 59.29,
+              "activateMs": 15.28,
+              "nodePeakMiB": 92.83
+            },
+            {
+              "project": "default",
+              "openMs": 2029.62,
+              "refreshMs": [
+                282.29,
+                313.74,
+                509.5,
+                382.08,
+                535.49,
+                356.48,
+                487.43,
+                540.19
+              ],
+              "jsHeapPeakMiB": 40.23,
+              "jsHeapEndMiB": 40.23,
+              "nodePeakMiB": 228.27
+            }
+          ]
+        },
+        {
+          "before": false,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "project": "default",
+              "openMs": 5821.21,
+              "refreshMs": [
+                161.2,
+                448.17,
+                336.2,
+                426.81,
+                352.79,
+                318.69,
+                318.89,
+                325.17
+              ],
+              "jsHeapPeakMiB": 31.56,
+              "jsHeapEndMiB": 24.4,
+              "activateMs": 15.42,
+              "nodePeakMiB": 218.36
+            },
+            {
+              "project": "alternate",
+              "openMs": 938.73,
+              "refreshMs": [
+                284.7,
+                302.96,
+                107.63,
+                121,
+                124.95,
+                114.17,
+                147.92,
+                119.65
+              ],
+              "jsHeapPeakMiB": 36.56,
+              "jsHeapEndMiB": 36.56,
+              "activateMs": 15.51,
+              "nodePeakMiB": 92.2
+            },
+            {
+              "project": "default",
+              "openMs": 3584.48,
+              "refreshMs": [
+                334.69,
+                523.29,
+                419.72,
+                380.12,
+                350.26,
+                467.27,
+                218.88,
+                444.27
+              ],
+              "jsHeapPeakMiB": 36.62,
+              "jsHeapEndMiB": 36.62,
+              "activateMs": 25.44,
+              "nodePeakMiB": 201.68
+            },
+            {
+              "project": "alternate",
+              "openMs": 854.62,
+              "refreshMs": [
+                264.51,
+                274.97,
+                140.45,
+                80.54,
+                115.91,
+                243.48,
+                119.79,
+                254.31
+              ],
+              "jsHeapPeakMiB": 48.82,
+              "jsHeapEndMiB": 48.82,
+              "activateMs": 15.42,
+              "nodePeakMiB": 92.77
+            },
+            {
+              "project": "default",
+              "openMs": 2227.25,
+              "refreshMs": [
+                167.07,
+                455.05,
+                425.52,
+                415.36,
+                388.51,
+                420.57,
+                362.59,
+                340.29
+              ],
+              "jsHeapPeakMiB": 83.67,
+              "jsHeapEndMiB": 61.1,
+              "nodePeakMiB": 228.36
+            }
+          ]
+        },
+        {
+          "before": false,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "project": "default",
+              "openMs": 5000.33,
+              "refreshMs": [
+                221.48,
+                449.46,
+                384.88,
+                309.35,
+                506.54,
+                594.24,
+                272.91,
+                399.93
+              ],
+              "jsHeapPeakMiB": 31.9,
+              "jsHeapEndMiB": 24.81,
+              "activateMs": 13.9,
+              "nodePeakMiB": 186.21
+            },
+            {
+              "project": "alternate",
+              "openMs": 899.18,
+              "refreshMs": [
+                348.91,
+                333.56,
+                152.52,
+                148.16,
+                134.52,
+                165.77,
+                216.74,
+                154.15
+              ],
+              "jsHeapPeakMiB": 37.57,
+              "jsHeapEndMiB": 37.57,
+              "activateMs": 19.36,
+              "nodePeakMiB": 93.93
+            },
+            {
+              "project": "default",
+              "openMs": 2430.01,
+              "refreshMs": [
+                216.98,
+                533.8,
+                383.61,
+                546.99,
+                402.56,
+                415.37,
+                416.96,
+                251.41
+              ],
+              "jsHeapPeakMiB": 37.57,
+              "jsHeapEndMiB": 37.57,
+              "activateMs": 15.31,
+              "nodePeakMiB": 205.6
+            },
+            {
+              "project": "alternate",
+              "openMs": 767.03,
+              "refreshMs": [
+                346.77,
+                333.45,
+                167.27,
+                216.08,
+                199.97,
+                149.64,
+                200.85,
+                183.78
+              ],
+              "jsHeapPeakMiB": 49.44,
+              "jsHeapEndMiB": 25.45,
+              "activateMs": 17.65,
+              "nodePeakMiB": 92.3
+            },
+            {
+              "project": "default",
+              "openMs": 2666.71,
+              "refreshMs": [
+                198.57,
+                534.18,
+                216.21,
+                419.81,
+                402.09,
+                377.34,
+                400.15,
+                300.39
+              ],
+              "jsHeapPeakMiB": 66.86,
+              "jsHeapEndMiB": 34.05,
+              "nodePeakMiB": 210.61
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review": {
+    "before": {
+      "median": {
+        "total": 10000,
+        "analyzeMs": 77682.22,
+        "operations": 500,
+        "commitMs": 660.3,
+        "commitP50": 1.3,
+        "commitP95": 2,
+        "ms": 16670.6,
+        "p50": 33.3,
+        "p95": 34.1,
+        "nodePeakMiB": 167.44,
+        "jsHeapPeakMiB": 13.73,
+        "jsHeapEndMiB": 13.35
+      },
+      "runs": [
+        {
+          "before": true,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 10000,
+              "analyzeMs": 77682.22,
+              "operations": 500,
+              "commitMs": 625.2,
+              "commitP50": 1.2,
+              "commitP95": 2,
+              "ms": 16670.6,
+              "p50": 33.3,
+              "p95": 34.1,
+              "nodePeakMiB": 167.44,
+              "jsHeapPeakMiB": 13.73,
+              "jsHeapEndMiB": 13.35
+            }
+          ]
+        },
+        {
+          "before": true,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 10000,
+              "analyzeMs": 103973.26,
+              "operations": 500,
+              "commitMs": 660.3,
+              "commitP50": 1.3,
+              "commitP95": 2,
+              "ms": 16690.7,
+              "p50": 33.3,
+              "p95": 34.1,
+              "nodePeakMiB": 170.81,
+              "jsHeapPeakMiB": 13.8,
+              "jsHeapEndMiB": 7.67
+            }
+          ]
+        },
+        {
+          "before": true,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 10000,
+              "analyzeMs": 63582.26,
+              "operations": 500,
+              "commitMs": 730.9,
+              "commitP50": 1.3,
+              "commitP95": 2.4,
+              "ms": 16635.4,
+              "p50": 33.3,
+              "p95": 34.1,
+              "nodePeakMiB": 162.57,
+              "jsHeapPeakMiB": 13.7,
+              "jsHeapEndMiB": 13.7
+            }
+          ]
+        }
+      ]
+    },
+    "after": {
+      "median": {
+        "total": 10000,
+        "analyzeMs": 89937.77,
+        "operations": 500,
+        "commitMs": 544.2,
+        "commitP50": 1,
+        "commitP95": 1.7,
+        "ms": 16696.5,
+        "p50": 33.3,
+        "p95": 34.2,
+        "nodePeakMiB": 167.97,
+        "jsHeapPeakMiB": 10.82,
+        "jsHeapEndMiB": 10.12
+      },
+      "runs": [
+        {
+          "before": false,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 10000,
+              "analyzeMs": 89937.77,
+              "operations": 500,
+              "commitMs": 544.2,
+              "commitP50": 1,
+              "commitP95": 1.8,
+              "ms": 16760.6,
+              "p50": 33.3,
+              "p95": 34.2,
+              "nodePeakMiB": 167.97,
+              "jsHeapPeakMiB": 10.83,
+              "jsHeapEndMiB": 10.47
+            }
+          ]
+        },
+        {
+          "before": false,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 10000,
+              "analyzeMs": 106071.52,
+              "operations": 500,
+              "commitMs": 478.3,
+              "commitP50": 0.9,
+              "commitP95": 1.4,
+              "ms": 16696.5,
+              "p50": 33.3,
+              "p95": 34.2,
+              "nodePeakMiB": 170.77,
+              "jsHeapPeakMiB": 10.82,
+              "jsHeapEndMiB": 9.26
+            }
+          ]
+        },
+        {
+          "before": false,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 10000,
+              "analyzeMs": 64030.87,
+              "operations": 500,
+              "commitMs": 545.5,
+              "commitP50": 1,
+              "commitP95": 1.7,
+              "ms": 16687.1,
+              "p50": 33.3,
+              "p95": 34.2,
+              "nodePeakMiB": 162.53,
+              "jsHeapPeakMiB": 10.82,
+              "jsHeapEndMiB": 10.12
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "draft": {
+    "before": {
+      "median": {
+        "1999": {
+          "analyzeMs": 60016.34,
+          "markMs": 167.8,
+          "returnMs": 66144.92,
+          "nodePeakMiB": 182.76,
+          "jsHeapPeakMiB": 7.91
+        },
+        "2000": {
+          "analyzeMs": 49047.77,
+          "markMs": 133.23,
+          "returnMs": 60947.28,
+          "nodePeakMiB": 217.38,
+          "jsHeapPeakMiB": 7.94
+        },
+        "2001": {
+          "analyzeMs": 64436.78,
+          "markMs": 167.15,
+          "returnMs": 58512.16,
+          "nodePeakMiB": 284.34,
+          "jsHeapPeakMiB": 7.94
+        },
+        "10000": {
+          "analyzeMs": 58899.19,
+          "markMs": 149.47,
+          "returnMs": 60396.86,
+          "nodePeakMiB": 284.84,
+          "jsHeapPeakMiB": 7.61
+        }
+      },
+      "runs": [
+        {
+          "before": true,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 1999,
+              "analyzeMs": 47564.67,
+              "markMs": 238.02,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 66144.92,
+              "manualReplay": true,
+              "nodePeakMiB": 182.76,
+              "jsHeapPeakMiB": 8.03,
+              "jsHeapEndMiB": 7.1
+            },
+            {
+              "total": 2000,
+              "analyzeMs": 49047.77,
+              "markMs": 118.8,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 51073.86,
+              "manualReplay": true,
+              "nodePeakMiB": 215.7,
+              "jsHeapPeakMiB": 7.86,
+              "jsHeapEndMiB": 6.91
+            },
+            {
+              "total": 2001,
+              "analyzeMs": 42044.55,
+              "markMs": 133.12,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 44513.23,
+              "manualReplay": true,
+              "nodePeakMiB": 284.34,
+              "jsHeapPeakMiB": 7.18,
+              "jsHeapEndMiB": 7.18
+            },
+            {
+              "total": 10000,
+              "analyzeMs": 54735.67,
+              "markMs": 133.53,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 60396.86,
+              "manualReplay": true,
+              "nodePeakMiB": 284.84,
+              "jsHeapPeakMiB": 7.67,
+              "jsHeapEndMiB": 7.67
+            }
+          ]
+        },
+        {
+          "before": true,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 1999,
+              "analyzeMs": 137663.28,
+              "markMs": 102.83,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 91459.91,
+              "manualReplay": true,
+              "nodePeakMiB": 221.58,
+              "jsHeapPeakMiB": 7.82,
+              "jsHeapEndMiB": 7.45
+            },
+            {
+              "total": 2000,
+              "analyzeMs": 77239.94,
+              "markMs": 174.33,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 75771.36,
+              "manualReplay": true,
+              "nodePeakMiB": 316.88,
+              "jsHeapPeakMiB": 8.14,
+              "jsHeapEndMiB": 7.21
+            },
+            {
+              "total": 2001,
+              "analyzeMs": 80383.68,
+              "markMs": 167.15,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 91928.63,
+              "manualReplay": true,
+              "nodePeakMiB": 316.01,
+              "jsHeapPeakMiB": 8.11,
+              "jsHeapEndMiB": 7.06
+            },
+            {
+              "total": 10000,
+              "analyzeMs": 126218.37,
+              "markMs": 166.25,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 90471.8,
+              "manualReplay": true,
+              "nodePeakMiB": 328.55,
+              "jsHeapPeakMiB": 7.61,
+              "jsHeapEndMiB": 7.61
+            }
+          ]
+        },
+        {
+          "before": true,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 1999,
+              "analyzeMs": 60016.34,
+              "markMs": 167.8,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 63740.64,
+              "manualReplay": true,
+              "nodePeakMiB": 170.76,
+              "jsHeapPeakMiB": 7.91,
+              "jsHeapEndMiB": 6.92
+            },
+            {
+              "total": 2000,
+              "analyzeMs": 46156.61,
+              "markMs": 133.23,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 60947.28,
+              "manualReplay": true,
+              "nodePeakMiB": 217.38,
+              "jsHeapPeakMiB": 7.94,
+              "jsHeapEndMiB": 7.94
+            },
+            {
+              "total": 2001,
+              "analyzeMs": 64436.78,
+              "markMs": 200.15,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 58512.16,
+              "manualReplay": true,
+              "nodePeakMiB": 277.52,
+              "jsHeapPeakMiB": 7.94,
+              "jsHeapEndMiB": 7.45
+            },
+            {
+              "total": 10000,
+              "analyzeMs": 58899.19,
+              "markMs": 149.47,
+              "visibleSelected": 100,
+              "bytes": 2,
+              "returnMs": 55513.02,
+              "manualReplay": true,
+              "nodePeakMiB": 282.05,
+              "jsHeapPeakMiB": 7.37,
+              "jsHeapEndMiB": 7.37
+            }
+          ]
+        }
+      ]
+    },
+    "after": {
+      "median": {
+        "1999": {
+          "analyzeMs": 60958.07,
+          "markMs": 167.89,
+          "returnMs": 1927.52,
+          "nodePeakMiB": 210.22,
+          "jsHeapPeakMiB": 11.11
+        },
+        "2000": {
+          "analyzeMs": 60068.68,
+          "markMs": 132.96,
+          "returnMs": 1926.49,
+          "nodePeakMiB": 204.71,
+          "jsHeapPeakMiB": 12.44
+        },
+        "2001": {
+          "analyzeMs": 57376.22,
+          "markMs": 133.75,
+          "returnMs": 1809.89,
+          "nodePeakMiB": 270.94,
+          "jsHeapPeakMiB": 12.24
+        },
+        "10000": {
+          "analyzeMs": 62837.45,
+          "markMs": 134.66,
+          "returnMs": 4080.52,
+          "nodePeakMiB": 323.94,
+          "jsHeapPeakMiB": 9.03
+        }
+      },
+      "runs": [
+        {
+          "before": false,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 1999,
+              "analyzeMs": 44122.07,
+              "markMs": 214.85,
+              "visibleSelected": 100,
+              "bytes": 34640,
+              "returnMs": 1711.64,
+              "manualReplay": false,
+              "nodePeakMiB": 194.34,
+              "jsHeapPeakMiB": 10.62,
+              "jsHeapEndMiB": 10.62
+            },
+            {
+              "total": 2000,
+              "analyzeMs": 41962.71,
+              "markMs": 132.96,
+              "visibleSelected": 100,
+              "bytes": 34657,
+              "returnMs": 4180.54,
+              "manualReplay": false,
+              "nodePeakMiB": 197.96,
+              "jsHeapPeakMiB": 7.91,
+              "jsHeapEndMiB": 7.11
+            },
+            {
+              "total": 2001,
+              "analyzeMs": 54189.97,
+              "markMs": 133.75,
+              "visibleSelected": 100,
+              "bytes": 34721,
+              "returnMs": 1744.79,
+              "manualReplay": false,
+              "nodePeakMiB": 208.55,
+              "jsHeapPeakMiB": 12.24,
+              "jsHeapEndMiB": 12.24
+            },
+            {
+              "total": 10000,
+              "analyzeMs": 62837.45,
+              "markMs": 134.66,
+              "visibleSelected": 100,
+              "bytes": 34722,
+              "returnMs": 6474.43,
+              "manualReplay": false,
+              "nodePeakMiB": 298.75,
+              "jsHeapPeakMiB": 7.85,
+              "jsHeapEndMiB": 7.41
+            }
+          ]
+        },
+        {
+          "before": false,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 1999,
+              "analyzeMs": 99034.03,
+              "markMs": 166.61,
+              "visibleSelected": 100,
+              "bytes": 34640,
+              "returnMs": 1995.5,
+              "manualReplay": false,
+              "nodePeakMiB": 264.86,
+              "jsHeapPeakMiB": 11.11,
+              "jsHeapEndMiB": 11.11
+            },
+            {
+              "total": 2000,
+              "analyzeMs": 68184.74,
+              "markMs": 117.15,
+              "visibleSelected": 100,
+              "bytes": 34657,
+              "returnMs": 1679.56,
+              "manualReplay": false,
+              "nodePeakMiB": 318.96,
+              "jsHeapPeakMiB": 12.44,
+              "jsHeapEndMiB": 12.44
+            },
+            {
+              "total": 2001,
+              "analyzeMs": 100738.89,
+              "markMs": 115.8,
+              "visibleSelected": 100,
+              "bytes": 34721,
+              "returnMs": 1948.84,
+              "manualReplay": false,
+              "nodePeakMiB": 334.64,
+              "jsHeapPeakMiB": 13.19,
+              "jsHeapEndMiB": 13.19
+            },
+            {
+              "total": 10000,
+              "analyzeMs": 80660.75,
+              "markMs": 182.02,
+              "visibleSelected": 100,
+              "bytes": 34722,
+              "returnMs": 4080.52,
+              "manualReplay": false,
+              "nodePeakMiB": 336.41,
+              "jsHeapPeakMiB": 9.03,
+              "jsHeapEndMiB": 9.03
+            }
+          ]
+        },
+        {
+          "before": false,
+          "browser": "159.0.8154.113",
+          "rows": [
+            {
+              "total": 1999,
+              "analyzeMs": 60958.07,
+              "markMs": 167.89,
+              "visibleSelected": 100,
+              "bytes": 34640,
+              "returnMs": 1927.52,
+              "manualReplay": false,
+              "nodePeakMiB": 210.22,
+              "jsHeapPeakMiB": 13.55,
+              "jsHeapEndMiB": 13.55
+            },
+            {
+              "total": 2000,
+              "analyzeMs": 60068.68,
+              "markMs": 182.64,
+              "visibleSelected": 100,
+              "bytes": 34657,
+              "returnMs": 1926.49,
+              "manualReplay": false,
+              "nodePeakMiB": 204.71,
+              "jsHeapPeakMiB": 13.4,
+              "jsHeapEndMiB": 13.4
+            },
+            {
+              "total": 2001,
+              "analyzeMs": 57376.22,
+              "markMs": 199.9,
+              "visibleSelected": 100,
+              "bytes": 34721,
+              "returnMs": 1809.89,
+              "manualReplay": false,
+              "nodePeakMiB": 270.94,
+              "jsHeapPeakMiB": 11.74,
+              "jsHeapEndMiB": 11.74
+            },
+            {
+              "total": 10000,
+              "analyzeMs": 27821.28,
+              "markMs": 133.23,
+              "visibleSelected": 100,
+              "bytes": 34722,
+              "returnMs": 2963.21,
+              "manualReplay": false,
+              "nodePeakMiB": 323.94,
+              "jsHeapPeakMiB": 9.4,
+              "jsHeapEndMiB": 7.03
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

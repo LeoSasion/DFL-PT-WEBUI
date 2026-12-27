@@ -1,4 +1,7 @@
 from collections import deque
+from contextlib import contextmanager
+import tempfile
+import uuid
 import hashlib
 import math
 import multiprocessing
@@ -17,7 +20,7 @@ from facelib import FaceType, LandmarksProcessor
 from core.interact import interact as io
 from core.joblib import Subprocessor
 from core.leras import nn
-from core import pathex
+from core import pathex, media_safety
 from core.cv2ex import *
 from DFLIMG import *
 
@@ -886,6 +889,40 @@ class DeletedFilesSearcherSubprocessor(Subprocessor):
             return None
 
 
+@contextmanager
+def _extraction_outputs(output_path, debug_path, previous, previous_debug, *, replace_all):
+    # Keep first-time extraction incremental. On re-extraction a failed or
+    # empty detection must leave the old aligned files completely intact.
+    if not previous and not previous_debug:
+        yield output_path, debug_path
+        return
+    with tempfile.TemporaryDirectory(dir=output_path.parent, prefix='.extract-') as temp:
+        aligned = Path(temp) / 'aligned'
+        aligned.mkdir()
+        debug = Path(temp) / 'debug'
+        if debug_path is not None:
+            debug.mkdir()
+        yield aligned, debug
+        if not any(aligned.glob('*.jpg')):
+            io.log_info('没有提取到新的人脸，已保留旧文件。')
+            return
+        from core.faceset_transaction import recover_transaction
+        group_id = uuid.uuid4().hex
+        committed = []
+        try:
+            for folder, staged, originals in ((output_path, aligned, previous), (debug_path, debug, previous_debug)):
+                if folder is not None:
+                    outputs = {folder / path.name: path for path in staged.iterdir()}
+                    receipt = media_safety.publish(folder, 'extract_overwrite', originals, outputs,
+                                                   remove_missing=replace_all, group_id=group_id)
+                    if receipt:
+                        committed.append(receipt['receipt_path'])
+        except BaseException:
+            for path in reversed(committed):
+                recover_transaction(path, withdraw_added=True)
+            raise
+
+
 def main(
     detector=None,
     input_path=None,
@@ -924,6 +961,7 @@ def main(
     if mapping_requested and any(Path(filename).name not in source_map for filename in pathex.get_image_paths(input_path)):
         raise ValueError('Every restored input image must be registered in source-map')
 
+    output_path = media_safety.ordinary_directory(output_path)
     if not output_path.exists():
         output_path.mkdir(parents=True, exist_ok=True)
 
@@ -953,10 +991,27 @@ def main(
             except Exception:
                 io.log_err('获取上次进度索引失败，无法继续提取。')
                 return
-        elif input_path != output_path:
-            io.input(f"\n 警告！！！\n {output_path} 目录中已存在文件！\n 这些文件将被删除。\n 按回车继续。\n")
-            for filename in output_images_paths:
-                Path(filename).unlink()
+
+    if output_debug is None:
+        output_debug = io.input_bool(f'是否将调试图片写入 {output_debug_path.name}？', False)
+
+    if input_path.resolve() == output_path.resolve() or (
+            output_debug and input_path.resolve() == output_debug_path.resolve()):
+        raise ValueError('提取结果或调试目录不能与输入目录相同。')
+    for directory in (output_path, output_debug_path if output_debug else None):
+        if directory is not None and directory.absolute() != directory.resolve():
+            raise ValueError('提取结果或调试目录不能是链接。')
+    previous = media_safety.snapshot([*output_images_paths, *output_path.glob('*.jpg.landmarks.json')])
+    previous_debug = media_safety.snapshot(pathex.get_image_paths(output_debug_path)) if output_debug else {}
+    replace_all = not (continue_extraction or manual_output_debug_fix)
+    if previous or previous_debug:
+        io.log_info(f'已有提取文件 {len(previous)} 个，目录 {output_path}')
+        if previous_debug:
+            io.log_info(f'已有调试图片 {len(previous_debug)} 张，目录 {output_debug_path}')
+        question = ('归档并清除上述旧文件，重新提取？' if replace_all else
+                    '归档并覆盖本次提取涉及的同名文件？')
+        if not media_safety.confirm('extract_overwrite', question):
+            return False
 
     device_config = nn.DeviceConfig.GPUIndexes(force_gpu_idxs or nn.ask_choose_device_idxs(choose_only_one=detector == 'manual', suggest_all_gpu=True)) if not cpu_only else nn.DeviceConfig.CPU()
 
@@ -979,12 +1034,6 @@ def main(
         io.log_info('[1] 手动（manual）')
         detector = {0: 's3fd', 1: 'manual'}[io.input_int('', 0, [0, 1])]
 
-    if output_debug is None:
-        output_debug = io.input_bool(f'是否将调试图片写入 {output_debug_path.name}？', False)
-
-    if output_debug:
-        output_debug_path.mkdir(parents=True, exist_ok=True)
-
     if manual_output_debug_fix:
         if not output_debug_path.exists():
             io.log_err(f'未找到 {output_debug_path}。请在“写入调试图片”开启的情况下重新提取。')
@@ -996,24 +1045,33 @@ def main(
             input_image_paths = DeletedFilesSearcherSubprocessor(input_image_paths, pathex.get_image_paths(output_debug_path)).run()
             input_image_paths = sorted(input_image_paths)
             io.log_info('找到 %d 张图片。' % (len(input_image_paths)))
-    else:
-        if output_debug and not continue_extraction and output_debug_path.exists():
-            for filename in pathex.get_image_paths(output_debug_path):
-                Path(filename).unlink()
 
+    if output_debug:
+        output_debug_path.mkdir(parents=True, exist_ok=True)
+
+    with _extraction_outputs(output_path, output_debug_path if output_debug else None,
+                             previous, previous_debug, replace_all=replace_all) as (aligned, debug):
+        _run_extraction(input_image_paths, detector, image_size, jpeg_quality, face_type,
+                        debug if output_debug else None, aligned, manual_window_size, device_config,
+                        landmark_model, source_map, max_faces_from_image, manual_fix)
+
+
+def _run_extraction(input_image_paths, detector, image_size, jpeg_quality, face_type,
+                    output_debug_path, output_path, manual_window_size, device_config,
+                    landmark_model, source_map, max_faces_from_image, manual_fix):
     images_found = len(input_image_paths)
     faces_detected = 0
     if images_found != 0:
         if detector == 'manual':
             io.log_info('正在执行手动提取...')
-            data = ExtractSubprocessor([ExtractSubprocessor.Data(Path(filename)) for filename in input_image_paths], 'landmarks-manual', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, manual_window_size=manual_window_size, device_config=device_config, landmark_model=landmark_model, source_map=source_map).run()
+            data = ExtractSubprocessor([ExtractSubprocessor.Data(Path(filename)) for filename in input_image_paths], 'landmarks-manual', image_size, jpeg_quality, face_type, output_debug_path, manual_window_size=manual_window_size, device_config=device_config, landmark_model=landmark_model, source_map=source_map).run()
 
             io.log_info('正在执行第 3 次处理...')
-            data = ExtractSubprocessor(data, 'final', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, final_output_path=output_path, device_config=device_config, landmark_model=landmark_model, source_map=source_map).run()
+            data = ExtractSubprocessor(data, 'final', image_size, jpeg_quality, face_type, output_debug_path, final_output_path=output_path, device_config=device_config, landmark_model=landmark_model, source_map=source_map).run()
 
         else:
             io.log_info('正在提取人脸...')
-            data = ExtractSubprocessor([ExtractSubprocessor.Data(Path(filename)) for filename in input_image_paths], 'all', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, max_faces_from_image=max_faces_from_image, final_output_path=output_path, device_config=device_config, detector=detector, landmark_model=landmark_model, source_map=source_map).run()
+            data = ExtractSubprocessor([ExtractSubprocessor.Data(Path(filename)) for filename in input_image_paths], 'all', image_size, jpeg_quality, face_type, output_debug_path, max_faces_from_image=max_faces_from_image, final_output_path=output_path, device_config=device_config, detector=detector, landmark_model=landmark_model, source_map=source_map).run()
 
         faces_detected += sum([d.faces_detected for d in data])
 
@@ -1023,8 +1081,8 @@ def main(
             else:
                 fix_data = [ExtractSubprocessor.Data(d.filepath) for d in data if d.faces_detected == 0]
                 io.log_info('正在对 %d 张图片执行手动修复...' % (len(fix_data)))
-                fix_data = ExtractSubprocessor(fix_data, 'landmarks-manual', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, manual_window_size=manual_window_size, device_config=device_config, landmark_model=landmark_model, source_map=source_map).run()
-                fix_data = ExtractSubprocessor(fix_data, 'final', image_size, jpeg_quality, face_type, output_debug_path if output_debug else None, final_output_path=output_path, device_config=device_config, landmark_model=landmark_model, source_map=source_map).run()
+                fix_data = ExtractSubprocessor(fix_data, 'landmarks-manual', image_size, jpeg_quality, face_type, output_debug_path, manual_window_size=manual_window_size, device_config=device_config, landmark_model=landmark_model, source_map=source_map).run()
+                fix_data = ExtractSubprocessor(fix_data, 'final', image_size, jpeg_quality, face_type, output_debug_path, final_output_path=output_path, device_config=device_config, landmark_model=landmark_model, source_map=source_map).run()
                 faces_detected += sum([d.faces_detected for d in fix_data])
 
     io.log_info('-------------------------')

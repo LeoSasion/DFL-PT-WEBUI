@@ -195,7 +195,7 @@ namespace DflPtWebUi.Launcher
                     return;
                 }
             }
-            else await bridge.PushStateAsync();
+            // The normal UI requests the initial state and owns retries.
             LauncherInstallation.CompleteStartup(logs);
         }
 
@@ -229,6 +229,8 @@ namespace DflPtWebUi.Launcher
                     return;
                 }
 
+                string rootPath = ProjectLocator.Resolve(settings.Current);
+                int? reviewedPid = HostController.TryReadManagedWebUiPid(rootPath);
                 MessageBoxResult choice = MessageBox.Show(
                     this,
                     "检测到 WebUI 服务仍在后台运行。是否同时关闭 WebUI 服务？\n\n"
@@ -238,7 +240,7 @@ namespace DflPtWebUi.Launcher
                     "确认关闭 WebUI 服务",
                     MessageBoxButton.YesNoCancel,
                     MessageBoxImage.Question,
-                    MessageBoxResult.Yes);
+                    MessageBoxResult.No);
                 if (choice == MessageBoxResult.Cancel)
                 {
                     return;
@@ -248,7 +250,7 @@ namespace DflPtWebUi.Launcher
                 {
                     try
                     {
-                        await controller.StopWebUiAsync();
+                        await controller.StopWebUiAsync(rootPath, reviewedPid.ToString());
                         if (await controller.HasRunningWebUiAsync())
                         {
                             throw new InvalidOperationException("WebUI 服务仍有组件在线，请稍后重试。");

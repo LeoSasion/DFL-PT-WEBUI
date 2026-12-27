@@ -45,6 +45,7 @@ FIXED_PAYLOAD = {
     "bootstrap/feedback-template.json": "release/feedback-template.json",
     "bootstrap/installation.mjs": "release/installation.mjs",
     "bootstrap/source-integrity.mjs": "release/source-integrity.mjs",
+    "bootstrap/build-integrity.mjs": "release/build-integrity.mjs",
     "terminal/index.mjs": "launcher/server/index.mjs",
     "terminal/terminal-bridge.mjs": "launcher/server/terminal-bridge.mjs",
 }
@@ -312,7 +313,7 @@ def verify_payload(inspection: dict, sources: dict[str, Path], version: str) -> 
 def build_source_paths(root: Path) -> dict[str, Path]:
     paths = [path for path in (root / "launcher/host").iterdir() if path.is_file()]
     paths.extend(root / relative for relative in (
-        "launcher/build-host.ps1", "launcher/prepare-update-verifier.ps1", "release/version.json",
+        "launcher/build-host.ps1", "launcher/prepare-update-verifier.ps1", "release/version.json", "release/source-pin.json",
         "launcher/update-signing-policy.json", "launcher/ui/package.json",
         "launcher/ui/package-lock.json", "launcher/ui/vite.config.mjs",
         "launcher/ui/index.html", "launcher/ui/scripts/prepare-sites-build.mjs"))
@@ -392,20 +393,37 @@ def verify_host(root: Path, version: str):
     return executable, inspection, verifier, build_id, entries, compiler_sources
 
 
+def verified_application_pin(root: Path) -> dict:
+    """The launcher Q may have a different commit, but must describe application P."""
+    pin = json.loads((root / "release/source-pin.json").read_text(encoding="utf-8-sig"))
+    commit = pin.get("sourceCommit", "")
+    if (pin.get("schemaVersion") != 1 or pin.get("product") != "DFL-PT-WEBUI"
+            or not re.fullmatch(r"[0-9a-f]{40}", commit)
+            or not re.fullmatch(r"[0-9a-f]{64}", pin.get("archiveSha256", ""))
+            or pin.get("archiveRoot") != "DFL-PT-WEBUI-" + commit
+            or pin.get("sourceTree") != git(root, "rev-parse", commit + "^{tree}")):
+        raise PackageError("The pinned application commit, tree or archive identity is invalid.")
+    for name in ("version", "source-files"):
+        relative = "release/" + name + ".json"
+        reviewed = json.loads(git(root, "show", commit + ":" + relative))
+        current = json.loads((root / relative).read_text(encoding="utf-8-sig"))
+        for record in (reviewed, current):
+            if record.get("schemaVersion") != 1 or record.get("product") != pin["product"]:
+                raise PackageError("The pinned application manifest is invalid.")
+        if name == "version":
+            if not reviewed.get("version") or reviewed["version"] != pin.get("applicationVersion") or current.get("version") != reviewed["version"]:
+                raise PackageError("The launcher and pinned application versions disagree.")
+        elif not reviewed.get("files") or reviewed["files"] != current.get("files"):
+            raise PackageError("The launcher checkout differs from the pinned application inventory.")
+    return pin
+
+
 def package(root: Path, source_revision: str, version: str, output: Path) -> dict:
     if not re.fullmatch(r"\d+\.\d+\.\d+-preview", version):
         raise PackageError("Use an explicit launcher preview version.")
     source = verified_source(root, source_revision)
     executable, inspection, verifier, build_id, entries, compiler_sources = verify_host(root, version)
-    application_pin = None
-    pin_path = root / "release/source-pin.json"
-    if pin_path.exists():
-        application_pin = json.loads(pin_path.read_text(encoding="utf-8-sig"))
-        if (application_pin.get("product") != "DFL-PT-WEBUI"
-                or not re.fullmatch(r"[0-9a-f]{40}", application_pin.get("sourceCommit", ""))
-                or not re.fullmatch(r"[0-9a-f]{64}", application_pin.get("archiveSha256", ""))
-                or application_pin.get("archiveRoot") != "DFL-PT-WEBUI-" + application_pin["sourceCommit"]):
-            raise PackageError("Launcher network installation must pin a public application commit and official archive SHA-256.")
+    application_pin = verified_application_pin(root)
     output = output.resolve()
     release_root = (root / "release-output").resolve()
     if not output.is_relative_to(release_root) or output == release_root:

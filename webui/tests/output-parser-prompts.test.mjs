@@ -14,7 +14,8 @@ test("DFL default-value questions are exposed as input prompts in both languages
     const split = prompt.indexOf(":");
     assert.deepEqual(parser.push(`\u001b[32m${prompt.slice(0, split)}`), []);
     assert.deepEqual(parser.push(`${prompt.slice(split)}\u001b[0m`), [{
-      type: "terminal.prompt", payload: { prompt: prompt.trim() },
+      type: "terminal.prompt", payload: { prompt: prompt.trim(),
+        kind: prompt.startsWith("[n]") ? "boolean" : prompt.startsWith("[128]") ? "number" : "text" },
     }]);
     assert.deepEqual(parser.push("\u001b[?25h"), []);
   }
@@ -33,6 +34,6 @@ test("DFL status output and training instructions do not become input prompts", 
 test("DFL overwrite confirmations expose the final Enter-to-continue line", () => {
   for (const prompt of ["按 Enter 继续.", "按回车键继续。", "Press enter to continue."]) {
     const events = new OutputParser().push(`警告 !!!\r\naligned 包含文件!\r\n它们将被删除.\r\n ${prompt}\r\n`);
-    assert.deepEqual(events, [{ type: "terminal.prompt", payload: { prompt } }]);
+    assert.deepEqual(events, [{ type: "terminal.prompt", payload: { prompt, kind: "pause" } }]);
   }
 });

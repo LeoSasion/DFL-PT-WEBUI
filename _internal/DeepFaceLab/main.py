@@ -9,7 +9,6 @@ if __name__ == "__main__":
 
     from core import osex
     from pathlib import Path
-    from core.interact import interact as io
 
     if sys.version_info[0] < 3 or (sys.version_info[0] == 3 and sys.version_info[1] < 12):
         raise Exception("本程序至少需要 Python 3.12 版本。")
@@ -46,7 +45,7 @@ if __name__ == "__main__":
         initialize_neural_runtime(inference=True, cpu_only=arguments.cpu_only)
         osex.set_process_lowest_prio()
         from mainscripts import Extractor
-        Extractor.main( detector                = arguments.detector,
+        return Extractor.main( detector         = arguments.detector,
                         input_path              = Path(arguments.input_dir),
                         output_path             = Path(arguments.output_dir),
                         output_debug            = arguments.output_debug,
@@ -103,14 +102,25 @@ if __name__ == "__main__":
     p.set_defaults (func=process_sort)
 
     def process_util(arguments):
-        osex.set_process_lowest_prio()
-        from mainscripts import Util
-
+        # A receipt check or rollback needs only the filesystem transaction.
         if arguments.recover_receipt:
-            from core.faceset_transaction import recover_transaction
+            from core.faceset_transaction import recover_transaction, recovery_summary
             import json
-            print(json.dumps(recover_transaction(arguments.recover_receipt, dry_run=arguments.dry_run), ensure_ascii=False))
+            result = recover_transaction(arguments.recover_receipt, dry_run=arguments.dry_run,
+                                         withdraw_added=arguments.withdraw_added,
+                                         expected_directory=arguments.input_dir,
+                                         expected_receipt_sha256=arguments.receipt_sha256)
+            print(json.dumps(recovery_summary(result) if arguments.recovery_summary else result,
+                             ensure_ascii=False))
             return
+
+        # Packing and unpacking ask for a decision in the terminal. An idle
+        # process can stall before the prompt under sustained Windows CPU load.
+        if arguments.pack_faceset or arguments.unpack_faceset:
+            osex.set_delivery_priority()
+        else:
+            osex.set_process_lowest_prio()
+        from mainscripts import Util
 
         if arguments.add_landmarks_debug_images:
             Util.add_landmarks_debug_images (input_path=arguments.input_dir)
@@ -127,12 +137,14 @@ if __name__ == "__main__":
         if arguments.pack_faceset:
             io.log_info ("正在打包 faceset...\r\n")
             from samplelib import PackedFaceset
-            PackedFaceset.pack(Path(arguments.input_dir), ext=arguments.archive_type)
+            if PackedFaceset.pack(Path(arguments.input_dir), ext=arguments.archive_type) is False:
+                return False
 
         if arguments.unpack_faceset:
             io.log_info ("正在解包 faceset...\r\n")
             from samplelib import PackedFaceset
-            PackedFaceset.unpack( Path(arguments.input_dir) )
+            if PackedFaceset.unpack(Path(arguments.input_dir)) is False:
+                return False
 
         if arguments.export_faceset_mask:
             io.log_info ("正在导出 faceset mask..\r\n")
@@ -151,6 +163,9 @@ if __name__ == "__main__":
 
     p.add_argument("--dry-run", action="store_true", help="预览恢复计划，不改素材")
     p.add_argument("--recover-receipt", action=fixPathAction, default=None, help="按已归档批次回执恢复原件；拒绝覆盖后来编辑")
+    p.add_argument("--withdraw-added", action="store_true", help="同时撤回本次新增且未修改的文件")
+    p.add_argument("--recovery-summary", action="store_true", help="仅返回恢复摘要及冲突")
+    p.add_argument("--receipt-sha256", help="仅在回执仍与预览一致时操作")
     p.set_defaults (func=process_util)
 
     def process_train(arguments):
@@ -386,7 +401,7 @@ if __name__ == "__main__":
     p.set_defaults(func=process_videoed_video_from_sequence)
 
     def process_videoed_deliver(arguments):
-        osex.set_process_lowest_prio()
+        osex.set_delivery_priority()
         from core.video_delivery import deliver
         deliver(arguments.workspace, arguments.mode, osex.get_ffmpeg_path(), osex.get_ffprobe_path(),
                 bitrate=arguments.bitrate)
@@ -477,7 +492,11 @@ if __name__ == "__main__":
         initialize_neural_runtime(inference=True)
         osex.set_process_lowest_prio()
         from mainscripts import XSegUtil
-        XSegUtil.apply_xseg (Path(arguments.input_dir), Path(arguments.model_dir))
+        try:
+            XSegUtil.apply_xseg(Path(arguments.input_dir), Path(arguments.model_dir))
+        except (KeyboardInterrupt, InterruptedError):
+            print('[DFL_CANCELLED]', flush=True)
+            return False
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
     p.add_argument('--model-dir', required=True, action=fixPathAction, dest="model_dir")
     p.set_defaults (func=process_xsegapply)
@@ -547,7 +566,7 @@ if __name__ == "__main__":
     def process_xsegremove(arguments):
         osex.set_process_lowest_prio()
         from mainscripts import XSegUtil
-        XSegUtil.remove_xseg (Path(arguments.input_dir) )
+        return XSegUtil.remove_xseg(Path(arguments.input_dir))
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
     p.set_defaults (func=process_xsegremove)
 
@@ -556,7 +575,7 @@ if __name__ == "__main__":
     def process_xsegremovelabels(arguments):
         osex.set_process_lowest_prio()
         from mainscripts import XSegUtil
-        XSegUtil.remove_xseg_labels (Path(arguments.input_dir) )
+        return XSegUtil.remove_xseg_labels(Path(arguments.input_dir))
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
     p.set_defaults (func=process_xsegremovelabels)
 
@@ -566,7 +585,7 @@ if __name__ == "__main__":
     def process_xsegfetch(arguments):
         osex.set_process_lowest_prio()
         from mainscripts import XSegUtil
-        XSegUtil.fetch_xseg (Path(arguments.input_dir) )
+        return XSegUtil.fetch_xseg(Path(arguments.input_dir))
     p.add_argument('--input-dir', required=True, action=fixPathAction, dest="input_dir")
     p.set_defaults (func=process_xsegfetch)
 
@@ -576,9 +595,14 @@ if __name__ == "__main__":
     parser.set_defaults(func=bad_args)
 
     arguments = parser.parse_args()
-    arguments.func(arguments)
+    # Noninteractive file transactions must work without GUI/vision imports.
+    if (not getattr(arguments, 'recover_receipt', None)
+            and arguments.func not in (process_videoed_deliver, process_videoed_recover)):
+        from core.interact import interact as io
+    if arguments.func(arguments) is False:
+        exit_code = 2
 
-    if exit_code == 0:
+    if exit_code == 0 and not getattr(arguments, 'recovery_summary', False):
         print ("完成。")
 
     exit(exit_code)

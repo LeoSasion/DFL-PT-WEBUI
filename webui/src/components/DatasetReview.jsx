@@ -1,32 +1,12 @@
-import { useState } from "react";
-import { IconArrowLeft, IconArrowRight, IconArrowForwardUp, IconAdjustmentsHorizontal } from "@tabler/icons-react";
+import { useEffect, useState } from "react";
+import { runtimeApi } from "../runtime/api.js";
+import { withRequestDeadline } from "../runtime/request-deadline.js";
+import RestoreReview, { canRestore } from "./RestoreReview.jsx";
+import { IconArrowLeft, IconArrowRight, IconAdjustmentsHorizontal } from "@tabler/icons-react";
 import { useI18n } from "../i18n.jsx";
 import { useDialogFocus } from "./Overlays.jsx";
+import { PositionJump } from "./PositionJump.jsx";
 import "./dataset-review.css";
-
-function Position({ current, total, disabled, onSeek }) {
-  const { t } = useI18n();
-  const [draft, setDraft] = useState(null);
-  const value = draft ?? current ?? "";
-  const valid = /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= total;
-  return <form className="review-position" onSubmit={event => {
-    event.preventDefault();
-    if (!disabled && valid) {
-      onSeek(Number(value), true);
-      setDraft(null);
-    }
-  }}>
-    <input type="text" inputMode="numeric" required pattern="[0-9]+" value={value}
-      disabled={disabled} aria-invalid={draft !== null && !valid}
-      aria-label={t("图片序号")} title={t("输入 1 到 {total} 的序号", { total })}
-      onFocus={event => event.target.select()}
-      onKeyDown={event => { if (event.key === "Escape") { setDraft(null); event.target.blur(); } }}
-      onChange={event => setDraft(event.target.value)} />
-    <span>/ {total}</span>
-    <button type="submit" disabled={disabled || !valid}
-      aria-label={t("跳转到图片")} title={t("跳转到图片")}><IconArrowForwardUp size={17}/></button>
-  </form>;
-}
 
 export function DatasetReview({ item, current, total, disabled, onSeek, children }) {
   const { t } = useI18n();
@@ -36,7 +16,8 @@ export function DatasetReview({ item, current, total, disabled, onSeek, children
     <div className="review-location">
       <button type="button" aria-label={previous} title={previous} disabled={disabled || !(current > 1)}
         onClick={() => onSeek(current - 1)}><IconArrowLeft size={16}/></button>
-      <Position key={current} {...{ current, total, disabled, onSeek }}/>
+      <PositionJump current={current} total={total} disabled={disabled}
+        label={t("图片序号")} submitLabel={t("跳转到图片")} onSeek={number => onSeek(number, true)}/>
       <button type="button" aria-label={next} title={next} disabled={disabled || !current || current >= total}
         onClick={() => onSeek(current + 1)}><IconArrowRight size={16}/></button>
     </div>
@@ -68,6 +49,18 @@ export function FaceMoveDialog({ action, busy, onClose, onConfirm }) {
   const { dialogRef, initialFocusRef } = useDialogFocus(true, () => { if (!busy) onClose(); });
   const { item, side } = action;
   const restore = Boolean(item.token);
+  const [preview,setPreview] = useState(null);
+  const [error,setError] = useState("");
+  const [confirmed,setConfirmed] = useState(false);
+  useEffect(()=>{
+    if (!item.token) return;
+    const controller = new AbortController();
+    void withRequestDeadline(signal => runtimeApi.previewAlignedRestore(side,item.token,item.name,
+      {signal,revision:action.revisionHash}), {signal:controller.signal,timeoutMs:30_000})
+      .then(value=>{ if (!controller.signal.aborted) setPreview(value); })
+      .catch(reason=>{ if (!controller.signal.aborted) setError(reason.message); });
+    return ()=>controller.abort();
+  },[action]);
   const title = t(restore ? "恢复这张人脸？" : "隔离这张人脸？");
   return <div className="modal-backdrop"><section className="modal-card face-move-dialog"
     role="dialog" aria-modal="true" ref={dialogRef} aria-label={title}>
@@ -79,9 +72,13 @@ export function FaceMoveDialog({ action, busy, onClose, onConfirm }) {
           : t("只将这张图片移到本侧恢复区。可随时恢复，原视频和视频帧保持不变。")}</p>
       </div>
     </div>
+    {restore && (error ? <p role="alert">{t(error)}</p> : preview
+      ? <RestoreReview preview={preview} confirmed={confirmed} onChange={setConfirmed}/>
+      : <p role="status">{t("正在核对恢复目标…")}</p>)}
     <footer>
       <button type="button" ref={initialFocusRef} className="button secondary" disabled={busy} onClick={onClose}>{t("取消")}</button>
-      <button type="button" className="button primary" disabled={busy} onClick={onConfirm}>
+      <button type="button" className="button primary" disabled={busy || restore && !canRestore(preview,confirmed)}
+        onClick={()=>onConfirm({previewRevision:preview?.previewRevision,confirmImport:confirmed})}>
         {busy ? t("处理中…") : t(restore ? "确认恢复" : "确认隔离")}
       </button>
     </footer>

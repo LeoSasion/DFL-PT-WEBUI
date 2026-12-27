@@ -1,17 +1,36 @@
-import { activeJobStates } from "./job-presentation.js";
+import { jobHoldsWorkspace } from "../../shared/task-states.mjs";
 
 export function blockingExport(jobs) {
-  return jobs.find(job => job.commandId.startsWith("encode.") && (activeJobStates.has(job.state) || job.exitUnconfirmed));
+  return jobs.find(job => job.commandId.startsWith("encode.") && jobHoldsWorkspace(job));
 }
 
 export const isMask = output => output.name.startsWith("result_mask.");
 
-export function selectOutput(outputs, name) {
-  return outputs.find(file => file.name === name)
-    ?? outputs.find(file => file.name === "result.mp4")
-    ?? outputs.find(file => !isMask(file) && file.extension !== ".nut")
-    ?? outputs.find(file => !isMask(file))
-    ?? outputs[0];
+const statusOrder = ["current", "unknown", "unavailable", "stale", "incomplete"];
+export const outputStatusLabels = {
+  current: "最新", unknown: "来源未知", unavailable: "暂时无法读取来源记录",
+  stale: "需复查", incomplete: "不完整",
+};
+
+// Format and playback preferences only break ties between comparable pairs.
+export function outputFormats(outputs, lineage) {
+  const formats = [];
+  for (const extension of ["mp4", "avi", "mov", "nut"]) {
+    const files = ["result.", "result_mask."].map(prefix => outputs.find(file => file.name === prefix + extension));
+    if (!files.some(Boolean)) continue;
+    const origin = lineage?.["encoded-" + extension]?.status;
+    const status = !files.every(Boolean) || origin === "empty" ? "incomplete"
+      : lineage === null ? "unavailable" : origin ?? "unknown";
+    formats.push({ extension, status, files:files.filter(Boolean) });
+  }
+  return formats.sort((a,b) => statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status));
+}
+
+export function selectOutput(outputs, name, lineage) {
+  const selected = outputs.find(file => file.name === name);
+  if (selected) return selected;
+  const ranked = outputFormats(outputs, lineage).flatMap(format => format.files);
+  return ranked.find(file => !isMask(file)) ?? ranked[0];
 }
 
 // Pair only files from the same delivery format. A seek is a convenience

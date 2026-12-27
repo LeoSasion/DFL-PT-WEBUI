@@ -1,0 +1,18 @@
+export const CLEANING_EN = {
+  "已核对": "Reviewed",
+  "提取任务": "Extraction job",
+  "已有步骤使用了清洗前的人脸。请结束原流程，核对清洗批次后重新生成小样。": "A step already used the previous faces. End this workflow, review the cleaning batches and generate a new preview.",
+  "清洗前后版本": "Versions before and after cleaning",
+  "{side} 清洗记录（最近 {count} 批）": "{side} cleaning history (last {count} batches)",
+  "{side} 待核对 · {before} → {after} 张": "{side} awaiting review · {before} → {after} images",
+  "核对清洗批次": "Review cleaning batches",
+  "仅更新本次提取的人脸版本。抽检仍对应原始版本，旧下游产物需重新生成。": "Only the face version for this extraction will change. The audit covers the original version. Regenerate older downstream outputs.",
+  "确认采用清洗后版本": "Confirm cleaned version",
+  "{side} 素材缺失或变动无法核实。请检查上游、恢复区和提取任务。": "{side} files are missing or changes cannot be verified. Check inputs, recovery and the extraction job.",
+  "核对后 {count} 张": "{count} images after review",
+  "清洗记录或上游素材已变化，请重新读取并核对。": "Cleaning records or inputs changed. Reload and review them.",
+  "当前输入已失效，请核对清洗记录或重新生成上游产物。": "Inputs have expired. Review cleaning records or regenerate upstream outputs.",
+  "清洗期间图片已变动，请刷新核对恢复区。": "Images changed during cleaning. Refresh and check recovery.",
+  "交付操作正在进行，请稍后重试。": "Delivery is in progress. Try again later.",
+  "交付检查未完成，请核对后台操作后重试。": "Delivery checks were interrupted. Check background operations before retrying.",
+};

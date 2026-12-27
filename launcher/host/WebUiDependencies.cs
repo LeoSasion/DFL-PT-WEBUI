@@ -35,7 +35,7 @@ namespace DflPtWebUi.Launcher
                 string receipt = SafePath(projectRoot, PreparationDirectory + "/dependency-inputs.txt");
                 if (!File.Exists(receipt)) return false;
                 string expected = DependencySignature(projectRoot);
-                return File.ReadAllText(receipt, Encoding.UTF8) == "webui-inputs-v1\n" + expected + "\n";
+                return File.ReadAllText(receipt, Encoding.UTF8) == "webui-inputs-v2\n" + expected + "\n";
             }
             catch { return false; }
         }
@@ -46,16 +46,17 @@ namespace DflPtWebUi.Launcher
             string signature = DependencySignature(projectRoot);
             WebUiPreparation.ValidateInputs(projectRoot, signature);
             Directory.CreateDirectory(Path.GetDirectoryName(receipt));
-            AtomicWrite(receipt, "webui-inputs-v1\n" + signature + "\n");
+            AtomicWrite(receipt, "webui-inputs-v2\n" + signature + "\n");
         }
 
         internal static string DependencySignature(string projectRoot)
         {
             string package = SafePath(projectRoot, "webui/package.json");
             string lockfile = SafePath(projectRoot, "webui/pnpm-lock.yaml");
+            string workspace = SafePath(projectRoot, "webui/pnpm-workspace.yaml");
             string node = SafePath(projectRoot, "_internal/node/bin/node.exe");
             FileInfo image = new FileInfo(node);
-            if (!File.Exists(package) || !File.Exists(lockfile) || !image.Exists)
+            if (!File.Exists(package) || !File.Exists(lockfile) || !File.Exists(workspace) || !image.Exists)
                 throw new IOException("WebUI 依赖输入不完整，不能记录为已验证。");
             int machine;
             using (BinaryReader reader = new BinaryReader(File.OpenRead(node)))
@@ -71,10 +72,10 @@ namespace DflPtWebUi.Launcher
                 machine = reader.ReadUInt16();
             }
             string version = FileVersionInfo.GetVersionInfo(node).FileVersion ?? String.Empty;
-            // The two small source manifests are hashed. Node's version, machine
+            // The workspace also controls native build permissions. Node's version, machine
             // and file identity catch ABI/runtime replacements without repeatedly
             // reading the complete portable executable on each repair check.
-            return HashText(FileHash(package) + "\n" + FileHash(lockfile) + "\n" + version + "\n"
+            return HashText(FileHash(package) + "\n" + FileHash(lockfile) + "\n" + FileHash(workspace) + "\n" + version + "\n"
                 + machine + "\n" + image.Length + "\n" + image.LastWriteTimeUtc.Ticks);
         }
 
@@ -130,20 +131,46 @@ namespace DflPtWebUi.Launcher
         }
         // esbuild belongs to Vite, so resolve it from Vite's dependency scope.
         // pnpm does not expose transitive dependencies at the project root.
-        public const string ProbeScript =
-            "let failed=false;"
-            + "for(const name of ['node-pty','vite/esbuild']){try{"
-            + "if(name==='node-pty'){require('node-pty')}else{"
-            + "const r=require('node:module').createRequire(require.resolve('vite/package.json'));"
-            + "r('esbuild').transformSync('let ready=true')}"
-            + "console.log(name+': OK')"
-            + "}catch(error){failed=true;console.error(name+': '+(error.stack||error))}}"
-            + "if(failed)process.exitCode=1;";
+        // Only run a fixed child of the project Node runtime. A terminal may
+        // echo keystrokes on its own, so require a distinct child response.
+        public const string ProbeScript = @"
+function check(name, test) {
+  try { test(); console.log(name+': OK'); }
+  catch (error) { process.exitCode=1; console.error(name+': '+(error.stack||error)); }
+}
+check('ws',()=>{
+  if(typeof require('ws').WebSocketServer!=='function') throw Error('WebSocketServer unavailable');
+});
+check('vite/esbuild',()=>{
+  const r=require('node:module').createRequire(require.resolve('vite/package.json'));
+  r('esbuild').transformSync('let ready=true');
+});
+check('node-pty',()=>{
+  const child = `setTimeout(()=>process.exit(2),3500);
+    process.stdin.once('data',chunk=>{
+      if(String(chunk).trim()==='DFL_PING') console.log('DFL_PONG');
+      process.exit(0);
+    })`;
+  const terminal=require('node-pty').spawn(process.execPath,['-e',child],{cols:80,rows:24,useConpty:true,useConptyDll:true});
+  let output='';
+  const timer=setTimeout(()=>{
+    console.error('node-pty: echo timeout'); try{terminal.kill()}finally{process.exit(1)}
+  },5000);
+  terminal.onData(data=>{output=(output+data).slice(-4096)});
+  terminal.onExit(({exitCode})=>{
+    clearTimeout(timer);
+    if(exitCode===0 && output.includes('DFL_PONG'))
+      process.stdout.write('node-pty echo: OK\n',()=>process.exit(process.exitCode||0));
+    else process.stderr.write('node-pty: echo failed\n',()=>process.exit(1));
+  });
+  terminal.write('DFL_PING\r');
+});";
 
         public static bool EntryPointsPresent(string projectRoot)
         {
             string modules = Path.Combine(projectRoot, "webui", "node_modules");
             return File.Exists(Path.Combine(modules, "vite", "bin", "vite.js"))
+                && File.Exists(Path.Combine(modules, "ws", "package.json"))
                 && File.Exists(Path.Combine(modules, "node-pty", "package.json"));
         }
 
@@ -154,6 +181,8 @@ namespace DflPtWebUi.Launcher
         {
             string node = Path.Combine(projectRoot, "_internal", "node", "bin", "node.exe");
             if (!File.Exists(node)) return Failed("缺少项目内的 Node.js，请修复依赖。");
+            if (!File.Exists(Path.Combine(projectRoot, "webui", "node_modules", "ws", "package.json")))
+                return Failed("WebUI 缺少 WebSocket 依赖 ws，请修复依赖。");
             if (!EntryPointsPresent(projectRoot)) return Failed("WebUI 依赖入口缺失，请修复依赖。");
             try
             {
@@ -182,7 +211,8 @@ namespace DflPtWebUi.Launcher
                         return Failed("WebUI 依赖检查输出未结束，请修复依赖。");
                     if (process.ExitCode != 0)
                         return Failed((error.Result + Environment.NewLine + output.Result).Trim());
-                    return new WebUiDependencyHealth { Ready = true, Detail = "node-pty 与 Vite/esbuild 加载通过。" };
+                    if (!output.Result.Contains("node-pty echo: OK")) return Failed("node-pty 终端回显未通过，请修复依赖。");
+                    return new WebUiDependencyHealth { Ready = true, Detail = "ws、Vite/esbuild 和 node-pty 终端回显检查通过。" };
                 }
             }
             catch (Exception error) { return Failed("WebUI 依赖检查失败：" + error.Message); }

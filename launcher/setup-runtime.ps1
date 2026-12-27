@@ -60,8 +60,19 @@ try {
         $ownsLock = $true; $token = [Guid]::NewGuid().ToString('N')
         [IO.File]::WriteAllText($ownerPath,(@{schemaVersion=1;token=$token;pid=$PID}|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
         $commandPath = '(?i)(?:^|[\s"''=])' + [regex]::Escape($root) + '(?:[\\/]|(?=[\s"'']|$))'
+        # The project Node manager waits synchronously for this offline check.
+        # Exempt only its verified direct parent, never a different project task.
+        $managerParent = 0
+        if ($NoNetwork -and -not $InstallDependencies -and $RuntimeProfile -eq 'production') {
+            $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+            $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$parentId"
+            $node = Join-Path $root '_internal\node\bin\node.exe'
+            $manager = Join-Path $root 'webui\scripts\local-manager.mjs'
+            $expected = '^"?' + [regex]::Escape($node) + '"?\s+"?' + [regex]::Escape($manager) + '"?(?:\s+(?:start|restart))?\s*$'
+            if ($parent.ExecutablePath -eq $node -and $parent.CommandLine -match $expected) { $managerParent = $parentId }
+        }
         $busy = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe' OR Name='node.exe' OR Name='ffmpeg.exe' OR Name='ffprobe.exe'" | Where-Object {
-            ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -and $_.CommandLine -match $commandPath)
+            $_.ProcessId -ne $managerParent -and (($_.ExecutablePath -and $_.ExecutablePath.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -and $_.CommandLine -match $commandPath))
         })
         if ($busy.Count) { throw 'Stop WebUI and project tasks before preparing or repairing the Python runtime.' }
     }

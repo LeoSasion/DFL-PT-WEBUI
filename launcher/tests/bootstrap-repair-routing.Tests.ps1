@@ -252,10 +252,16 @@ Describe 'launcher runtime repair routing' {
 
     It 'prepares dependencies and the initial production build by default' {
         $result = Invoke-IsolatedWebuiPreparation (Join-Path $TestDrive 'full-build') $false $false
-        $result.nodeCalls.Count | Should Be 5
-        ($result.nodeCalls[2] -join ' ') | Should Match 'build --configLoader runner'
-        ($result.nodeCalls[4] -join ' ') | Should Match 'dist-provenance.mjs write'
-        Test-Path -LiteralPath $result.dist | Should Be $true
+        $result.nodeCalls.Count | Should Be 3
+        ($result.nodeCalls[2] -join ' ') | Should Match 'dist-provenance.mjs ensure'
+    }
+
+    It 'also verifies an existing build on repeated source installation' {
+        $target=Join-Path $TestDrive 'repeat-build'
+        New-Item -ItemType Directory -Path (Join-Path $target 'webui/dist/client') -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $target 'webui/dist/client/index.html'),'stale')
+        $result = Invoke-IsolatedWebuiPreparation $target $false $false
+        ($result.nodeCalls[2] -join ' ') | Should Match 'dist-provenance.mjs ensure'
     }
 
     It 'keeps helper-weight preparation outside the WebUI guard' {

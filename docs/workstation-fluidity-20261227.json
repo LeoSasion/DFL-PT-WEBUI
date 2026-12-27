@@ -1,0 +1,1597 @@
+{
+  "date": "2026-12-27",
+  "platform": "Windows 11 Pro",
+  "processor": "Intel Core Ultra 9 285K",
+  "node": "24.19.0",
+  "snapshots": {
+    "before": "f0d60bd0a2538cdd0eaeb838099c1f0b6f6980e5360ed7dd1c310a6da96edcaa",
+    "after": "ef12086116f4f3b48a223764f9b820899e80894fc601e41ce8eb2b3d04ba0add"
+  },
+  "productionBuild": "9d7d7dc9bfd8b25ca59ccc115e6f62c3778652ce417553c1871772e5c3b54e9c",
+  "metricUnits": {
+    "durations": "ms",
+    "memory": "MiB",
+    "pageBytes": "encodedBodySize in bytes",
+    "operationBytes": "encodedBodySize in bytes"
+  },
+  "thumbnailRuns": {
+    "viewport": [1440, 1100],
+    "order": [
+      "before",
+      "after",
+      "after",
+      "before"
+    ],
+    "trialsPerBlock": 10,
+    "sha256ByBlock": [
+      "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b",
+      "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b",
+      "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b",
+      "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b"
+    ],
+    "before": [
+      {"api": 118, "mounted": 203, "total": 243, "grid": 460, "full": 510},
+      {"api": 116, "mounted": 188, "total": 233, "grid": 304, "full": 367},
+      {"api": 101, "mounted": 196, "total": 254, "grid": 336, "full": 403},
+      {"api": 84, "mounted": 161, "total": 201, "grid": 301, "full": 367},
+      {"api": 105, "mounted": 203, "total": 245, "grid": 333, "full": 396},
+      {"api": 89, "mounted": 155, "total": 197, "grid": 297, "full": 363},
+      {"api": 111, "mounted": 200, "total": 241, "grid": 325, "full": 391},
+      {"api": 102, "mounted": 205, "total": 254, "grid": 353, "full": 421},
+      {"api": 95, "mounted": 190, "total": 237, "grid": 338, "full": 403},
+      {"api": 77, "mounted": 181, "total": 246, "grid": 338, "full": 413},
+      {"api": 148, "mounted": 211, "total": 260, "grid": 427, "full": 493},
+      {"api": 86, "mounted": 162, "total": 219, "grid": 301, "full": 368},
+      {"api": 85, "mounted": 144, "total": 192, "grid": 294, "full": 359},
+      {"api": 79, "mounted": 172, "total": 204, "grid": 324, "full": 387},
+      {"api": 85, "mounted": 152, "total": 202, "grid": 302, "full": 369},
+      {"api": 82, "mounted": 144, "total": 187, "grid": 287, "full": 354},
+      {"api": 77, "mounted": 133, "total": 174, "grid": 258, "full": 324},
+      {"api": 90, "mounted": 160, "total": 210, "grid": 326, "full": 393},
+      {"api": 54, "mounted": 135, "total": 175, "grid": 260, "full": 325},
+      {"api": 89, "mounted": 172, "total": 221, "grid": 287, "full": 353}
+    ],
+    "after": [
+      {"api": 157, "mounted": 216, "total": 260, "grid": 482, "full": 561},
+      {"api": 144, "mounted": 186, "total": 235, "grid": 318, "full": 384},
+      {"api": 144, "mounted": 177, "total": 223, "grid": 306, "full": 373},
+      {"api": 194, "mounted": 236, "total": 279, "grid": 412, "full": 478},
+      {"api": 193, "mounted": 231, "total": 280, "grid": 400, "full": 464},
+      {"api": 162, "mounted": 201, "total": 249, "grid": 365, "full": 416},
+      {"api": 161, "mounted": 209, "total": 247, "grid": 347, "full": 413},
+      {"api": 91, "mounted": 156, "total": 195, "grid": 263, "full": 328},
+      {"api": 125, "mounted": 173, "total": 227, "grid": 316, "full": 378},
+      {"api": 108, "mounted": 163, "total": 204, "grid": 290, "full": 353},
+      {"api": 177, "mounted": 222, "total": 255, "grid": 425, "full": 487},
+      {"api": 127, "mounted": 189, "total": 235, "grid": 336, "full": 401},
+      {"api": 150, "mounted": 183, "total": 228, "grid": 328, "full": 394},
+      {"api": 126, "mounted": 167, "total": 201, "grid": 318, "full": 385},
+      {"api": 76, "mounted": 126, "total": 174, "grid": 274, "full": 340},
+      {"api": 158, "mounted": 189, "total": 231, "grid": 300, "full": 364},
+      {"api": 122, "mounted": 189, "total": 226, "grid": 313, "full": 377},
+      {"api": 114, "mounted": 151, "total": 183, "grid": 284, "full": 350},
+      {"api": 99, "mounted": 161, "total": 204, "grid": 287, "full": 354},
+      {"api": 110, "mounted": 175, "total": 219, "grid": 302, "full": 370}
+    ]
+  },
+  "historyAndGallery": {
+    "viewport": [1366, 768],
+    "jobs": 10000,
+    "srcImages": 10000,
+    "dstImages": 3,
+    "visibilityEventSimulation": true,
+    "training": false,
+    "order": [
+      "before",
+      "after",
+      "after",
+      "before",
+      "before",
+      "after",
+      "after",
+      "before"
+    ],
+    "browser": [
+      "159.0.8154.113"
+    ],
+    "metrics": {
+      "queueFocusedMs": {
+        "before": [54.51, 35.27, 45.16, 37.45],
+        "after": [41.86, 50.46, 46.17, 50.01]
+      },
+      "queueStableMs": {
+        "before": [399.17, 304.43, 579.05, 301.47],
+        "after": [398.24, 168.02, 394.89, 261.95]
+      },
+      "firstSearch.ms": {
+        "before": [38.16, 33.14, 27.67, 28.8],
+        "after": [27.84, 22.36, 30, 24.84]
+      },
+      "historyTyping.ms": {
+        "before": [840.52, 668.15, 755.94, 812.71],
+        "after": [458.36, 584.49, 575.75, 622.17]
+      },
+      "historyTyping.TaskDuration": {
+        "before": [775.75, 625.71, 711.43, 755.71],
+        "after": [425.3, 556.74, 549.44, 590]
+      },
+      "historyPages.ms": {
+        "before": [199.38, 154.66, 175.43, 178.64],
+        "after": [202.46, 183.38, 187.1, 202.81]
+      },
+      "historyPages.TaskDuration": {
+        "before": [120.49, 97.04, 108.93, 117.09],
+        "after": [110.13, 112.56, 112.84, 120.8]
+      },
+      "historyReopen.ms": {
+        "before": [161.44, 117.25, 171.11, 130.63],
+        "after": [146.05, 151.14, 170.12, 177.69]
+      },
+      "historyReopen.TaskDuration": {
+        "before": [118.28, 81.63, 87.05, 89.82],
+        "after": [108.55, 113.6, 135.89, 137.54]
+      },
+      "history.heapMiB": {
+        "before": [11.22, 11.2, 11.21, 11.2],
+        "after": [11.31, 11.31, 11.32, 11.32]
+      },
+      "gallery.toFirstRequestMs": {
+        "before": [332.75, 324.68, 324.47, 328.93],
+        "after": [35.48, 34.09, 34.04, 44.52]
+      },
+      "gallery.firstMs": {
+        "before": [434.52, 437.42, 414.96, 471.82],
+        "after": [191.8, 160.35, 138.4, 218.31]
+      },
+      "gallery.ms": {
+        "before": [579.47, 589.38, 959.45, 636.16],
+        "after": [330.97, 322.83, 286.97, 371.99]
+      },
+      "gallery.TaskDuration": {
+        "before": [133.57, 149.12, 265.85, 201.92],
+        "after": [85, 120.64, 104.62, 117.04]
+      },
+      "gallery.fallbacks": {
+        "before": [0, 0, 1, 0],
+        "after": [0, 0, 0, 0]
+      },
+      "keys.focusedMs": {
+        "before": [713.68, 796.9, 797.88, 1008.28],
+        "after": [471.08, 482.8, 510.23, 655.11]
+      },
+      "keys.ms": {
+        "before": [728.67, 807.82, 809.06, 1019.75],
+        "after": [560.46, 569.63, 593.75, 739.69]
+      },
+      "keys.TaskDuration": {
+        "before": [690.06, 775.44, 787.63, 999.67],
+        "after": [479.99, 486.44, 524.19, 672.08]
+      },
+      "keys.annotations": {
+        "before": [60, 60, 60, 60],
+        "after": [2, 2, 1, 1]
+      },
+      "keys.originals": {
+        "before": [60, 60, 60, 60],
+        "after": [2, 2, 1, 1]
+      },
+      "pageDown.focusedMs": {
+        "before": [1112.12, 919.19, 1005.78, 1527.31],
+        "after": [1102.43, 922.41, 986.67, 1011.4]
+      },
+      "pageDown.ms": {
+        "before": [1131.71, 935.52, 1021.91, 1549.79],
+        "after": [1122.84, 950.57, 1027.99, 1056.8]
+      },
+      "pageDown.TaskDuration": {
+        "before": [463.7, 367.6, 413.8, 481.22],
+        "after": [318.3, 334.55, 369.04, 429.41]
+      },
+      "pageDown.pageBytes": {
+        "before": [5181144, 5181144, 5181144, 5181144],
+        "after": [2878410, 2878410, 2878410, 2878410]
+      },
+      "pageDown.fallbacks": {
+        "before": [0, 0, 0, 1],
+        "after": [0, 0, 0, 0]
+      },
+      "pageDown.quarantine": {
+        "before": [5, 5, 5, 5],
+        "after": [0, 0, 0, 0]
+      },
+      "withRecovery.focusedMs": {
+        "before": [3017.42, 1948.59, 1745.93, 1892.6],
+        "after": [998.86, 913.47, 893.25, 1002.25]
+      },
+      "withRecovery.ms": {
+        "before": [3039.16, 1974.7, 1764.82, 1908.81],
+        "after": [1035.72, 942.53, 918.58, 1031.2]
+      },
+      "withRecovery.pageBytes": {
+        "before": [4029782, 4029782, 4029782, 4029782],
+        "after": [2302733, 2302733, 2302733, 2302733]
+      },
+      "withRecovery.fallbacks": {
+        "before": [0, 1, 0, 0],
+        "after": [0, 0, 0, 0]
+      },
+      "withRecovery.quarantine": {
+        "before": [4, 4, 4, 4],
+        "after": [0, 0, 0, 0]
+      },
+      "paced.focusedMs": {
+        "before": [2395.35, 1637.12, 1894.31, 1723.89],
+        "after": [218.69, 186.34, 198.72, 180.22]
+      },
+      "paced.ms": {
+        "before": [4675.1, 3929.92, 4178.35, 4006.62],
+        "after": [2548.98, 2521.49, 2508.14, 2492.88]
+      },
+      "paced.pageBytes": {
+        "before": [4605452, 4605452, 4605452, 4605452],
+        "after": [2302970, 2302970, 2302970, 2302970]
+      },
+      "paced.fallbacks": {
+        "before": [0, 0, 0, 1],
+        "after": [0, 0, 0, 0]
+      },
+      "switch.ms": {
+        "before": [1082.83, 764.5, 930.59, 759.47],
+        "after": [465.18, 430.47, 341.42, 344.09]
+      },
+      "switch.TaskDuration": {
+        "before": [554.29, 405.24, 502.93, 346.82],
+        "after": [368.37, 330.56, 259.43, 244.87]
+      },
+      "switch.fallbacks": {
+        "before": [1, 1, 1, 1],
+        "after": [0, 0, 0, 0]
+      },
+      "gallery.heapMiB": {
+        "before": [13, 12.98, 12.96, 13.02],
+        "after": [13.07, 13.07, 13.08, 13.07]
+      },
+      "idle.operations": {
+        "before": [8, 9, 8, 8],
+        "after": [2, 2, 2, 2]
+      },
+      "idle.health": {
+        "before": [1, 2, 1, 1],
+        "after": [2, 1, 2, 2]
+      },
+      "idle.jobs": {
+        "before": [1, 2, 2, 1],
+        "after": [2, 1, 2, 2]
+      },
+      "idle.telemetry": {
+        "before": [2, 2, 2, 2],
+        "after": [2, 2, 2, 2]
+      },
+      "idle.operationBytes": {
+        "before": [255280, 287190, 255280, 255280],
+        "after": [63820, 63820, 63820, 63820]
+      },
+      "hidden.operations": {
+        "before": [9, 8, 9, 9],
+        "after": [0, 0, 0, 0]
+      },
+      "hidden.health": {
+        "before": [1, 1, 1, 1],
+        "after": [1, 1, 1, 1]
+      },
+      "hidden.jobs": {
+        "before": [1, 1, 1, 1],
+        "after": [1, 1, 1, 1]
+      },
+      "hidden.telemetry": {
+        "before": [2, 2, 3, 2],
+        "after": [0, 0, 0, 0]
+      },
+      "hidden.operationBytes": {
+        "before": [287190, 255280, 287190, 287190],
+        "after": [0, 0, 0, 0]
+      },
+      "returnToTabMs": {
+        "before": [1252.54, 273.62, 2894.48, 1988.27],
+        "after": [13.96, 3.52, 2.07, 2.18]
+      },
+      "pythonPeakMiB": {
+        "before": [173.03, 168.61, 164.96, 183.4],
+        "after": [173.31, 163.99, 157.33, 185.9]
+      },
+      "mediaPeakMiB": {
+        "before": [4.46, 5.23, 0, 16.71],
+        "after": [11.7, 15.84, 6.12, 11.55]
+      },
+      "historyRun.ms": {
+        "before": [2048.4, 1728.7, 2049.49, 1934.85],
+        "after": [2153.48, 1872.64, 2291.94, 2033.83]
+      },
+      "historyRun.TaskDuration": {
+        "before": [1246.92, 1145.59, 1427.34, 1237.6],
+        "after": [1247.4, 1205.62, 1553.81, 1299.45]
+      },
+      "historyRun.typicalBatchMs": {
+        "before": [201.53, 169.06, 197.54, 191.99],
+        "after": [214.87, 184.28, 224.75, 202.3]
+      },
+      "historyRun.slowestBatchMs": {
+        "before": [241.8, 204.22, 233.21, 216.93],
+        "after": [250.45, 232.78, 266.73, 262.5]
+      },
+      "historyRun.stalls": {
+        "before": [0, 0, 0, 0],
+        "after": [0, 0, 0, 0]
+      },
+      "historyRun.ScriptDuration": {
+        "before": [300.01, 272.5, 505.19, 288.96],
+        "after": [307.18, 288.42, 555.77, 305.81]
+      },
+      "historyRun.LayoutDuration": {
+        "before": [105.47, 107.02, 116.42, 114.98],
+        "after": [116.16, 115.19, 123.12, 122.57]
+      },
+      "historyRun.RecalcStyleDuration": {
+        "before": [85.8, 80.45, 86.22, 86.38],
+        "after": [62.35, 60.41, 62.92, 63.7]
+      }
+    },
+    "batchesMs": {
+      "before": [
+        [206.05, 206.16, 183.38, 179.47, 197.01, 223.7, 241.8, 224.02, 179.22, 196.63],
+        [183.26, 187.11, 154.01, 158.63, 162.37, 175.08, 178.96, 204.22, 163.03, 153.45],
+        [174.7, 195.65, 187.4, 179.35, 191.8, 199.43, 229.73, 233.21, 228.95, 220.85],
+        [176.39, 178.24, 191.5, 208.39, 212.45, 192.48, 199.02, 216.93, 178.69, 171.84]
+      ],
+      "after": [
+        [201.47, 219.38, 197.08, 214.52, 215.22, 228.56, 174.26, 250.45, 237.66, 205.71],
+        [184.92, 174.39, 169.99, 165.77, 206.18, 232.78, 187.87, 183.65, 170.03, 187.77],
+        [200.46, 204.38, 191.28, 208.18, 220.66, 246.15, 228.84, 250.28, 266.24, 266.73],
+        [175.05, 166.37, 171.31, 187.14, 221.56, 262.5, 195.97, 208.63, 219.87, 216.41]
+      ]
+    }
+  },
+  "queueProbe": {
+    "jobs": 10000,
+    "viewport": [1366, 768],
+    "warmupPerBlock": 10,
+    "samplesPerBlock": 120,
+    "description": "Alternating isolated TaskQueue with one parameter per ended job in the same Chrome page, no network, transitions disabled. Next-page click to first-row layout including range and task ID check, excluding paint. Times in milliseconds.",
+    "blocks": [
+      {
+        "revision": "before",
+        "median": 2.9,
+        "p95": 4.1,
+        "max": 6.7
+      },
+      {
+        "revision": "after",
+        "median": 2.6,
+        "p95": 3.4,
+        "max": 3.7
+      },
+      {
+        "revision": "after",
+        "median": 2.7,
+        "p95": 3.3,
+        "max": 5.9
+      },
+      {
+        "revision": "before",
+        "median": 2.5,
+        "p95": 3.5,
+        "max": 4
+      },
+      {
+        "revision": "after",
+        "median": 2.5,
+        "p95": 3.7,
+        "max": 4.1
+      },
+      {
+        "revision": "before",
+        "median": 2.7,
+        "p95": 3.8,
+        "max": 7.3
+      },
+      {
+        "revision": "before",
+        "median": 2.6,
+        "p95": 3.4,
+        "max": 7.9
+      },
+      {
+        "revision": "after",
+        "median": 2.6,
+        "p95": 3.5,
+        "max": 3.8
+      },
+      {
+        "revision": "before",
+        "median": 2.8,
+        "p95": 3.8,
+        "max": 4.3
+      },
+      {
+        "revision": "after",
+        "median": 2.3,
+        "p95": 2.5,
+        "max": 3.3
+      },
+      {
+        "revision": "after",
+        "median": 2.2,
+        "p95": 2.5,
+        "max": 2.7
+      },
+      {
+        "revision": "before",
+        "median": 2.6,
+        "p95": 3.8,
+        "max": 7
+      },
+      {
+        "revision": "after",
+        "median": 2.3,
+        "p95": 3,
+        "max": 4.7
+      },
+      {
+        "revision": "before",
+        "median": 2.6,
+        "p95": 3.8,
+        "max": 6
+      },
+      {
+        "revision": "before",
+        "median": 2.55,
+        "p95": 3.8,
+        "max": 6.3
+      },
+      {
+        "revision": "after",
+        "median": 2.5,
+        "p95": 3.8,
+        "max": 6.6
+      }
+    ],
+    "before": {
+      "samples": 960,
+      "median": 2.7,
+      "p95": 3.8,
+      "mean": 2.776,
+      "countsByMs": {
+        "2": 45,
+        "3": 56,
+        "4": 10,
+        "5": 1,
+        "6": 1,
+        "7": 1,
+        "1.5": 1,
+        "1.6": 1,
+        "1.7": 10,
+        "1.8": 12,
+        "1.9": 23,
+        "2.1": 28,
+        "2.2": 36,
+        "2.3": 41,
+        "2.4": 59,
+        "2.5": 88,
+        "2.6": 101,
+        "2.7": 82,
+        "2.8": 77,
+        "2.9": 75,
+        "3.1": 47,
+        "3.2": 34,
+        "3.3": 23,
+        "3.4": 21,
+        "3.5": 18,
+        "3.6": 15,
+        "3.7": 4,
+        "3.8": 17,
+        "3.9": 9,
+        "4.1": 5,
+        "4.2": 4,
+        "4.3": 3,
+        "4.5": 1,
+        "4.6": 1,
+        "4.7": 1,
+        "5.1": 1,
+        "5.2": 1,
+        "5.3": 1,
+        "5.4": 1,
+        "5.8": 1,
+        "6.3": 1,
+        "6.7": 1,
+        "7.3": 1,
+        "7.9": 1
+      }
+    },
+    "after": {
+      "samples": 960,
+      "median": 2.4,
+      "p95": 3.5,
+      "mean": 2.55,
+      "countsByMs": {
+        "2": 39,
+        "3": 40,
+        "4": 2,
+        "1.6": 4,
+        "1.7": 2,
+        "1.8": 9,
+        "1.9": 11,
+        "2.1": 76,
+        "2.2": 127,
+        "2.3": 129,
+        "2.4": 103,
+        "2.5": 96,
+        "2.6": 62,
+        "2.7": 56,
+        "2.8": 40,
+        "2.9": 40,
+        "3.1": 31,
+        "3.2": 17,
+        "3.3": 14,
+        "3.4": 11,
+        "3.5": 14,
+        "3.6": 8,
+        "3.7": 11,
+        "3.8": 6,
+        "4.1": 2,
+        "4.2": 1,
+        "4.3": 1,
+        "4.4": 3,
+        "4.5": 1,
+        "4.7": 1,
+        "4.9": 1,
+        "5.9": 1,
+        "6.6": 1
+      }
+    }
+  },
+  "thumbnailStartupProbe": {
+    "traces": {
+      "before": [
+        {"delay": 0, "warmTime": 368, "clickSinceWarm": 321, "clickToRequest": 43, "waitingForWorker": 4, "firstApi": 89, "mounted": 170, "total": 212, "grid": 378, "full": 427, "afterReady": 85},
+        {"delay": 600, "warmTime": 344, "clickSinceWarm": 862, "clickToRequest": 223, "waitingForWorker": 0, "firstApi": 66, "mounted": 314, "total": 353, "grid": 456, "full": 519, "afterReady": 66},
+        {"delay": 0, "warmTime": 430, "clickSinceWarm": 309, "clickToRequest": 62, "waitingForWorker": 59, "firstApi": 126, "mounted": 207, "total": 251, "grid": 349, "full": 433, "afterReady": 67},
+        {"delay": 600, "warmTime": 419, "clickSinceWarm": 900, "clickToRequest": 220, "waitingForWorker": 0, "firstApi": 59, "mounted": 311, "total": 357, "grid": 457, "full": 524, "afterReady": 59},
+        {"delay": 0, "warmTime": 449, "clickSinceWarm": 306, "clickToRequest": 52, "waitingForWorker": 91, "firstApi": 152, "mounted": 221, "total": 254, "grid": 370, "full": 437, "afterReady": 61},
+        {"delay": 600, "warmTime": 386, "clickSinceWarm": 895, "clickToRequest": 222, "waitingForWorker": 0, "firstApi": 57, "mounted": 301, "total": 346, "grid": 430, "full": 496, "afterReady": 57},
+        {"delay": 0, "warmTime": 343, "clickSinceWarm": 267, "clickToRequest": 50, "waitingForWorker": 26, "firstApi": 87, "mounted": 159, "total": 207, "grid": 323, "full": 390, "afterReady": 61},
+        {"delay": 600, "warmTime": 367, "clickSinceWarm": 876, "clickToRequest": 225, "waitingForWorker": 0, "firstApi": 69, "mounted": 319, "total": 383, "grid": 483, "full": 549, "afterReady": 69},
+        {"delay": 0, "warmTime": 346, "clickSinceWarm": 274, "clickToRequest": 56, "waitingForWorker": 16, "firstApi": 80, "mounted": 165, "total": 208, "grid": 311, "full": 391, "afterReady": 64},
+        {"delay": 600, "warmTime": 435, "clickSinceWarm": 925, "clickToRequest": 227, "waitingForWorker": 0, "firstApi": 68, "mounted": 316, "total": 355, "grid": 456, "full": 522, "afterReady": 68},
+        {"delay": 600, "warmTime": 466, "clickSinceWarm": 957, "clickToRequest": 220, "waitingForWorker": 0, "firstApi": 74, "mounted": 319, "total": 357, "grid": 540, "full": 607, "afterReady": 74},
+        {"delay": 0, "warmTime": 365, "clickSinceWarm": 288, "clickToRequest": 51, "waitingForWorker": 26, "firstApi": 87, "mounted": 146, "total": 194, "grid": 293, "full": 360, "afterReady": 61},
+        {"delay": 600, "warmTime": 386, "clickSinceWarm": 918, "clickToRequest": 221, "waitingForWorker": 0, "firstApi": 64, "mounted": 295, "total": 339, "grid": 457, "full": 523, "afterReady": 64},
+        {"delay": 0, "warmTime": 385, "clickSinceWarm": 284, "clickToRequest": 50, "waitingForWorker": 51, "firstApi": 118, "mounted": 187, "total": 233, "grid": 351, "full": 416, "afterReady": 67},
+        {"delay": 600, "warmTime": 356, "clickSinceWarm": 870, "clickToRequest": 225, "waitingForWorker": 0, "firstApi": 54, "mounted": 301, "total": 350, "grid": 450, "full": 517, "afterReady": 54},
+        {"delay": 0, "warmTime": 328, "clickSinceWarm": 267, "clickToRequest": 51, "waitingForWorker": 10, "firstApi": 69, "mounted": 154, "total": 194, "grid": 298, "full": 377, "afterReady": 59},
+        {"delay": 600, "warmTime": 349, "clickSinceWarm": 868, "clickToRequest": 215, "waitingForWorker": 0, "firstApi": 71, "mounted": 325, "total": 358, "grid": 490, "full": 574, "afterReady": 71},
+        {"delay": 0, "warmTime": 514, "clickSinceWarm": 307, "clickToRequest": 78, "waitingForWorker": 129, "firstApi": 184, "mounted": 287, "total": 335, "grid": 418, "full": 485, "afterReady": 55},
+        {"delay": 600, "warmTime": 324, "clickSinceWarm": 862, "clickToRequest": 225, "waitingForWorker": 0, "firstApi": 63, "mounted": 317, "total": 366, "grid": 471, "full": 549, "afterReady": 63},
+        {"delay": 0, "warmTime": 357, "clickSinceWarm": 293, "clickToRequest": 39, "waitingForWorker": 25, "firstApi": 81, "mounted": 129, "total": 177, "grid": 292, "full": 359, "afterReady": 56}
+      ],
+      "after": [
+        {"delay": 0, "warmTime": 451, "clickSinceWarm": 347, "clickToRequest": 18, "waitingForWorker": 86, "firstApi": 160, "mounted": 199, "total": 235, "grid": 369, "full": 435, "afterReady": 74},
+        {"delay": 600, "warmTime": 361, "clickSinceWarm": 867, "clickToRequest": 17, "waitingForWorker": 0, "firstApi": 62, "mounted": 98, "total": 145, "grid": 245, "full": 312, "afterReady": 62},
+        {"delay": 0, "warmTime": 327, "clickSinceWarm": 268, "clickToRequest": 13, "waitingForWorker": 46, "firstApi": 105, "mounted": 136, "total": 180, "grid": 281, "full": 346, "afterReady": 59},
+        {"delay": 600, "warmTime": 393, "clickSinceWarm": 876, "clickToRequest": 26, "waitingForWorker": 0, "firstApi": 70, "mounted": 115, "total": 164, "grid": 262, "full": 329, "afterReady": 70},
+        {"delay": 0, "warmTime": 353, "clickSinceWarm": 256, "clickToRequest": 12, "waitingForWorker": 85, "firstApi": 144, "mounted": 185, "total": 227, "grid": 328, "full": 395, "afterReady": 59},
+        {"delay": 600, "warmTime": 429, "clickSinceWarm": 889, "clickToRequest": 15, "waitingForWorker": 0, "firstApi": 65, "mounted": 94, "total": 128, "grid": 242, "full": 309, "afterReady": 65},
+        {"delay": 0, "warmTime": 372, "clickSinceWarm": 251, "clickToRequest": 10, "waitingForWorker": 111, "firstApi": 172, "mounted": 217, "total": 260, "grid": 361, "full": 427, "afterReady": 61},
+        {"delay": 600, "warmTime": 455, "clickSinceWarm": 930, "clickToRequest": 21, "waitingForWorker": 0, "firstApi": 63, "mounted": 103, "total": 146, "grid": 228, "full": 295, "afterReady": 63},
+        {"delay": 0, "warmTime": 347, "clickSinceWarm": 297, "clickToRequest": 12, "waitingForWorker": 38, "firstApi": 99, "mounted": 153, "total": 199, "grid": 287, "full": 349, "afterReady": 61},
+        {"delay": 600, "warmTime": 358, "clickSinceWarm": 896, "clickToRequest": 20, "waitingForWorker": 0, "firstApi": 66, "mounted": 127, "total": 164, "grid": 290, "full": 364, "afterReady": 66},
+        {"delay": 600, "warmTime": 405, "clickSinceWarm": 937, "clickToRequest": 20, "waitingForWorker": 0, "firstApi": 91, "mounted": 161, "total": 204, "grid": 387, "full": 454, "afterReady": 91},
+        {"delay": 0, "warmTime": 397, "clickSinceWarm": 298, "clickToRequest": 15, "waitingForWorker": 84, "firstApi": 140, "mounted": 198, "total": 232, "grid": 337, "full": 416, "afterReady": 56},
+        {"delay": 600, "warmTime": 384, "clickSinceWarm": 885, "clickToRequest": 22, "waitingForWorker": 0, "firstApi": 70, "mounted": 126, "total": 162, "grid": 278, "full": 346, "afterReady": 70},
+        {"delay": 0, "warmTime": 358, "clickSinceWarm": 273, "clickToRequest": 23, "waitingForWorker": 62, "firstApi": 124, "mounted": 178, "total": 210, "grid": 294, "full": 360, "afterReady": 62},
+        {"delay": 600, "warmTime": 370, "clickSinceWarm": 915, "clickToRequest": 28, "waitingForWorker": 0, "firstApi": 71, "mounted": 122, "total": 164, "grid": 282, "full": 347, "afterReady": 71},
+        {"delay": 0, "warmTime": 363, "clickSinceWarm": 275, "clickToRequest": 14, "waitingForWorker": 74, "firstApi": 136, "mounted": 169, "total": 213, "grid": 332, "full": 396, "afterReady": 62},
+        {"delay": 600, "warmTime": 484, "clickSinceWarm": 931, "clickToRequest": 29, "waitingForWorker": 0, "firstApi": 72, "mounted": 124, "total": 167, "grid": 271, "full": 334, "afterReady": 72},
+        {"delay": 0, "warmTime": 395, "clickSinceWarm": 299, "clickToRequest": 24, "waitingForWorker": 72, "firstApi": 131, "mounted": 173, "total": 212, "grid": 312, "full": 378, "afterReady": 59},
+        {"delay": 600, "warmTime": 336, "clickSinceWarm": 887, "clickToRequest": 24, "waitingForWorker": 0, "firstApi": 60, "mounted": 129, "total": 174, "grid": 274, "full": 341, "afterReady": 60},
+        {"delay": 0, "warmTime": 345, "clickSinceWarm": 270, "clickToRequest": 30, "waitingForWorker": 45, "firstApi": 101, "mounted": 152, "total": 200, "grid": 284, "full": 350, "afterReady": 56}
+      ]
+    },
+    "stats": {
+      "before": [
+        {
+          "n": 10,
+          "waited": 10,
+          "delay": 0,
+          "warmTime": 366.5,
+          "clickSinceWarm": 290.5,
+          "clickToRequest": 51,
+          "waitingForWorker": 26,
+          "firstApi": 88,
+          "mounted": 167.5,
+          "total": 210,
+          "grid": 336,
+          "full": 403.5,
+          "afterReady": 61
+        },
+        {
+          "n": 10,
+          "waited": 0,
+          "delay": 600,
+          "warmTime": 376.5,
+          "clickSinceWarm": 885.5,
+          "clickToRequest": 222.5,
+          "waitingForWorker": 0,
+          "firstApi": 65,
+          "mounted": 315,
+          "total": 356,
+          "grid": 457,
+          "full": 523.5,
+          "afterReady": 65
+        }
+      ],
+      "after": [
+        {
+          "n": 10,
+          "waited": 10,
+          "delay": 0,
+          "warmTime": 360.5,
+          "clickSinceWarm": 274,
+          "clickToRequest": 14.5,
+          "waitingForWorker": 73,
+          "firstApi": 133.5,
+          "mounted": 175.5,
+          "total": 212.5,
+          "grid": 320,
+          "full": 386.5,
+          "afterReady": 60
+        },
+        {
+          "n": 10,
+          "waited": 0,
+          "delay": 600,
+          "warmTime": 388.5,
+          "clickSinceWarm": 892.5,
+          "clickToRequest": 21.5,
+          "waitingForWorker": 0,
+          "firstApi": 68,
+          "mounted": 123,
+          "total": 164,
+          "grid": 272.5,
+          "full": 337.5,
+          "afterReady": 68
+        }
+      ]
+    },
+    "order": [
+      "before",
+      "after",
+      "after",
+      "before"
+    ],
+    "trialsPerBlock": 10,
+    "clickDelayMs": [0, 600],
+    "description": "Each block alternates 0 and 600 ms after the online indicator. Blocks 3 and 4 start with 600 ms. All timings in milliseconds. waitingForWorker = max(0, worker ready - first request start). afterReady = firstApi - waitingForWorker."
+  },
+  "facesetPack": {
+    "samplePeriodMs": 80,
+    "alwaysKeepOriginals": true,
+    "syntheticTemplatePixels": 256,
+    "order": [
+      "before,3,pak",
+      "before,128,zip",
+      "before,500,pak",
+      "after,500,pak",
+      "after,128,zip",
+      "after,3,pak",
+      "after,3,pak",
+      "after,128,zip",
+      "after,500,pak",
+      "before,500,pak",
+      "before,128,zip",
+      "before,3,pak",
+      "before,3,pak",
+      "before,128,zip",
+      "before,500,pak",
+      "after,500,pak",
+      "after,128,zip",
+      "after,3,pak",
+      "after,3,pak",
+      "after,128,zip",
+      "after,500,pak",
+      "before,500,pak",
+      "before,128,zip",
+      "before,3,pak"
+    ],
+    "cases": [
+      {
+        "count": 3,
+        "ext": "pak",
+        "namesAndContent": "720605e2ee213ba485b0298b67ee0331a356d6eb15fe8d0e9ff6f936e0859e41",
+        "configSha": "78d44593f167896721d70269b9adfe0c115939406e8a7e6a326bfd9e66515f82",
+        "archiveSha256": "99994f34599bda7fb36bde56c05ff59d4d498fda1ff3301da0e9ea622fac2c66",
+        "promptMs": {
+          "before": [15985.1, 1567.1, 1519.2, 1473.4],
+          "after": [698.3, 503.3, 543.1, 589.7]
+        },
+        "totalMs": {
+          "before": [16471.6, 1683.8, 1647.6, 1564.1],
+          "after": [1075.1, 562.2, 611.8, 663]
+        },
+        "peakMiB": {
+          "before": [195.89, 196.67, 196.6, 196.26],
+          "after": [53.7, 53.76, 53.83, 53.88]
+        },
+        "peakProcesses": {
+          "before": [5, 5, 5, 5],
+          "after": [2, 2, 2, 2]
+        }
+      },
+      {
+        "count": 128,
+        "ext": "zip",
+        "namesAndContent": "57a08d9bcdd576cd9ad075ddab1fd49ccb33251cdd69f384a9e5aa5017383c17",
+        "configSha": "1dfe0cbc1882ae230694c1eef552ca43dbd919c13b74121c88936e16bc42630c",
+        "promptMs": {
+          "before": [11011.4, 2074.6, 2582.8, 1612.2],
+          "after": [1700.8, 1332.6, 1768.2, 1673.9]
+        },
+        "totalMs": {
+          "before": [11296.9, 2183.6, 2656.6, 1720.5],
+          "after": [1753.6, 1408.9, 1868.6, 1774.2]
+        },
+        "peakMiB": {
+          "before": [435.39, 435.86, 434.39, 432.8],
+          "after": [57.12, 57.27, 56.91, 57.23]
+        },
+        "peakProcesses": {
+          "before": [10, 10, 10, 10],
+          "after": [2, 2, 2, 2]
+        }
+      },
+      {
+        "count": 500,
+        "ext": "pak",
+        "namesAndContent": "505fa6642f1dcca05d078644fdf6372875f4c6f1c0555142823e1f73019d9c9f",
+        "configSha": "f2084a9bb672d5b75a58614ddc3ba155a4510a720df67efc145af57e9c3a701a",
+        "archiveSha256": "b21f148061149aad7950d4f7dc04fb25c7cdff5d352e343e894a045e126fd6a6",
+        "promptMs": {
+          "before": [4243.9, 3580.9, 2567.2, 2415.5],
+          "after": [2991.3, 2505.8, 2609, 2334]
+        },
+        "totalMs": {
+          "before": [4350.5, 3811.2, 2668.4, 2520.4],
+          "after": [3093, 2611.3, 2688.2, 2422]
+        },
+        "peakMiB": {
+          "before": [436.7, 436.92, 436.27, 436.23],
+          "after": [429.61, 430, 429.11, 428.95]
+        },
+        "peakProcesses": {
+          "before": [10, 10, 10, 10],
+          "after": [10, 10, 10, 10]
+        }
+      }
+    ]
+  },
+  "development": {
+    "beforeQueueDisclosure": {
+      "snapshot": "7f48e5789d7f117a24ba3f902efd9456249531d85d6dabde85b959e6b967caf1",
+      "productionBuild": "6b99f52dbea6018637ea63fca37a90308a4c72efd2cdb3764d59bba5b2521bb8",
+      "metrics": {
+        "order": [
+          "before",
+          "after",
+          "after",
+          "before",
+          "before",
+          "after",
+          "after",
+          "before"
+        ],
+        "browser": [
+          "159.0.8154.113"
+        ],
+        "metrics": {
+          "queueFocusedMs": {
+            "before": [198.57, 119.07, 53.78, 45.63],
+            "after": [70.93, 40.73, 74.03, 53.2]
+          },
+          "queueStableMs": {
+            "before": [476.7, 725.86, 311.37, 295.91],
+            "after": [382.49, 362.71, 446.14, 383.14]
+          },
+          "firstSearch.ms": {
+            "before": [38.75, 44.35, 39.2, 74.73],
+            "after": [52.27, 56.34, 39.65, 44.46]
+          },
+          "historyTyping.ms": {
+            "before": [495.81, 554.47, 791.33, 716.38],
+            "after": [506.82, 548.46, 587.96, 292.47]
+          },
+          "historyTyping.TaskDuration": {
+            "before": [405.18, 468.92, 642.7, 476.05],
+            "after": [346.5, 412.17, 420.36, 171.13]
+          },
+          "historyPages.ms": {
+            "before": [142.36, 160.74, 228.4, 175.45],
+            "after": [254.12, 259.35, 243.18, 177.17]
+          },
+          "historyPages.TaskDuration": {
+            "before": [75.72, 83.65, 105.1, 79.2],
+            "after": [124.84, 134.33, 127.34, 95.02]
+          },
+          "historyReopen.ms": {
+            "before": [168.88, 125.74, 203.99, 237.18],
+            "after": [203.11, 221.59, 226.44, 166.46]
+          },
+          "historyReopen.TaskDuration": {
+            "before": [98.34, 70.52, 109.64, 124.43],
+            "after": [124.55, 131.79, 130.89, 99.85]
+          },
+          "history.heapMiB": {
+            "before": [11.18, 11.18, 11.21, 11.21],
+            "after": [11.28, 11.28, 11.27, 11.27]
+          },
+          "gallery.toFirstRequestMs": {
+            "before": [333.29, 326.44, 327.26, 341.98],
+            "after": [46.49, 49.09, 47.68, 42.62]
+          },
+          "gallery.firstMs": {
+            "before": [460.19, 428.23, 456.14, 486.16],
+            "after": [139.3, 162.59, 168.8, 147.15]
+          },
+          "gallery.ms": {
+            "before": [657.09, 615.6, 651.42, 685.54],
+            "after": [352.34, 336.04, 363.01, 362.27]
+          },
+          "gallery.TaskDuration": {
+            "before": [121.52, 105.6, 164.78, 147.57],
+            "after": [113.6, 125.75, 133.64, 94.55]
+          },
+          "gallery.fallbacks": {
+            "before": [0, 0, 0, 0],
+            "after": [0, 0, 0, 0]
+          },
+          "keys.focusedMs": {
+            "before": [947.19, 746.28, 1053.1, 999.24],
+            "after": [138.14, 154.52, 170.13, 116.64]
+          },
+          "keys.ms": {
+            "before": [967.74, 802.22, 1119.87, 1042.53],
+            "after": [254.22, 250.51, 280.46, 208.37]
+          },
+          "keys.TaskDuration": {
+            "before": [716, 647.75, 981.1, 892.18],
+            "after": [90.9, 104.35, 100.9, 61.74]
+          },
+          "keys.annotations": {
+            "before": [60, 60, 60, 60],
+            "after": [1, 1, 1, 2]
+          },
+          "keys.originals": {
+            "before": [60, 60, 60, 60],
+            "after": [1, 1, 1, 2]
+          },
+          "pageDown.focusedMs": {
+            "before": [1161.52, 1011.66, 1243.49, 1463.39],
+            "after": [1003.45, 1116.33, 1046.4, 909.3]
+          },
+          "pageDown.ms": {
+            "before": [1205.18, 1062.06, 1293.95, 1528],
+            "after": [1062.56, 1176.05, 1121.12, 963.88]
+          },
+          "pageDown.TaskDuration": {
+            "before": [415.87, 377.12, 449.5, 601.04],
+            "after": [315.27, 348.15, 315.3, 252.23]
+          },
+          "pageDown.pageBytes": {
+            "before": [5181144, 5181144, 5181144, 5181144],
+            "after": [2878410, 2878410, 2878410, 2878410]
+          },
+          "pageDown.fallbacks": {
+            "before": [0, 0, 0, 0],
+            "after": [0, 0, 0, 0]
+          },
+          "pageDown.quarantine": {
+            "before": [5, 5, 5, 5],
+            "after": [0, 0, 0, 0]
+          },
+          "withRecovery.focusedMs": {
+            "before": [3912.1, 1980.08, 3309.16, 3023.41],
+            "after": [1145.52, 955.74, 738.04, 911.52]
+          },
+          "withRecovery.ms": {
+            "before": [3963.84, 2040.04, 3372.58, 3072.36],
+            "after": [1207.12, 1002.37, 793.27, 980.27]
+          },
+          "withRecovery.pageBytes": {
+            "before": [4029782, 4029782, 4029782, 4029782],
+            "after": [2302733, 2302733, 2302733, 2302733]
+          },
+          "withRecovery.fallbacks": {
+            "before": [0, 0, 0, 0],
+            "after": [0, 0, 0, 0]
+          },
+          "withRecovery.quarantine": {
+            "before": [4, 4, 4, 4],
+            "after": [0, 0, 0, 0]
+          },
+          "paced.focusedMs": {
+            "before": [3764.52, 2656.95, 2424.35, 2736],
+            "after": [210.33, 231.53, 188.72, 149.96]
+          },
+          "paced.ms": {
+            "before": [6131.9, 5017.26, 4730.69, 5087.31],
+            "after": [2650.41, 2596.74, 2583.83, 2532.39]
+          },
+          "paced.pageBytes": {
+            "before": [4605452, 4605452, 4605452, 4605452],
+            "after": [2302970, 2302970, 2302970, 2302970]
+          },
+          "paced.fallbacks": {
+            "before": [0, 1, 0, 0],
+            "after": [0, 0, 0, 0]
+          },
+          "switch.ms": {
+            "before": [1260.06, 1160.35, 862.33, 1395.08],
+            "after": [346.95, 549.27, 446.35, 479.4]
+          },
+          "switch.TaskDuration": {
+            "before": [345.44, 462.87, 300.81, 376.31],
+            "after": [201.79, 324.86, 264.66, 307.58]
+          },
+          "switch.fallbacks": {
+            "before": [1, 1, 1, 1],
+            "after": [0, 0, 0, 0]
+          },
+          "gallery.heapMiB": {
+            "before": [12.99, 13, 13, 13],
+            "after": [13.03, 13.02, 13.01, 13.01]
+          },
+          "idle.operations": {
+            "before": [8, 8, 8, 8],
+            "after": [2, 2, 2, 2]
+          },
+          "idle.health": {
+            "before": [1, 1, 1, 2],
+            "after": [2, 2, 2, 1]
+          },
+          "idle.jobs": {
+            "before": [1, 1, 1, 2],
+            "after": [2, 2, 2, 1]
+          },
+          "idle.telemetry": {
+            "before": [2, 2, 2, 2],
+            "after": [2, 2, 2, 2]
+          },
+          "idle.operationBytes": {
+            "before": [255280, 255280, 255280, 255280],
+            "after": [63820, 63820, 63820, 63820]
+          },
+          "hidden.operations": {
+            "before": [9, 9, 9, 9],
+            "after": [0, 0, 0, 0]
+          },
+          "hidden.health": {
+            "before": [1, 1, 2, 1],
+            "after": [1, 1, 1, 1]
+          },
+          "hidden.jobs": {
+            "before": [1, 1, 2, 1],
+            "after": [1, 1, 1, 1]
+          },
+          "hidden.telemetry": {
+            "before": [2, 2, 3, 2],
+            "after": [0, 0, 0, 0]
+          },
+          "hidden.operationBytes": {
+            "before": [287190, 287190, 287190, 287190],
+            "after": [0, 0, 0, 0]
+          },
+          "returnToTabMs": {
+            "before": [365.82, 2205.04, 2915.9, 1380.13],
+            "after": [4.07, 2.18, 2.38, 4.7]
+          },
+          "pythonPeakMiB": {
+            "before": [196.36, 188.73, 181.35, 198.46],
+            "after": [168.84, 185.81, 169.76, 187]
+          },
+          "mediaPeakMiB": {
+            "before": [29.93, 17.68, 13.85, 24.62],
+            "after": [23.76, 11.95, 15.57, 26.66]
+          },
+          "historyRun.ms": {
+            "before": [2380.15, 1797.42, 2404.38, 2613.89],
+            "after": [2788.6, 2753.26, 2744.48, 2062.63]
+          },
+          "historyRun.TaskDuration": {
+            "before": [1188.79, 1022.27, 1282.12, 1261.22],
+            "after": [1390.73, 1405.78, 1505.28, 1171.79]
+          },
+          "historyRun.typicalBatchMs": {
+            "before": [225.56, 174.91, 233.17, 239.8],
+            "after": [265.79, 265.47, 266.83, 206.25]
+          },
+          "historyRun.slowestBatchMs": {
+            "before": [349.92, 220.99, 286.57, 419.36],
+            "after": [316.51, 304.68, 305.42, 233.1]
+          },
+          "historyRun.stalls": {
+            "before": [0, 0, 0, 0],
+            "after": [0, 0, 0, 0]
+          },
+          "historyRun.ScriptDuration": {
+            "before": [305.3, 291.67, 297.18, 288.62],
+            "after": [317.34, 333.61, 359.35, 373.92]
+          },
+          "historyRun.LayoutDuration": {
+            "before": [101.06, 92.82, 109.77, 103.28],
+            "after": [122.76, 117.39, 131.34, 98.92]
+          },
+          "historyRun.RecalcStyleDuration": {
+            "before": [81.13, 73.97, 91.79, 88.62],
+            "after": [96.34, 93.91, 104.98, 82.19]
+          }
+        },
+        "batchesMs": {
+          "before": [
+            [163.37, 166.76, 183.23, 217.37, 199.27, 233.74, 267.17, 252.12, 313.96, 349.92],
+            [130.15, 149.93, 167.2, 182.62, 183.39, 220.99, 163.94, 185.36, 214.25, 165.44],
+            [228.8, 233.68, 200.13, 199.71, 217.38, 232.65, 250.15, 286.57, 247.58, 265.77],
+            [163.63, 210.33, 209.17, 299.13, 298.43, 233.04, 284.45, 419.36, 246.56, 219]
+          ],
+          "after": [
+            [251.5, 249.81, 302.33, 281.88, 266.36, 316.51, 310.3, 255.86, 251.42, 265.22],
+            [270.48, 249.24, 251.19, 265.55, 304.68, 295.51, 301.77, 264.48, 251.82, 265.39],
+            [260.7, 267.21, 266.42, 250.21, 266.45, 305.42, 294.44, 251.6, 281.48, 273.19],
+            [195.12, 216.87, 183.35, 183.03, 170.42, 195.81, 216.73, 216.69, 217.13, 233.1]
+          ]
+        }
+      },
+      "thumbnailRuns": {
+        "viewport": [1440, 1100],
+        "order": [
+          "before",
+          "after",
+          "after",
+          "before"
+        ],
+        "trialsPerBlock": 10,
+        "sha256ByBlock": [
+          "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b",
+          "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b",
+          "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b",
+          "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b"
+        ],
+        "before": [
+          {"api": 552, "mounted": 678, "total": 732, "grid": 1032, "full": 1132},
+          {"api": 332, "mounted": 450, "total": 515, "grid": 653, "full": 731},
+          {"api": 384, "mounted": 491, "total": 548, "grid": 681, "full": 748},
+          {"api": 456, "mounted": 574, "total": 651, "grid": 768, "full": 851},
+          {"api": 360, "mounted": 475, "total": 531, "grid": 668, "full": 731},
+          {"api": 509, "mounted": 621, "total": 696, "grid": 847, "full": 930},
+          {"api": 407, "mounted": 528, "total": 567, "grid": 735, "full": 816},
+          {"api": 351, "mounted": 533, "total": 580, "grid": 696, "full": 780},
+          {"api": 439, "mounted": 551, "total": 594, "grid": 745, "full": 811},
+          {"api": 338, "mounted": 451, "total": 500, "grid": 649, "full": 732},
+          {"api": 344, "mounted": 438, "total": 484, "grid": 739, "full": 834},
+          {"api": 214, "mounted": 337, "total": 393, "grid": 518, "full": 609},
+          {"api": 237, "mounted": 367, "total": 408, "grid": 531, "full": 625},
+          {"api": 319, "mounted": 400, "total": 448, "grid": 600, "full": 681},
+          {"api": 631, "mounted": 751, "total": 811, "grid": 982, "full": 1078},
+          {"api": 234, "mounted": 311, "total": 391, "grid": 524, "full": 606},
+          {"api": 480, "mounted": 590, "total": 635, "grid": 768, "full": 851},
+          {"api": 403, "mounted": 522, "total": 570, "grid": 703, "full": 786},
+          {"api": 361, "mounted": 507, "total": 555, "grid": 672, "full": 739},
+          {"api": 529, "mounted": 622, "total": 680, "grid": 747, "full": 813}
+        ],
+        "after": [
+          {"api": 311, "mounted": 367, "total": 409, "grid": 714, "full": 809},
+          {"api": 272, "mounted": 333, "total": 380, "grid": 484, "full": 563},
+          {"api": 311, "mounted": 384, "total": 424, "grid": 562, "full": 640},
+          {"api": 326, "mounted": 374, "total": 417, "grid": 568, "full": 649},
+          {"api": 433, "mounted": 495, "total": 532, "grid": 674, "full": 748},
+          {"api": 289, "mounted": 363, "total": 405, "grid": 538, "full": 621},
+          {"api": 327, "mounted": 389, "total": 432, "grid": 581, "full": 648},
+          {"api": 288, "mounted": 350, "total": 383, "grid": 518, "full": 584},
+          {"api": 259, "mounted": 331, "total": 364, "grid": 513, "full": 597},
+          {"api": 351, "mounted": 434, "total": 470, "grid": 627, "full": 703},
+          {"api": 209, "mounted": 260, "total": 301, "grid": 468, "full": 535},
+          {"api": 211, "mounted": 251, "total": 293, "grid": 410, "full": 492},
+          {"api": 219, "mounted": 273, "total": 307, "grid": 427, "full": 508},
+          {"api": 235, "mounted": 266, "total": 318, "grid": 465, "full": 532},
+          {"api": 230, "mounted": 283, "total": 345, "grid": 451, "full": 527},
+          {"api": 244, "mounted": 294, "total": 337, "grid": 469, "full": 553},
+          {"api": 187, "mounted": 227, "total": 282, "grid": 381, "full": 449},
+          {"api": 238, "mounted": 273, "total": 319, "grid": 452, "full": 502},
+          {"api": 160, "mounted": 214, "total": 271, "grid": 371, "full": 437},
+          {"api": 324, "mounted": 369, "total": 406, "grid": 523, "full": 605}
+        ]
+      }
+    },
+    "earlyQueueTrial": {
+      "order": [
+        "before",
+        "after",
+        "after",
+        "before",
+        "before",
+        "after",
+        "after",
+        "before"
+      ],
+      "metrics": {
+        "queueFocusedMs": {
+          "before": [35.5, 70.65, 47.6, 38.47],
+          "after": [61.62, 50.15, 42.87, 171.27]
+        },
+        "firstSearch.ms": {
+          "before": [47.14, 43.61, 36.37, 43.16],
+          "after": [59.27, 68.19, 58.86, 58.77]
+        },
+        "historyTyping.ms": {
+          "before": [494.83, 705.53, 757.55, 646.15],
+          "after": [515.3, 643.78, 310.97, 453.18]
+        },
+        "historyTyping.TaskDuration": {
+          "before": [385.91, 628.22, 642.57, 563.6],
+          "after": [259.85, 236.67, 171.23, 270.23]
+        },
+        "historyPages.ms": {
+          "before": [146.21, 211.23, 194.34, 228.54],
+          "after": [254.93, 265.12, 227.65, 193.1]
+        },
+        "historyPages.TaskDuration": {
+          "before": [74.03, 118.58, 106.27, 118.78],
+          "after": [118.4, 98.66, 91.56, 101.98]
+        },
+        "gallery.ms": {
+          "before": [600.98, 600.71, 608.12, 679],
+          "after": [389.2, 335.3, 372.52, 296.07]
+        },
+        "keys.focusedMs": {
+          "before": [603.99, 657.62, 597.18, 778.88],
+          "after": [186.58, 136.58, 125.01, 144.17]
+        },
+        "idle.operations": {
+          "before": [8, 8, 8, 8],
+          "after": [2, 2, 2, 2]
+        }
+      }
+    },
+    "beforePreviewPriority": {
+      "order": [
+        "before",
+        "after",
+        "after",
+        "before",
+        "before",
+        "after",
+        "after",
+        "before"
+      ],
+      "browser": [
+        "159.0.8154.113"
+      ],
+      "metrics": {
+        "queueFocusedMs": {
+          "before": [41.42, 37.77, 77.96, 75.61],
+          "after": [129.07, 41.67, 60.41, 60.93]
+        },
+        "queueStableMs": {
+          "before": [499.53, 313.17, 404.45, 772.54],
+          "after": [217.56, 366.38, 362.74, 190.8]
+        },
+        "firstSearch.ms": {
+          "before": [45.62, 42.99, 49.1, 47.98],
+          "after": [43.16, 38.04, 48.82, 35.89]
+        },
+        "historyTyping.ms": {
+          "before": [712.1, 723.76, 592.9, 897.84],
+          "after": [260.22, 262.25, 458.86, 640.46]
+        },
+        "historyTyping.TaskDuration": {
+          "before": [606.44, 588.71, 500.29, 561.86],
+          "after": [164.41, 150.29, 299.6, 471.11]
+        },
+        "historyPages.ms": {
+          "before": [195.9, 195.55, 211.81, 391.34],
+          "after": [163.04, 162.44, 264.86, 258.85]
+        },
+        "historyPages.TaskDuration": {
+          "before": [101.78, 108.47, 115.25, 90.15],
+          "after": [82.43, 77.59, 123.33, 130.78]
+        },
+        "historyReopen.ms": {
+          "before": [211.61, 151.32, 202.08, 239.19],
+          "after": [180.08, 109, 171.47, 235.2]
+        },
+        "historyReopen.TaskDuration": {
+          "before": [96.37, 91.43, 121.35, 65.24],
+          "after": [75.5, 65.78, 111.82, 113.74]
+        },
+        "history.heapMiB": {
+          "before": [11.1, 11.07, 11.09, 11.1],
+          "after": [11.13, 11.14, 11.13, 11.12]
+        },
+        "gallery.toFirstRequestMs": {
+          "before": [338.28, 329.22, 333.51, 329.57],
+          "after": [22.67, 20.11, 30.66, 49.35]
+        },
+        "gallery.firstMs": {
+          "before": [456.08, 464.96, 444.59, 505.36],
+          "after": [223.59, 115.56, 170.94, 236.87]
+        },
+        "gallery.ms": {
+          "before": [618.65, 658.4, 625.59, 728.68],
+          "after": [1893.37, 305.14, 365.93, 483.27]
+        },
+        "gallery.TaskDuration": {
+          "before": [118.45, 122.44, 124.9, 88.6],
+          "after": [169.12, 79, 121.37, 116.4]
+        },
+        "gallery.fallbacks": {
+          "before": [0, 0, 0, 0],
+          "after": [1, 0, 0, 0]
+        },
+        "keys.focusedMs": {
+          "before": [782.22, 826.35, 904.22, 913.22],
+          "after": [93.26, 90.65, 119.75, 217.49]
+        },
+        "keys.ms": {
+          "before": [838.97, 869.98, 925.41, 956.89],
+          "after": [208.41, 206.22, 233.18, 333.22]
+        },
+        "keys.TaskDuration": {
+          "before": [680.56, 663.99, 802.95, 717.31],
+          "after": [64.11, 49.35, 69.95, 160.17]
+        },
+        "keys.annotations": {
+          "before": [60, 60, 60, 60],
+          "after": [1, 1, 1, 1]
+        },
+        "keys.originals": {
+          "before": [60, 60, 60, 60],
+          "after": [1, 1, 1, 1]
+        },
+        "pageDown.focusedMs": {
+          "before": [923.56, 1386.03, 1078.58, 1354.81],
+          "after": [1688.7, 952.54, 1107.2, 1241.68]
+        },
+        "pageDown.ms": {
+          "before": [979.17, 1443.96, 1124.77, 1411.33],
+          "after": [1746.5, 1030.64, 1176.1, 1294.92]
+        },
+        "pageDown.TaskDuration": {
+          "before": [347.21, 345.21, 363.42, 545.7],
+          "after": [257.13, 214.84, 365.68, 357.3]
+        },
+        "pageDown.pageBytes": {
+          "before": [5181144, 5181144, 5181144, 5181144],
+          "after": [2878410, 2878410, 2878410, 2878410]
+        },
+        "pageDown.fallbacks": {
+          "before": [0, 0, 0, 0],
+          "after": [2, 0, 0, 0]
+        },
+        "pageDown.quarantine": {
+          "before": [5, 5, 5, 5],
+          "after": [0, 0, 0, 0]
+        },
+        "withRecovery.focusedMs": {
+          "before": [2343.17, 2530.46, 2316.05, 2774.92],
+          "after": [1537.75, 651.78, 1008.28, 1007.14]
+        },
+        "withRecovery.ms": {
+          "before": [2390.63, 2589.02, 2364.88, 2820.08],
+          "after": [1586.11, 707.59, 1072.79, 1068.16]
+        },
+        "withRecovery.pageBytes": {
+          "before": [4029782, 4029782, 4029782, 4029782],
+          "after": [2302733, 2302733, 2302733, 2302733]
+        },
+        "withRecovery.fallbacks": {
+          "before": [0, 0, 0, 0],
+          "after": [1, 0, 0, 0]
+        },
+        "withRecovery.quarantine": {
+          "before": [4, 4, 4, 4],
+          "after": [0, 0, 0, 0]
+        },
+        "paced.focusedMs": {
+          "before": [2560.33, 3052.46, 2287.76, 3337.99],
+          "after": [179.55, 194.81, 218.57, 252.5]
+        },
+        "paced.ms": {
+          "before": [4887.04, 6190.24, 4616, 5710.02],
+          "after": [2608.04, 2555.01, 2592.93, 2651.69]
+        },
+        "paced.pageBytes": {
+          "before": [4605452, 4605452, 4029775, 4029775],
+          "after": [2302970, 2302970, 2302909, 2302970]
+        },
+        "paced.fallbacks": {
+          "before": [0, 1, 0, 0],
+          "after": [0, 0, 0, 0]
+        },
+        "switch.ms": {
+          "before": [1090.39, 1130.07, 894.26, 1264.11],
+          "after": [460.66, 424.93, 378.66, 558.06]
+        },
+        "switch.TaskDuration": {
+          "before": [244.87, 379.35, 319.54, 429.17],
+          "after": [233.82, 266.08, 183.99, 323.17]
+        },
+        "switch.fallbacks": {
+          "before": [1, 1, 1, 1],
+          "after": [0, 0, 0, 0]
+        },
+        "gallery.heapMiB": {
+          "before": [12.91, 12.91, 12.94, 12.93],
+          "after": [12.89, 12.87, 12.88, 12.88]
+        },
+        "idle.operations": {
+          "before": [8, 8, 8, 8],
+          "after": [2, 2, 2, 2]
+        },
+        "idle.health": {
+          "before": [2, 1, 2, 1],
+          "after": [2, 1, 1, 1]
+        },
+        "idle.jobs": {
+          "before": [2, 1, 2, 1],
+          "after": [2, 1, 1, 1]
+        },
+        "idle.telemetry": {
+          "before": [2, 2, 2, 2],
+          "after": [2, 2, 2, 2]
+        },
+        "idle.operationBytes": {
+          "before": [255280, 255280, 255280, 255280],
+          "after": [63820, 63820, 63820, 63820]
+        },
+        "hidden.operations": {
+          "before": [9, 9, 9, 9],
+          "after": [0, 0, 0, 0]
+        },
+        "hidden.health": {
+          "before": [1, 1, 1, 2],
+          "after": [1, 2, 1, 1]
+        },
+        "hidden.jobs": {
+          "before": [1, 1, 1, 2],
+          "after": [1, 2, 1, 1]
+        },
+        "hidden.telemetry": {
+          "before": [2, 2, 2, 2],
+          "after": [0, 0, 0, 0]
+        },
+        "hidden.operationBytes": {
+          "before": [287190, 287190, 287190, 287190],
+          "after": [0, 0, 0, 0]
+        },
+        "returnToTabMs": {
+          "before": [558.02, 1208.58, 551.66, 609.48],
+          "after": [2.49, 19.41, 4.54, 2.67]
+        },
+        "pythonPeakMiB": {
+          "before": [185.37, 171.22, 197.05, 189.36],
+          "after": [199.46, 177.79, 184.06, 182.6]
+        },
+        "mediaPeakMiB": {
+          "before": [25.75, 13.69, 13.58, 23.72],
+          "after": [26.7, 5.23, 20.97, 7.87]
+        }
+      }
+    },
+    "beforeDeskFeedback": {
+      "snapshot": "0c41fb77901a8f855f34dc5a7a3835cfdaec0beaa5fdb2537a993f74ae0f355b",
+      "productionBuild": "36c1ff8666992637cb226b7142b8ed8a13a4d63424f1226a3672299c6b7ce616",
+      "metrics": {
+        "gallery.firstMs": {
+          "before": [468.04, 438.96, 438.61, 479.37],
+          "after": [173.94, 205.31, 202.6, 143.49]
+        },
+        "gallery.ms": {
+          "before": [675.27, 602.59, 636.03, 769.35],
+          "after": [438.25, 367.88, 488.56, 306.09]
+        },
+        "keys.ms": {
+          "before": [867.9, 707.5, 806.16, 757.74],
+          "after": [231.86, 273.77, 275.68, 229.35]
+        },
+        "keys.focusedMs": {
+          "before": [833.3, 673.2, 752.08, 716.24],
+          "after": [132.97, 172.47, 159.78, 111.75]
+        },
+        "firstSearch.ms": {
+          "before": [46.72, 44.3, 41.12, 56.46],
+          "after": [44.34, 41.05, 46.56, 35.98]
+        },
+        "historyTyping.ms": {
+          "before": [722.23, 721.75, 729.19, 659.85],
+          "after": [290.74, 308.25, 443.98, 483.65]
+        },
+        "historyPages.ms": {
+          "before": [209.81, 171.82, 237.59, 196.01],
+          "after": [212.77, 176.11, 228.17, 410.58]
+        },
+        "historyPages.TaskDuration": {
+          "before": [86.74, 86.3, 121.12, 101.64],
+          "after": [106.51, 89.78, 119.75, 91.27]
+        },
+        "historyReopen.ms": {
+          "before": [152.81, 169.66, 166.28, 140.25],
+          "after": [157.85, 141.3, 169.65, 253.8]
+        },
+        "gallery.heapMiB": {
+          "before": [12.92, 12.93, 12.93, 12.92],
+          "after": [12.89, 12.9, 12.9, 12.91]
+        },
+        "history.heapMiB": {
+          "before": [11.08, 11.1, 11.08, 11.09],
+          "after": [11.14, 11.14, 11.14, 11.14]
+        },
+        "pageDown.ms": {
+          "before": [1355.72, 979.75, 1028.6, 1314.96],
+          "after": [929.8, 1008.93, 1195.59, 940.56]
+        },
+        "withRecovery.ms": {
+          "before": [2805.08, 1771.66, 5157.96, 2891.35],
+          "after": [984.27, 986.39, 1290.66, 805.01]
+        },
+        "switch.ms": {
+          "before": [1178.62, 745.08, 779.2, 1155.61],
+          "after": [329.33, 473.75, 493.83, 2526.08]
+        },
+        "paced.focusedMs": {
+          "before": [2266.73, 1631.21, 3469.24, 2113.74],
+          "after": [154.7, 225.36, 192.09, 223.86]
+        },
+        "pythonPeakMiB": {
+          "before": [182.02, 172.98, 182.4, 178.88],
+          "after": [181.27, 183.26, 184.55, 197.12]
+        }
+      },
+      "thumbnailRuns": {
+        "viewport": [1440, 1100],
+        "order": [
+          "before",
+          "after",
+          "after",
+          "before"
+        ],
+        "trialsPerBlock": 10,
+        "sha256ByBlock": [
+          "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b",
+          "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b",
+          "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b",
+          "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b"
+        ],
+        "before": [
+          {"api": 316, "mounted": 437, "total": 474, "grid": 757, "full": 824},
+          {"api": 343, "mounted": 423, "total": 473, "grid": 589, "full": 672},
+          {"api": 351, "mounted": 459, "total": 501, "grid": 618, "full": 701},
+          {"api": 146, "mounted": 253, "total": 304, "grid": 374, "full": 436},
+          {"api": 179, "mounted": 252, "total": 294, "grid": 377, "full": 444},
+          {"api": 117, "mounted": 198, "total": 246, "grid": 347, "full": 413},
+          {"api": 128, "mounted": 209, "total": 259, "grid": 343, "full": 408},
+          {"api": 121, "mounted": 188, "total": 228, "grid": 330, "full": 395},
+          {"api": 217, "mounted": 308, "total": 356, "grid": 455, "full": 523},
+          {"api": 179, "mounted": 260, "total": 306, "grid": 423, "full": 473},
+          {"api": 153, "mounted": 230, "total": 281, "grid": 480, "full": 530},
+          {"api": 56, "mounted": 100, "total": 150, "grid": 233, "full": 300},
+          {"api": 103, "mounted": 186, "total": 235, "grid": 334, "full": 385},
+          {"api": 160, "mounted": 215, "total": 263, "grid": 363, "full": 430},
+          {"api": 104, "mounted": 197, "total": 236, "grid": 335, "full": 403},
+          {"api": 115, "mounted": 179, "total": 221, "grid": 289, "full": 353},
+          {"api": 81, "mounted": 153, "total": 200, "grid": 285, "full": 349},
+          {"api": 135, "mounted": 224, "total": 257, "grid": 357, "full": 407},
+          {"api": 107, "mounted": 171, "total": 215, "grid": 298, "full": 365},
+          {"api": 92, "mounted": 170, "total": 218, "grid": 318, "full": 368}
+        ],
+        "after": [
+          {"api": 161, "mounted": 205, "total": 260, "grid": 396, "full": 459},
+          {"api": 167, "mounted": 204, "total": 247, "grid": 334, "full": 398},
+          {"api": 115, "mounted": 149, "total": 193, "grid": 293, "full": 359},
+          {"api": 160, "mounted": 184, "total": 230, "grid": 297, "full": 363},
+          {"api": 113, "mounted": 162, "total": 210, "grid": 296, "full": 360},
+          {"api": 139, "mounted": 178, "total": 209, "grid": 293, "full": 360},
+          {"api": 140, "mounted": 169, "total": 215, "grid": 285, "full": 348},
+          {"api": 118, "mounted": 154, "total": 193, "grid": 260, "full": 327},
+          {"api": 141, "mounted": 179, "total": 224, "grid": 307, "full": 357},
+          {"api": 133, "mounted": 178, "total": 224, "grid": 311, "full": 374},
+          {"api": 189, "mounted": 242, "total": 289, "grid": 456, "full": 523},
+          {"api": 266, "mounted": 300, "total": 341, "grid": 441, "full": 508},
+          {"api": 170, "mounted": 204, "total": 244, "grid": 344, "full": 410},
+          {"api": 163, "mounted": 209, "total": 256, "grid": 339, "full": 389},
+          {"api": 167, "mounted": 197, "total": 243, "grid": 360, "full": 427},
+          {"api": 163, "mounted": 191, "total": 236, "grid": 353, "full": 419},
+          {"api": 234, "mounted": 264, "total": 314, "grid": 397, "full": 449},
+          {"api": 197, "mounted": 230, "total": 278, "grid": 362, "full": 428},
+          {"api": 193, "mounted": 220, "total": 266, "grid": 352, "full": 416},
+          {"api": 140, "mounted": 192, "total": 235, "grid": 318, "full": 384}
+        ]
+      }
+    },
+    "initialPackCutoff500": [
+      {
+        "cfg": "3,pak",
+        "promptMs": [
+          [910.4, 1380.6, 1348.8, 1547],
+          [748.9, 565.6, 636.7, 591.2]
+        ],
+        "peakMiB": [
+          [189.85, 190.91, 194.29, 195.28],
+          [53.64, 52.77, 53.65, 53.25]
+        ]
+      },
+      {
+        "cfg": "128,zip",
+        "promptMs": [
+          [1239.6, 2444.6, 1884, 2324.2],
+          [1603.4, 1636, 1674.7, 1866.2]
+        ],
+        "peakMiB": [
+          [434.48, 434.08, 434.34, 435.79],
+          [56.87, 56.78, 57.16, 57.09]
+        ]
+      },
+      {
+        "cfg": "500,pak",
+        "promptMs": [
+          [2228.8, 2969.2, 3048.6, 3387.3],
+          [5158.7, 5001.6, 4468.5, 5478.1]
+        ],
+        "peakMiB": [
+          [436.66, 436.16, 435.77, 436.39],
+          [64.25, 63, 63.14, 63.56]
+        ]
+      }
+    ]
+  },
+  "verification": {
+    "isolatedClientAndReader": 73,
+    "workspaceAndFlow": 60,
+    "packAndUnpack": 31,
+    "roleAssignmentAndRollback": 32,
+    "mediaBrowserIncludingParent": 13,
+    "distribution": 11,
+    "productionBrowserCases": [
+      "resume-desk",
+      "workflow-safety",
+      "thumbnail-flow",
+      "workstation-next",
+      "workflow-navigation",
+      "terminal",
+      "integrity",
+      "quarantine-recovery",
+      "large-review",
+      "stability",
+      "roles-recovery",
+      "video-guards",
+      "xseg-transfer",
+      "resize-draft"
+    ],
+    "productionBrowserElapsedSeconds": {
+      "resume-desk": 7.9,
+      "workflow-safety": 5.2,
+      "thumbnail-flow": 7.3,
+      "workstation-next": 24.9,
+      "workflow-navigation": 22.5,
+      "terminal": 48.4,
+      "integrity": 40.5,
+      "quarantine-recovery": 29.9,
+      "large-review": 33.5,
+      "stability": 14.5,
+      "roles-recovery": 36.6,
+      "video-guards": 15.9,
+      "xseg-transfer": 19.4,
+      "resize-draft": 30.1
+    },
+    "terminalPromptElapsedMs": [6438, 3938, 3775],
+    "dualAudio": [2, 0, 2, 0],
+    "translationKeys": 1981,
+    "englishEntries": 3273
+  }
+}

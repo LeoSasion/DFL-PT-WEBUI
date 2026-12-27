@@ -160,14 +160,16 @@ namespace DflPtWebUi.Launcher
                 case "status.get":
                 case "getStatus":
                     return await controller.GetStateAsync();
+                case "inspectEnvironment":
+                    return await controller.InspectEnvironmentAsync();
 
                 case "runBootstrap":
                 case "retryBootstrap":
                 case "runFirstSetup":
-                    return await controller.RunBootstrapAsync(false);
+                    return await controller.RunBootstrapAsync(false, ReadRequiredString(parameters, "expectedProjectDir"));
 
                 case "repairDependencies":
-                    return await controller.RunBootstrapAsync(true);
+                    return await controller.RunBootstrapAsync(true, ReadRequiredString(parameters, "expectedProjectDir"));
 
                 case "checkCudaRuntime":
                     return await controller.CheckCudaRuntimeAsync(ReadBoolean(parameters, "force", false));
@@ -206,13 +208,22 @@ namespace DflPtWebUi.Launcher
 
                 case "applyUpdate":
                 case "git.update":
-                    return await controller.ApplyUpdateAsync();
+                    return await controller.ApplyUpdateAsync(ReadRequiredString(parameters, "expectedProjectDir"));
+
+                case "finishUpdate":
+                    return await controller.FinishUpdateAsync(ReadRequiredString(parameters, "expectedProjectDir"));
 
                 case "rollbackUpdate":
-                    return await controller.RollbackUpdateAsync();
+                    return await controller.RollbackUpdateAsync(ReadRequiredString(parameters, "expectedProjectDir"));
 
                 case "prepareFeedback":
                     return await controller.PrepareFeedbackAsync(ReadString(parameters, "step"));
+
+                case "relocateRuntime":
+                    return await controller.RelocateRuntimeAsync(ReadRequiredString(parameters, "expectedProjectDir"));
+
+                case "openWebUi":
+                    return await controller.StartWebUiAsync(ReadRequiredString(parameters, "expectedProjectDir"));
 
                 case "startWebUi":
                 case "webui.start":
@@ -220,7 +231,7 @@ namespace DflPtWebUi.Launcher
 
                 case "stopWebUi":
                 case "webui.stop":
-                    return await controller.StopWebUiAsync();
+                    return await controller.StopWebUiAsync(ReadRequiredString(parameters, "expectedProjectDir"), ReadRequiredString(parameters, "expectedPid"));
 
                 case "openLegacy":
                     return await controller.OpenLegacyAsync();
@@ -298,19 +309,10 @@ namespace DflPtWebUi.Launcher
 
         private static bool ChangesState(string method)
         {
-            return method != "getState"
-                && method != "status.get"
-                && method != "getStatus"
-                // These return their state explicitly. Periodic CUDA checks
-                // must not launch the full Torch/WebUI health inspection.
-                && method != "checkCudaRuntime"
-                && method != "prepareCudaRuntime"
-                && method != "keepCudaRuntime"
-                && method != "deleteCudaRuntime"
-                && method != "recoverCudaRuntime"
-                && method != "logs.poll"
-                && method != "getLogs"
-                && method != "window.drag";
+            // Only commands returning a partial result need a state push.
+            // Bootstrap, maintenance, CUDA and WebUI commands return snapshots.
+            return method == "openLegacy" || method == "terminal.start" || method == "startTerminalBridge"
+                || method == "setGitNetwork" || method == "checkUpdates" || method == "git.check";
         }
 
         private static Dictionary<string, object> ReadDictionary(Dictionary<string, object> source, string key)

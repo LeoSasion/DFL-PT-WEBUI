@@ -91,6 +91,7 @@ class SFaceTorch(nn.Module):
         if inputs != ["data"] or len(graph.output) != 1 or graph.output[0].name != "fc1":
             raise ValueError("Unsupported SFace graph interface")
         self.nodes = []
+        self.last_use = {}
         known = set(self.weight_names) | {"data"}
         for node in graph.node:
             attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
@@ -99,6 +100,8 @@ class SFaceTorch(nn.Module):
             if len(node.output) != 1 or any(name not in known for name in node.input):
                 raise ValueError("Unsupported SFace graph topology")
             self.nodes.append((node.op_type, tuple(node.input), node.output[0], attrs))
+            for name in node.input:
+                self.last_use[name] = len(self.nodes) - 1
             known.add(node.output[0])
         self.to(device).eval()
 
@@ -107,8 +110,13 @@ class SFaceTorch(nn.Module):
             raise ValueError("Expected SFace NCHW RGB 112x112 input")
         values = {name: getattr(self, buffer) for name, buffer in self.weight_names.items()}
         values["data"] = blob
-        for op, names, output, attrs in self.nodes:
+        for index, (op, names, output, attrs) in enumerate(self.nodes):
             args = [values[name] for name in names]
+            # args holds the current operands. Earlier feature maps can now
+            # leave the working set instead of accumulating through 88 nodes.
+            for name in names:
+                if self.last_use[name] == index:
+                    values.pop(name, None)
             if op == "Sub":
                 value = args[0] - args[1]
             elif op == "Mul":
@@ -124,7 +132,7 @@ class SFaceTorch(nn.Module):
                 value = F.batch_norm(args[0], args[3], args[4], args[1], args[2],
                                      training=False, eps=attrs.get("epsilon", 1e-5))
             elif op == "PRelu":
-                value = torch.where(args[0] >= 0, args[0], args[0] * args[1])
+                value = F.prelu(args[0], args[1].reshape(-1))
             elif op == "Dropout":
                 value = args[0]  # The published inference graph has no training input.
             elif op == "Flatten":

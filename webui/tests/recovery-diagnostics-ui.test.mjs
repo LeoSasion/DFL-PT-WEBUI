@@ -6,7 +6,8 @@ test("workspace recovery UI lists sanitized archive metadata and refreshes after
   const source = await readFile(new URL("../src/components/WorkspaceView.jsx", import.meta.url), "utf8");
   assert.match(source, /runtimeApi\.materialArchives\("src"\)/);
   assert.match(source, /runtimeApi\.materialArchives\("dst"\)/);
-  assert.match(source, /runtimeApi\.restoreMaterialArchive\(action\.side, action\.archive\.token\)/);
+  assert.match(source, /runtimeApi\.restoreMaterialArchive\(action\.side, action\.archive\.token, confirmation\)/);
+  assert.match(source, /runtimeApi\.materialReceipt\(/);
   assert.match(source, /archive\.archivedAt/);
   assert.match(source, /archiveFormat\(archive\).*formatBytes\(archive\.bytes\)/s);
   assert.doesNotMatch(source, /window\.confirm/);

@@ -1,4 +1,7 @@
+import os
 import pickle
+from pathlib import Path
+import tempfile
 import struct
 import traceback
 
@@ -6,9 +9,7 @@ import cv2
 import numpy as np
 
 from core import imagelib
-from core.cv2ex import *
 from core.imagelib import SegIEPolys
-from core.interact import interact as io
 from core.structex import *
 from core.safe_pickle import loads as load_data_pickle, validate_dfl_metadata
 from facelib import FaceType
@@ -108,9 +109,14 @@ class DFLJPG(object):
                     data_counter += chunk_size
 
                 if chunk_name == "SOS":
-                    c = data_counter
-                    while c < inst_length and (data[c] != 0xFF or data[c+1] != 0xD9):
-                        c += 1
+                    # Locate EOI in native code, retaining the original scan
+                    # bytes (including escaped FF and restart markers) for dump().
+                    scan = data if isinstance(data, (bytes, bytearray)) else bytes(data)
+                    c = scan.find(b"\xff\xd9", data_counter)
+                    if c == -1:
+                        if data_counter < inst_length and scan[-1] == 0xFF:
+                            raise ValueError("Truncated JPEG marker")
+                        c = inst_length
 
                     chunk_ex_data = data[data_counter:c]
                     data_counter = c
@@ -152,18 +158,43 @@ class DFLJPG(object):
 
             return inst
         except Exception as e:
+            from core.interact import interact as io
             io.log_err (f'Exception occured while DFLJPG.load : {traceback.format_exc()}')
             return None
 
     def has_data(self):
         return len(self.dfl_dict.keys()) != 0
 
-    def save(self):
+    def save(self, *, expected_sha256=None, verify=False):
+        """Serialize before touching the target. Replace only a complete JPEG."""
+        from core.file_hash import file_sha256
+
+        payload = self.dump()
+        target = Path(self.filename)
+        staged = None
         try:
-            with open(self.filename, "wb") as f:
-                f.write ( self.dump() )
-        except:
-            raise Exception( f'cannot save {self.filename}' )
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".dfl-jpg-",
+                                             suffix=".tmp", delete=False) as stream:
+                staged = Path(stream.name)
+                if stream.write(payload) != len(payload):
+                    raise OSError("JPG 写入不完整，原文件未变")
+                stream.flush()
+                if verify:
+                    os.fsync(stream.fileno())
+            if verify:
+                data = staged.read_bytes()
+                if (data != payload or DFLJPG.load(str(staged), loader_func=lambda _: data) is None
+                        or cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_UNCHANGED) is None):
+                    raise ValueError("JPG 写入校验失败，原文件未变")
+            if expected_sha256 is not None:
+                if (target.is_symlink() or not target.is_file()
+                        or file_sha256(target) != expected_sha256):
+                    raise ValueError("图片已变化，请保留标注草稿并刷新核对")
+            os.replace(staged, target)
+            staged = None
+        finally:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
 
     def dump(self):
         data = b""
@@ -191,25 +222,20 @@ class DFLJPG(object):
             if dict_data[key] is None:
                 dict_data.pop(key)
 
-        for chunk in self.chunks:
-            if chunk['name'] == 'APP15':
-                self.chunks.remove(chunk)
-                break
-
+        metadata = pickle.dumps(dict_data, protocol=4)
+        # A JPEG segment includes two length bytes in its unsigned 16-bit length.
+        if len(metadata) > 65533:
+            raise ValueError(f"JPG 标注和元数据共 {len(metadata)} 字节，超过 65533 字节上限 {len(metadata)-65533} 字节。"
+                             "原图未修改，请减少轮廓点数后再保存。")
+        # Leave the loaded image unchanged even when an edit cannot be written.
+        chunks = [chunk for chunk in self.chunks if chunk['name'] != 'APP15']
         last_app_chunk = 0
-        for i, chunk in enumerate (self.chunks):
+        for i, chunk in enumerate(chunks):
             if chunk['m_h'] & 0xF0 == 0xE0:
                 last_app_chunk = i
+        chunks.insert(last_app_chunk + 1, {'name': 'APP15', 'm_h': 0xEF, 'data': metadata, 'ex_data': None})
 
-        dflchunk = {'name' : 'APP15',
-                    'm_h' : 0xEF,
-                    'data' : pickle.dumps(dict_data, protocol=4),
-                    'ex_data' : None,
-                    }
-        self.chunks.insert (last_app_chunk+1, dflchunk)
-
-
-        for chunk in self.chunks:
+        for chunk in chunks:
             data += struct.pack ("BB", 0xFF, chunk['m_h'] )
             chunk_data = chunk['data']
             if chunk_data is not None:
@@ -224,6 +250,8 @@ class DFLJPG(object):
 
     def get_img(self):
         if self.img is None:
+            # Metadata-only readers never need the interactive OpenCV helpers.
+            from core.cv2ex import cv2_imread
             self.img = cv2_imread(self.filename)
         return self.img
 

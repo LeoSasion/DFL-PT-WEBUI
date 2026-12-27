@@ -16,10 +16,12 @@ import {
   IconShieldCheck,
 } from "@tabler/icons-react";
 import { QuarantineConfirmation } from "./QuarantineConfirmation.jsx";
+import { formatBytes } from "../domain/format-bytes.js";
 import { clearSimilarityReview, pendingSimilarityReview, rememberSimilarityReview, similarityReceiptMatches } from "../domain/similarity-review.js";
 import { useI18n } from "../i18n.jsx";
 import { runtimeApi } from "../runtime/api.js";
 import { LoadingProgress } from "./ProgressFeedback.jsx";
+import { useReviewMarks } from "../runtime/useReviewMarks.js";
 
 const ISSUE_LABELS = {
   unreadable_image: "图片无法读取",
@@ -37,14 +39,6 @@ const REVIEW_PAGE_SIZE = 60;
 
 function percent(value) {
   return `${Math.round((Number(value) || 0) * 100)}%`;
-}
-
-function formatBytes(bytes) {
-  const value = Number(bytes) || 0;
-  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
-  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
-  if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${value} B`;
 }
 
 function LoadingState({ label }) {
@@ -250,124 +244,126 @@ export function DatasetAuditPanel({
   return (
     <div className="audit-workbench">
       <QuarantineConfirmation action={confirmation} busy={actionBusy} onClose={() => setConfirmation(null)} onConfirm={confirmMove}/>
-      <header className="audit-ready-header">
-        <div className="audit-ready-state">
-          <span><IconShieldCheck size={21} /></span>
-          <div><strong>{notice ?? t("数据审计就绪")}</strong><small>{t("每批最多 {count} 张，切换批次或筛选会清空勾选。", { count: AUDIT_PAGE_SIZE })}</small></div>
-        </div>
-        <dl>
-          <div><dt>{t("数据集")}</dt><dd>{side.toUpperCase()} ALIGNED</dd></div>
-          <div><dt>{t("分析范围")}</dt><dd>{audit.offset + 1}–{audit.offset + audit.analyzedCount}</dd></div>
-          <div><dt>{t("清晰度规则")}</dt><dd>{t("XSeg 优先")}</dd></div>
-          <div><dt>{t("规则版本")}</dt><dd>v{audit.schemaVersion ?? 1}</dd></div>
-        </dl>
-      </header>
-
-      <section className="audit-kpi-strip" aria-label={t("审计摘要") }>
-        <div className="is-total"><span>{t("样本总量")}</span><strong>{audit.total.toLocaleString()}</strong><small>{t("本批分析 {count}", { count: audit.analyzedCount })}</small></div>
-        <div className="is-usable"><span>{t("通过基本校验")}</span><strong>{audit.usableCount ?? 0}</strong><small>{percent((audit.usableCount ?? 0) / Math.max(audit.analyzedCount, 1))}</small></div>
-        <div className="is-warning"><span>{t("需关注")}</span><strong>{audit.issueItemCount ?? 0}</strong><small>{t("本批规则提示样本")}</small></div>
-        <div className="is-danger"><span>{t("高风险")}</span><strong>{audit.severeIssueCount ?? 0}</strong><small>{t("需优先处理")}</small></div>
-      </section>
-      <p className="tool-audit-summary-note">{t("“通过基本校验”统计可读取 DFL 元数据且基础质量分达到阈值的素材；“需关注”统计存在规则提示的素材，两类可重叠。")}
-        <br/>{t("通过基本校验不代表已通过人物或训练选集确认。缺失元数据、图片无法读取等高风险须先处理。")}</p>
-
-      <div className="dataset-audit-layout">
-        <section className="dataset-audit-main">
-          <div className="audit-filter-bar">
-            <label className="audit-search"><IconSearch size={15} /><input value={query} onChange={(event) => { setChecked(new Set()); setQuery(event.target.value); }} placeholder={t("搜索文件名或源帧…")} aria-label={t("搜索审计样本")} /></label>
-            <label><IconFilter size={14} /><span>{t("问题")}</span>
-              <select aria-label={t("按问题筛选") } value={issue} onChange={(event) => { setChecked(new Set()); setIssue(event.target.value); }}>
-                <option value="all">{t("全部样本")}</option>
-                {Object.entries(ISSUE_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>{t(label)} · {audit.issueCounts[value] ?? 0}</option>
-                ))}
-              </select>
-            </label>
-            <label><IconMask size={14} /><span>{t("遮罩")}</span>
-              <select aria-label={t("按遮罩状态筛选") } value={maskFilter} onChange={(event) => { setChecked(new Set()); setMaskFilter(event.target.value); }}>
-                <option value="all">{t("全部遮罩状态")}</option>
-                <option value="xseg">{t("已有 XSeg")}</option>
-                <option value="none">{t("无 XSeg")}</option>
-              </select>
-            </label>
-            <label><span>{t("排序")}</span>
-              <select aria-label={t("审计样本排序") } value={sort} onChange={(event) => setSort(event.target.value)}>
-                <option value="quality">{t("质量从低到高")}</option>
-                <option value="sharpness">{t("清晰度从低到高")}</option>
-                <option value="brightness">{t("亮度从低到高")}</option>
-                <option value="name">{t("文件名")}</option>
-              </select>
-            </label>
-            <div className="frame-stepper audit-pager">
-              <button type="button" aria-label={t("上一批")} disabled={offset <= 0} onClick={() => setOffset((value) => Math.max(0, value - AUDIT_PAGE_SIZE))}><IconChevronLeft size={17} /></button>
-              <span>{audit.total ? `${audit.offset + 1}–${audit.offset + audit.analyzedCount} / ${audit.total}` : "0 / 0"}</span>
-              <button type="button" aria-label={t("下一批")} disabled={audit.offset + audit.analyzedCount >= audit.total} onClick={() => setOffset((value) => value + AUDIT_PAGE_SIZE)}><IconChevronRight size={17} /></button>
-            </div>
+      <div className="audit-scroll-area">
+        <header className="audit-ready-header">
+          <div className="audit-ready-state">
+            <span><IconShieldCheck size={21} /></span>
+            <div><strong>{notice ?? t("数据审计就绪")}</strong><small>{t("每批最多 {count} 张，切换批次或筛选会清空勾选。", { count: AUDIT_PAGE_SIZE })}</small></div>
           </div>
+          <dl>
+            <div><dt>{t("数据集")}</dt><dd>{side.toUpperCase()} ALIGNED</dd></div>
+            <div><dt>{t("分析范围")}</dt><dd>{audit.offset + 1}–{audit.offset + audit.analyzedCount}</dd></div>
+            <div><dt>{t("清晰度规则")}</dt><dd>{t("XSeg 优先")}</dd></div>
+            <div><dt>{t("规则版本")}</dt><dd>v{audit.schemaVersion ?? 1}</dd></div>
+          </dl>
+        </header>
 
-          <div className="audit-grid-heading">
-            <span>{t("显示 {count} / {pageTotal}", { count: visibleItems.length, pageTotal: audit.analyzedCount })}</span>
-            <button type="button" className="text-button" disabled={!visibleItems.length || marked.length === visibleItems.length}
-              onClick={() => setChecked(new Set(visibleItems.map(item => item.name)))}>{t("勾选筛选结果")}</button>
-            <button type="button" className="text-button" disabled={!marked.length} onClick={() => setChecked(new Set())}>{t("清空勾选")}</button>
-            {recovery}
-          </div>
-          {visibleItems.length ? (
-            <div className="audit-face-grid">
-              {visibleItems.map((item) => (
-                <div key={item.name} className="audit-sample">
-                <button
-                  className={selected?.name === item.name ? "is-selected" : ""}
-                  type="button"
-                  onClick={() => setSelectedName(item.name)}
-                  aria-pressed={selected?.name === item.name}
-                >
-                  <span className={`audit-card-mask ${item.hasAppliedMask ? "is-xseg" : "is-empty"}`}><IconMask size={10} />{item.hasAppliedMask ? "XSEG" : t("无遮罩")}</span>
-                  <img src={item.imageUrl} alt="" loading="lazy" decoding="async" />
-                  <span className="audit-card-title"><strong>{item.name}</strong><small>{(item.qualityScore ?? 0).toFixed(2)}</small></span>
-                  <i className="audit-card-score"><b style={{ width: percent(item.qualityScore) }} /></i>
-                  <span className="audit-card-meta"><small>{item.sourceFilename ?? t("无源帧信息")}</small>{item.issues[0] && <em>{t(ISSUE_LABELS[item.issues[0]] ?? item.issues[0])}</em>}</span>
-                </button>
-                <input type="checkbox" aria-label={t("勾选 {name}", { name: item.name })} checked={checked.has(item.name)}
-                  onChange={() => toggle(item.name)}/>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="tool-inline-empty"><IconCheck size={18} />{t("当前筛选下没有问题样本")}</div>
-          )}
+        <section className="audit-kpi-strip" aria-label={t("审计摘要") }>
+          <div className="is-total"><span>{t("样本总量")}</span><strong>{audit.total.toLocaleString()}</strong><small>{t("本批分析 {count}", { count: audit.analyzedCount })}</small></div>
+          <div className="is-usable"><span>{t("通过基本校验")}</span><strong>{audit.usableCount ?? 0}</strong><small>{percent((audit.usableCount ?? 0) / Math.max(audit.analyzedCount, 1))}</small></div>
+          <div className="is-warning"><span>{t("需关注")}</span><strong>{audit.issueItemCount ?? 0}</strong><small>{t("本批规则提示样本")}</small></div>
+          <div className="is-danger"><span>{t("高风险")}</span><strong>{audit.severeIssueCount ?? 0}</strong><small>{t("需优先处理")}</small></div>
         </section>
+        <p className="tool-audit-summary-note">{t("“通过基本校验”统计可读取 DFL 元数据且基础质量分达到阈值的素材；“需关注”统计存在规则提示的素材，两类可重叠。")}
+          <br/>{t("通过基本校验不代表已通过人物或训练选集确认。缺失元数据、图片无法读取等高风险须先处理。")}</p>
 
-        <aside className="tool-inspector audit-inspector">
-          {selected ? (
-            <>
-              <header><div><span>{t("质量检查器")}</span><strong>{selected.name}</strong></div><small>{selectedIndex + 1} / {visibleItems.length}</small></header>
-              <div className="audit-inspector-preview">
-                <img className="tool-inspector-image" src={selected.imageUrl} alt="" decoding="async" />
-                <span className={selected.hasAppliedMask ? "is-xseg" : ""}>{selected.hasAppliedMask ? t("含 XSeg 遮罩") : t("无 XSeg 遮罩")}</span>
+        <div className="dataset-audit-layout">
+          <section className="dataset-audit-main">
+            <div className="audit-filter-bar">
+              <label className="audit-search"><IconSearch size={15} /><input value={query} onChange={(event) => { setChecked(new Set()); setQuery(event.target.value); }} placeholder={t("搜索文件名或源帧…")} aria-label={t("搜索审计样本")} /></label>
+              <label><IconFilter size={14} /><span>{t("问题")}</span>
+                <select aria-label={t("按问题筛选") } value={issue} onChange={(event) => { setChecked(new Set()); setIssue(event.target.value); }}>
+                  <option value="all">{t("全部样本")}</option>
+                  {Object.entries(ISSUE_LABELS).map(([value, label]) => (
+                    <option key={value} value={value}>{t(label)} · {audit.issueCounts[value] ?? 0}</option>
+                  ))}
+                </select>
+              </label>
+              <label><IconMask size={14} /><span>{t("遮罩")}</span>
+                <select aria-label={t("按遮罩状态筛选") } value={maskFilter} onChange={(event) => { setChecked(new Set()); setMaskFilter(event.target.value); }}>
+                  <option value="all">{t("全部遮罩状态")}</option>
+                  <option value="xseg">{t("已有 XSeg")}</option>
+                  <option value="none">{t("无 XSeg")}</option>
+                </select>
+              </label>
+              <label><span>{t("排序")}</span>
+                <select aria-label={t("审计样本排序") } value={sort} onChange={(event) => setSort(event.target.value)}>
+                  <option value="quality">{t("质量从低到高")}</option>
+                  <option value="sharpness">{t("清晰度从低到高")}</option>
+                  <option value="brightness">{t("亮度从低到高")}</option>
+                  <option value="name">{t("文件名")}</option>
+                </select>
+              </label>
+              <div className="frame-stepper audit-pager">
+                <button type="button" aria-label={t("上一批")} disabled={offset <= 0} onClick={() => setOffset((value) => Math.max(0, value - AUDIT_PAGE_SIZE))}><IconChevronLeft size={17} /></button>
+                <span>{audit.total ? `${audit.offset + 1}–${audit.offset + audit.analyzedCount} / ${audit.total}` : "0 / 0"}</span>
+                <button type="button" aria-label={t("下一批")} disabled={audit.offset + audit.analyzedCount >= audit.total} onClick={() => setOffset((value) => value + AUDIT_PAGE_SIZE)}><IconChevronRight size={17} /></button>
               </div>
-              <div className="audit-inspector-tabs"><strong>{t("质量报告")}</strong><span>{formatBytes(selected.bytes)}</span></div>
-              <div className="audit-metric-list">
-                <AuditMetric label={t("综合质量")} value={selected.qualityScore} display={(selected.qualityScore ?? 0).toFixed(3)} tone={(selected.qualityScore ?? 0) < 0.24 ? "warning" : "default"} />
-                <AuditMetric label={t("清晰度")} value={selected.sharpness} display={(selected.sharpness ?? 0).toFixed(3)} detail={selected.sharpnessScope === "xseg" ? t("仅统计 XSeg 遮罩内") : t("按全图统计")} tone={(selected.sharpness ?? 0) < 0.24 ? "warning" : "default"} />
-                {selected.sharpnessScope === "xseg" && <AuditMetric label={t("全图清晰度基线")} value={selected.fullSharpness} display={(selected.fullSharpness ?? 0).toFixed(3)} detail={t("用于对照，不参与模糊判定")} />}
-                <AuditMetric label={t("曝光稳定度")} value={exposureScore} display={exposureScore.toFixed(3)} />
-                <AuditMetric label={t("遮罩覆盖") } value={selected.maskCoverage} display={selected.hasAppliedMask ? percent(selected.maskCoverage) : "—"} detail={selected.hasAppliedMask ? t("内缩后有效像素 {count}", { count: selected.maskSamplePixels ?? 0 }) : t("本样本使用全图清晰度")} tone={selected.hasAppliedMask && !selected.maskValid ? "warning" : "xseg"} />
+            </div>
+
+            <div className="audit-grid-heading">
+              <span>{t("显示 {count} / {pageTotal}", { count: visibleItems.length, pageTotal: audit.analyzedCount })}</span>
+              <button type="button" className="text-button" disabled={!visibleItems.length || marked.length === visibleItems.length}
+                onClick={() => setChecked(new Set(visibleItems.map(item => item.name)))}>{t("勾选筛选结果")}</button>
+              <button type="button" className="text-button" disabled={!marked.length} onClick={() => setChecked(new Set())}>{t("清空勾选")}</button>
+              {recovery}
+            </div>
+            {visibleItems.length ? (
+              <div className="audit-face-grid">
+                {visibleItems.map((item) => (
+                  <div key={item.name} className="audit-sample">
+                  <button
+                    className={selected?.name === item.name ? "is-selected" : ""}
+                    type="button"
+                    onClick={() => setSelectedName(item.name)}
+                    aria-pressed={selected?.name === item.name}
+                  >
+                    <span className={`audit-card-mask ${item.hasAppliedMask ? "is-xseg" : "is-empty"}`}><IconMask size={10} />{item.hasAppliedMask ? "XSEG" : t("无遮罩")}</span>
+                    <img src={item.imageUrl} alt="" loading="lazy" decoding="async" />
+                    <span className="audit-card-title"><strong>{item.name}</strong><small>{(item.qualityScore ?? 0).toFixed(2)}</small></span>
+                    <i className="audit-card-score"><b style={{ width: percent(item.qualityScore) }} /></i>
+                    <span className="audit-card-meta"><small>{item.sourceFilename ?? t("无源帧信息")}</small>{item.issues[0] && <em>{t(ISSUE_LABELS[item.issues[0]] ?? item.issues[0])}</em>}</span>
+                  </button>
+                  <input type="checkbox" aria-label={t("勾选 {name}", { name: item.name })} checked={checked.has(item.name)}
+                    onChange={() => toggle(item.name)}/>
+                  </div>
+                ))}
               </div>
-              <dl className="tool-inspector-data">
-                <div><dt>{t("姿态")}</dt><dd>{selected.yaw == null ? "—" : `${selected.yaw.toFixed(1)}° / ${selected.pitch.toFixed(1)}°`}</dd></div>
-                <div><dt>{t("源帧")}</dt><dd title={selected.sourceFilename ?? ""}>{selected.sourceFilename ?? "—"}</dd></div>
-                <div><dt>{t("遮罩判定")}</dt><dd>{selected.sharpnessScope === "xseg" ? t("XSeg 区域") : t("全图回退")}</dd></div>
-              </dl>
-              <div className="tool-issue-list">
-                {selected.issues.length
-                  ? selected.issues.map((value) => <span key={value}>{t(ISSUE_LABELS[value] ?? value)}</span>)
-                  : <span className="is-ok"><IconCheck size={13} />{t("未发现规则问题")}</span>}
-              </div>
-            </>
-          ) : <div className="tool-inline-empty">{t("选择一个样本查看详情")}</div>}
-        </aside>
+            ) : (
+              <div className="tool-inline-empty"><IconCheck size={18} />{t("当前筛选下没有问题样本")}</div>
+            )}
+          </section>
+
+          <aside className="tool-inspector audit-inspector">
+            {selected ? (
+              <>
+                <header><div><span>{t("质量检查器")}</span><strong>{selected.name}</strong></div><small>{selectedIndex + 1} / {visibleItems.length}</small></header>
+                <div className="audit-inspector-preview">
+                  <img className="tool-inspector-image" src={selected.imageUrl} alt="" decoding="async" />
+                  <span className={selected.hasAppliedMask ? "is-xseg" : ""}>{selected.hasAppliedMask ? t("含 XSeg 遮罩") : t("无 XSeg 遮罩")}</span>
+                </div>
+                <div className="audit-inspector-tabs"><strong>{t("质量报告")}</strong><span>{formatBytes(selected.bytes)}</span></div>
+                <div className="audit-metric-list">
+                  <AuditMetric label={t("综合质量")} value={selected.qualityScore} display={(selected.qualityScore ?? 0).toFixed(3)} tone={(selected.qualityScore ?? 0) < 0.24 ? "warning" : "default"} />
+                  <AuditMetric label={t("清晰度")} value={selected.sharpness} display={(selected.sharpness ?? 0).toFixed(3)} detail={selected.sharpnessScope === "xseg" ? t("仅统计 XSeg 遮罩内") : t("按全图统计")} tone={(selected.sharpness ?? 0) < 0.24 ? "warning" : "default"} />
+                  {selected.sharpnessScope === "xseg" && <AuditMetric label={t("全图清晰度基线")} value={selected.fullSharpness} display={(selected.fullSharpness ?? 0).toFixed(3)} detail={t("用于对照，不参与模糊判定")} />}
+                  <AuditMetric label={t("曝光稳定度")} value={exposureScore} display={exposureScore.toFixed(3)} />
+                  <AuditMetric label={t("遮罩覆盖") } value={selected.maskCoverage} display={selected.hasAppliedMask ? percent(selected.maskCoverage) : "—"} detail={selected.hasAppliedMask ? t("内缩后有效像素 {count}", { count: selected.maskSamplePixels ?? 0 }) : t("本样本使用全图清晰度")} tone={selected.hasAppliedMask && !selected.maskValid ? "warning" : "xseg"} />
+                </div>
+                <dl className="tool-inspector-data">
+                  <div><dt>{t("姿态")}</dt><dd>{selected.yaw == null ? "—" : `${selected.yaw.toFixed(1)}° / ${selected.pitch.toFixed(1)}°`}</dd></div>
+                  <div><dt>{t("源帧")}</dt><dd title={selected.sourceFilename ?? ""}>{selected.sourceFilename ?? "—"}</dd></div>
+                  <div><dt>{t("遮罩判定")}</dt><dd>{selected.sharpnessScope === "xseg" ? t("XSeg 区域") : t("全图回退")}</dd></div>
+                </dl>
+                <div className="tool-issue-list">
+                  {selected.issues.length
+                    ? selected.issues.map((value) => <span key={value}>{t(ISSUE_LABELS[value] ?? value)}</span>)
+                    : <span className="is-ok"><IconCheck size={13} />{t("未发现规则问题")}</span>}
+                </div>
+              </>
+            ) : <div className="tool-inline-empty">{t("选择一个样本查看详情")}</div>}
+          </aside>
+        </div>
       </div>
 
       <footer className="audit-action-dock">
@@ -495,12 +491,32 @@ export function MergeReviewPanel({ refreshVersion, onError, onOpenCommand }) {
     setReview(null);
     setError(null);
     void runtimeApi.mergeReview({ offset, limit: REVIEW_PAGE_SIZE })
-      .then((value) => { if (!cancelled) { setReview(value); setIndex(0); } })
+      .then((value) => { if (!cancelled) { setReview(value); setIndex(seekIndex.current); seekIndex.current=0; } })
       .catch((nextError) => { if (!cancelled) { setError(nextError); onError(nextError); } });
     return () => { cancelled = true; };
   }, [offset, onError, refreshVersion, retry]);
+  const [view,setView] = useState("三联");
+  const [split,setSplit] = useState(50);
+  const progress = useReviewMarks(review?.total ? {kind:"frames",version:review.revision,total:review.total} : null);
+  const marks = progress.marks;
+  const seekIndex = useRef(0);
   const selected = review?.items[index] ?? null;
+  const seek = n => {
+    const start = Math.floor(n/REVIEW_PAGE_SIZE)*REVIEW_PAGE_SIZE;
+    if (offset===start) setIndex(n-start);
+    else { seekIndex.current = n-start; setOffset(start); }
+  };
   const verification = review?.sequenceVerification;
+  useEffect(() => {
+    if (verification?.provenance !== "pending") return;
+    let active = true;
+    const timer = setTimeout(() => {
+      runtimeApi.mergeReview({ offset, limit: REVIEW_PAGE_SIZE }).then(next => {
+        if (active) setReview(next);
+      }).catch(err => { if (active) setError(err); });
+    }, 1800);
+    return () => { active = false; clearTimeout(timer); };
+  }, [verification, offset]);
   const invalid = verification?.provenance === "invalid";
   if (error) return <ErrorState error={error} onRetry={() => setRetry((value) => value + 1)} />;
   if (!review) return <LoadingState label={t("正在建立源帧、合成帧与遮罩索引…")} />;
@@ -516,19 +532,35 @@ export function MergeReviewPanel({ refreshVersion, onError, onOpenCommand }) {
       </CompactSummary>
       {review.total > 0 && verification ? (
         <p role="status" className={verification.provenance === "verified" ? "is-ok" : "is-warning"}>
-          {t(invalid ? "序列核对未通过，请检查帧、遮罩和合成回执。" : verification.provenance === "verified"
+          {t(verification.provenance === "pending" ? "正在后台核对全部帧，暂未验证。" : invalid ? "序列核对未通过，请检查帧、遮罩和合成回执。" : verification.provenance === "verified"
             ? "已核对原帧、合成帧和遮罩的散列与顺序。" : "帧标识已配对。缺少合成回执，来源未验证。")}
           {invalid && verification.error ? ` ${verification.error}` : null}
         </p>
       ) : null}
       {selected ? (
         <>
-          <div className="merge-triptych">
+          <div className="desk-line">
+            {["三联","分割对比","遮罩叠加"].map(v => <button key={v} aria-pressed={view===v} onClick={() => setView(v)}>{t(v)}</button>)}
+            {view!=="三联" && <input type="range" aria-label={t("对比比例")} value={split} onChange={e => setSplit(+e.target.value)}/>}
+            <form onSubmit={e => { e.preventDefault(); seek(Number(e.currentTarget.elements.frame.value)-1); }}>
+              <input key={offset+index} aria-label={t("定位帧号")} type="number" name="frame" required min={1} max={review.total} defaultValue={offset+index+1}/><button>{t("定位")}</button>
+            </form>
+            <button disabled={progress.disabled} onClick={()=>progress.toggle(offset+index)}>{t(marks.includes(offset+index) ? "取消标记" : "标记问题帧")}</button>
+            {progress.error && <span role="alert">{t("复核进度未确认")} · {t(progress.error.message)}
+              <button onClick={()=>setRetry(v=>v+1)}>{t("重新读取")}</button></span>}
+            <select aria-label={t("定位问题帧")} value="" onChange={e => seek(+e.target.value)}><option value="" disabled>{t("问题帧 · {count}", { count: marks.length })}</option>
+              {marks.map(n => <option value={n} key={n}>{t("第 {frame} 帧", { frame: n + 1 })}</option>)}</select>
+          </div>
+          {view==="三联" || !selected.complete ? <div className="merge-triptych">
             {[{ label: t("DST 原帧"), url: selected.sourceUrl }, { label: t("合成结果"), url: selected.mergedUrl }, { label: t("合成遮罩"), url: selected.maskUrl }].map((item) => (
               <figure key={item.label}><figcaption>{item.label}</figcaption>{item.url ? <img src={item.url} alt="" /> : <div><IconAlertTriangle size={22} />{t("文件缺失")}</div>}</figure>
             ))}
-          </div>
-          <div className="merge-review-footer"><span>{selected.name}</span><strong className={selected.complete && !invalid ? "is-ok" : "is-warning"}>{selected.complete && !invalid ? t("可进入编码复核") : t("需要重新合成")}</strong><button className="button primary" type="button" onClick={() => onOpenCommand("merge")}><IconPlayerPlay size={15} />{t("打开引导式合成")}</button></div>
+          </div> : <div style={{position:"relative",margin:"auto",maxWidth:860}}>
+            <img src={selected.mergedUrl} style={{display:"block",width:"100%"}} alt={t("合成结果")}/>
+            <img src={view==="遮罩叠加" ? selected.maskUrl : selected.sourceUrl} alt={t(view)} style={{position:"absolute",inset:0,width:"100%",
+              ...(view==="遮罩叠加" ? {opacity:split/100} : {clipPath:"inset(0 "+(100-split)+"% 0 0)"})}}/>
+          </div>}
+          <div className="merge-review-footer"><span>{selected.name}</span><strong className={selected.complete && !invalid ? "is-ok" : "is-warning"}>{verification?.provenance === "pending" ? t("校验中") : selected.complete && !invalid ? t("可进入编码复核") : t("需要重新合成")}</strong><button className="button primary" type="button" onClick={() => onOpenCommand("merge")}><IconPlayerPlay size={15} />{t("打开引导式合成")}</button></div>
         </>
       ) : <div className="tool-workbench-state"><IconPhoto size={26} /><strong>{t("还没有 DST 帧")}</strong><span>{t("先提取目标视频帧，再进行合成复核。")}</span></div>}
     </div>

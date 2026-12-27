@@ -21,7 +21,7 @@ test("TAE-only projects retain their model through training inputs, merge, previ
     assert.deepEqual(resolveModelAction(id, parameters, selection),
       { commandId, parameters: { ...parameters, forceModelName: tae.name } });
   }
-  assert.equal(getNextWorkflowStep({ models: [tae] }, 0, true).commandId, "merge.tae");
+  assert.equal(getNextWorkflowStep({ models: [tae] }, 0, true).commandId, "merge.preview_tae");
   assert.deepEqual(resolveModelAction("train.me", null, selection), { commandId: "train.me", parameters: null });
 });
 
@@ -36,7 +36,7 @@ test("two families require a choice until the user selects a checkpoint or a mat
   assert.equal(selectTrainingJob([history, trained], history, sibling), null);
   const selected = modelNavigation(models, null, sibling);
   assert.equal(selected.model, sibling);
-  assert.equal(getNextWorkflowStep({ models }, 0, true, {}, selected).commandId, "merge.tae");
+  assert.equal(getNextWorkflowStep({ models }, 0, true, {}, selected).commandId, "merge.preview_tae");
   assert.equal(resolveModelAction("merge", null, selected).parameters.forceModelName, sibling.name);
   assert.equal(resolveModelAction("export.dfm_tae", { forceModelName: tae.name }, selected).parameters.forceModelName, tae.name);
   const live = { ...history, state: "running" };

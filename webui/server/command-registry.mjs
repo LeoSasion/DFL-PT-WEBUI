@@ -1,4 +1,12 @@
-import { readdirSync } from "node:fs";
+import { requireStepSpace } from "./workflow-storage.mjs";
+import { readCheckpointMetadata, savePending } from "./checkpoint-metadata.mjs";
+import { FACE_PARAMETERS, FRAME_FACE_PARAMETERS, SORT_PARAMETERS, CUT_PARAMETERS,
+  DENOISE_PARAMETERS, PACK_PARAMETERS } from "./dataset-parameters.mjs";
+import { CommandValidationError, validateParameterValue } from "./command-validation.mjs";
+export { CommandValidationError };
+import { GPU_PARAMETERS, FRAME_PARAMETERS, MERGE_PARAMETERS } from "./media-parameters.mjs";
+import { lstatSync, readdirSync } from "node:fs";
+import { videoName } from "./material-files.mjs";
 import { sha256File } from "./hash-file.mjs";
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { runHelperProcess } from "./helper-process.mjs";
@@ -12,132 +20,13 @@ import { RestorationManager } from "./restoration-manager.mjs";
 import { bestFacesetManager } from "./best-faceset-manager.mjs";
 import { mergePreviewDirectory, assertMergePreviewLocation, inspectMergePreview } from "./merge-preview-manager.mjs";
 import { inspectMergeSequence, pendingVideoDelivery } from "./merge-sequence.mjs";
+import { checkEncodeSource, projectStamp } from "./lineage.mjs";
 import { ME_CONFIG_PARAMETERS, ME_DEFAULT_CONFIG, configFromParameters, validateMeConfig } from "../shared/me-training-options.mjs";
 import { TAE_CONFIG_PARAMETERS, TAE_RESUME_MUTABLE_KEYS, TAE_STRUCTURAL_PARAMETERS,
   configFromTaeParameters, parametersFromTaeConfig, validateTaeConfig } from "../shared/tae-training-options.mjs";
 import { verifyTaeDependencies } from "./tae-dependencies.mjs";
 import { defaultTaeWeightsPath, inspectTaeWeights, localTaeWeightsPath, TAE_VAE_SHA256 } from "./tae-weights.mjs";
 import { verifyExtremeExport, verifyDfmReceipt } from "./dfm-export.mjs";
-
-const GPU_PARAMETERS = [
-  {
-    id: "gpuIndexes",
-    label: "GPU 索引",
-    type: "text",
-    default: "",
-    placeholder: "留空自动选择，例如 0 或 0,1",
-    help: "仅接受逗号分隔的数字；留空时交给 DFL 自动选择。",
-    format: "gpu-indexes",
-    advanced: true,
-  },
-  {
-    id: "cpuOnly",
-    label: "仅使用 CPU",
-    type: "boolean",
-    default: false,
-    help: "调试兼容性时使用；速度通常明显更慢。",
-    advanced: true,
-  },
-];
-
-const FRAME_PARAMETERS = [
-  {
-    id: "outputExt",
-    label: "帧图片格式",
-    type: "select",
-    default: "png",
-    options: [
-      { value: "png", label: "PNG（推荐）" },
-      { value: "jpg", label: "JPG（更省空间）" },
-    ],
-  },
-  {
-    id: "fps",
-    label: "每秒提取帧数",
-    type: "number",
-    default: 0,
-    min: 0,
-    max: 240,
-    integer: true,
-    help: "0 表示沿用原视频完整帧率。",
-  },
-];
-
-const FACE_PARAMETERS = [
-  {
-    id: "detector",
-    label: "检测器",
-    type: "select",
-    default: "yolo26s-face",
-    options: [
-      { value: "s3fd", label: "S3FD（当前兼容基线）" },
-      { value: "yolo11m-face", label: "YOLO11m-face（H3CE 对照基线）" },
-      { value: "yolo12l-face", label: "YOLO12l-face（质量候选）" },
-      { value: "yolo26s-face", label: "YOLO26s-face（推荐）" },
-      { value: "manual", label: "手动" },
-    ],
-    help: "新提取推荐 YOLO26s，已通过固定难例与 Astra 视觉复核；S3FD 可用于旧流程兼容。缺少本地权重时会阻止启动。",
-  },
-  {
-    id: "landmarkModel", label: "关键点方案", type: "select", default: "tufa",
-    options: [{ value: "tufa", label: "TUFA（推荐）" }, { value: "fan", label: "FAN（旧流程兼容）" }],
-    help: "普通人脸使用原生 TUFA68 对齐，同时保留 TUFA98 眼嘴审核；HEAD 使用真实 FAN3D 对齐与 TUFA98 审核。已有 aligned 不会被自动改写。",
-  },
-  {
-    id: "faceType",
-    label: "人脸类型",
-    type: "select",
-    default: "whole_face",
-    options: [
-      { value: "whole_face", label: "whole_face" },
-      { value: "full_face", label: "full_face" },
-      { value: "half_face", label: "half_face" },
-      { value: "head", label: "head" },
-      { value: "mark_only", label: "mark_only" },
-    ],
-  },
-  {
-    id: "imageSize",
-    label: "人脸图片尺寸",
-    type: "select",
-    default: 512,
-    options: [
-      { value: 128, label: "128 px（快速测试）" },
-      { value: 256, label: "256 px" },
-      { value: 512, label: "512 px（推荐）" },
-      { value: 768, label: "768 px" },
-      { value: 1024, label: "1024 px" },
-    ],
-  },
-  {
-    id: "maxFaces",
-    label: "每帧最大人脸数",
-    type: "number",
-    default: 1,
-    min: 1,
-    max: 32,
-    integer: true,
-  },
-  {
-    id: "jpegQuality",
-    label: "JPEG 质量",
-    type: "number",
-    default: 100,
-    min: 50,
-    max: 100,
-    integer: true,
-    advanced: true,
-  },
-  ...GPU_PARAMETERS,
-];
-
-const FRAME_FACE_PARAMETERS = [
-  ...FACE_PARAMETERS,
-  {
-    id: "outputDebug", label: "写入调试图片", type: "boolean", default: false, advanced: true,
-    help: "将人脸框和关键点图片写入 aligned_debug。关闭时保留已有调试图片。",
-  },
-];
 
 async function verifyDebugDirectory(side, context) {
   if (context.launchMode !== "guided" || !context.parameters?.outputDebug) return;
@@ -205,37 +94,6 @@ async function verifyFaceEnhancement(modelId) {
   if (result.code !== 0) throw new CommandValidationError("人脸修复资源或可选依赖尚未准备，请在安装器中导入修复资源与依赖", "FACE_ENHANCEMENT_UNAVAILABLE", { reason: result.stderr.slice(-600) });
   return JSON.parse(result.stdout);
 }
-
-const SORT_PARAMETERS = [
-  {
-    id: "method",
-    label: "旧批次排序方式",
-    type: "select",
-    default: "quality-coverage",
-    options: [
-      { value: "quality-coverage", label: "批次质量分项与姿态 / 眼口排序（最多 500 张）" },
-      { value: "final-fast", label: "姿态覆盖 + 源框尺寸代理（非清晰度评分）" },
-      { value: "final", label: "姿态覆盖 + CPBD 清晰度" },
-      { value: "origname", label: "origname（恢复原顺序）" },
-      { value: "blur", label: "blur" },
-      { value: "motion-blur", label: "motion-blur" },
-      { value: "face-yaw", label: "face-yaw" },
-      { value: "face-pitch", label: "face-pitch" },
-      { value: "face-source-rect-size", label: "face-source-rect-size" },
-      { value: "hist", label: "hist" },
-      { value: "hist-dissim", label: "hist-dissim" },
-      { value: "brightness", label: "brightness" },
-      { value: "hue", label: "hue" },
-      { value: "black", label: "black" },
-      { value: "oneface", label: "oneface" },
-      { value: "absdiff", label: "absdiff" },
-    ],
-  },
-  { id: "dryRun", label: "仅预览排序计划", type: "boolean", default: false, help: "预览源/目标与归档清单，素材保留。" },
-  { id: "targetCount", label: "批次质量排序保留上限", type: "number", default: 2000, min: 1, max: 500000, integer: true, help: "仅作用于当前批次；超过本批数量时全部保留。选择代表性训练集请使用「质量方案 → 最佳训练人脸」。原件与历史排序恢复记录保留。" },
-  { id: "offset", label: "质量排序批次起点（从 0 开始）", type: "number", default: 0, min: 0, max: 500000, integer: true, help: "仅用于批次质量排序；范围外保留原名与原字节。" },
-  { id: "limit", label: "本批质量排序数量", type: "number", default: 500, min: 1, max: 500, integer: true, help: "本轮最多 500 张，范围与全部分项写入回执；完整训练集选择使用最佳训练人脸。" },
-];
 
 const TRAIN_PARAMETERS = [
   {
@@ -365,6 +223,9 @@ async function requireTaeRuntime() {
 }
 
 async function assertRestoreComplete(directory) {
+  if (await savePending(directory)) {
+    throw new CommandValidationError("检查点正在保存或上次保存中断。停训后请先运行 recover-save，再重试。", "MODEL_SAVE_PENDING");
+  }
   for (const family of ["ME", "TAE"]) {
     const marker = path.join(directory, `.${family.toLowerCase()}-restore.json`);
     try { await lstat(marker); }
@@ -378,16 +239,14 @@ async function assertRestoreComplete(directory) {
 }
 
 async function requireTaeCheckpoint(name) {
-  const directory = meModelDirectory(name);
+  const directory = modelDirectory(name, "TAE");
   await assertRestoreComplete(directory);
   const checkpoint = path.join(directory, "tae.pt");
   await requireFile(checkpoint, "所选 TAE 检查点不存在", "MODEL_MISSING");
   if (!(await stat(checkpoint)).size) throw new CommandValidationError("所选 TAE 检查点为空", "MODEL_INVALID");
   let metadata;
   try {
-    const file = path.join(directory, "metadata.json");
-    if ((await stat(file)).size > 65536) throw new Error("metadata too large");
-    metadata = JSON.parse(await readFile(file, "utf8"));
+    ({ metadata } = await readCheckpointMetadata(directory));
     if (metadata.format !== "tae-liae-pytorch" || metadata.version !== 1 || metadata.model_class !== "TAE"
       || (metadata.modelClass !== undefined && metadata.modelClass !== "TAE")
       || metadata.name !== name || metadata.checkpoint !== "tae.pt"
@@ -402,7 +261,7 @@ async function requireTaeCheckpoint(name) {
 }
 
 async function requireStoppedTaeModel(name) {
-  const directory = meModelDirectory(name);
+  const directory = modelDirectory(name, "TAE");
   // Do not traverse a junction, including the model root itself, when
   // resolving an explicitly selected parent from the current project.
   for (const target of [path.dirname(directory), directory]) {
@@ -432,7 +291,7 @@ async function verifyTaeParent(parent, weights, expected, run = runHelperProcess
   // The Python inspector holds the same OS lock as training and restore. It
   // verifies the tensors, VAE and checkpoint digest in one read-only pass.
   const result = await run(PATHS.python, [PATHS.taeMain, "inspect-pretraining",
-    "--model", meModelDirectory(parent.name), "--vae-weights", weights], {
+    "--model", modelDirectory(parent.name, "TAE"), "--vae-weights", weights], {
     cwd: PATHS.repositoryRoot, env: buildDflEnvironment("pytorch"),
     timeoutMs: 600_000, maxBytes: 128 * 1024, label: "TAEQI2.1 预训练底模校验",
   });
@@ -460,7 +319,7 @@ async function verifyTaeParent(parent, weights, expected, run = runHelperProcess
 async function inspectTaeTrainingIntent(context) {
   if (context.launchMode !== "guided") throw new CommandValidationError("TAE 训练需要使用任务向导", "PARAMETER_INVALID");
   const parameters = context.parameters;
-  const directory = meModelDirectory(parameters.forceModelName);
+  const directory = modelDirectory(parameters.forceModelName, "TAE");
   if (parameters.initializeFrom) await context.checkAccess?.();
   const parent = parameters.initializeFrom ? await taePretrainingParent(parameters.initializeFrom) : null;
   if (!parameters.silentStart) await assertRestoreComplete(directory);
@@ -497,29 +356,29 @@ async function inspectTaeTrainingIntent(context) {
   const vae_weights = await requireTaeWeights(parameters.vae_weights, metadata?.vae_weights || parent?.vae_weights);
   const initialization = parent && await verifyTaeParent(parent, vae_weights, parameters.initializeSha256, context.runTaeInspection);
   return { config, changes, newOptimizationStage: changes.length > 0, resumed: Boolean(metadata), vae_weights,
-    ...(parent && { initializeFrom: meModelDirectory(parent.name), initialization }),
+    ...(parent && { initializeFrom: modelDirectory(parent.name, "TAE"), initialization }),
     pretraining, pretrainingDataDir: parameters.pretrainingDataDir || metadata?.pretraining_data || "" };
 }
 
-function meModelDirectory(name) {
+function modelDirectory(name, family) {
   if (typeof name !== "string" || !name || name.length > 64 || name.trim() !== name
       || /[/\\:*?"<>|\u0000-\u001f]/.test(name) || /[. ]$/.test(name)
       || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) {
-    throw new CommandValidationError("请选择 ME 模型或输入有效的新模型名称", "PARAMETER_INVALID");
+    throw new CommandValidationError(family === "TAE"
+      ? "请选择 TAEQI2.1 模型或输入有效的新模型名称"
+      : "请选择 ME 模型或输入有效的新模型名称", "PARAMETER_INVALID");
   }
-  return assertWithin(path.join(PATHS.workspaceRoot, "model"), path.join(PATHS.workspaceRoot, "model", name), "ME 模型目录");
+  return assertWithin(path.join(PATHS.workspaceRoot, "model"), path.join(PATHS.workspaceRoot, "model", name), family === "TAE" ? "TAEQI2.1 模型目录" : "ME 模型目录");
 }
 
 async function requireMeCheckpoint(name) {
-  const directory = meModelDirectory(name);
+  const directory = modelDirectory(name, "ME");
   await assertRestoreComplete(directory);
   await requireFile(path.join(directory, "me.pt"), "所选 ME 检查点不存在，请重新选择模型", "MODEL_MISSING");
   if (!(await stat(path.join(directory, "me.pt"))).size) throw new CommandValidationError("所选 ME 检查点为空", "MODEL_INVALID");
   let metadata;
   try {
-    const file = path.join(directory, "metadata.json");
-    if ((await stat(file)).size > 65536) throw new Error("metadata too large");
-    metadata = JSON.parse(await readFile(file, "utf8"));
+    ({ metadata } = await readCheckpointMetadata(directory));
   } catch {
     throw new CommandValidationError("所选 ME 模型元数据不可读取", "MODEL_INVALID");
   }
@@ -541,7 +400,7 @@ async function inspectMeTrainingIntent(context) {
   if (context.launchMode !== "guided") {
     throw new CommandValidationError("ME PyTorch 训练需要在任务向导中明确选择模型与设备", "PARAMETER_INVALID");
   }
-  const directory = meModelDirectory(parameters.forceModelName);
+  const directory = modelDirectory(parameters.forceModelName, "ME");
   if (!parameters.silentStart) await assertRestoreComplete(directory);
   const metadata = parameters.silentStart ? await requireMeCheckpoint(parameters.forceModelName) : null;
   if (!metadata && await pathExists(directory) && !(await isMeDebugDirectory(directory))) {
@@ -586,7 +445,7 @@ async function inspectMeTrainingIntent(context) {
     const initialConfig = { ...ME_DEFAULT_CONFIG, ...initial.config };
     const mismatches = ME_CONFIG_PARAMETERS.filter(item => item.structural && initialConfig[item.configKey] !== config[item.configKey]);
     if (mismatches.length) throw new CommandValidationError(`初始化模型网络结构不匹配：${mismatches.map(item => item.configKey).join(", ")}`, "MODEL_CONFIG_INCOMPATIBLE");
-    initializeFrom = meModelDirectory(parameters.initializeFrom);
+    initializeFrom = modelDirectory(parameters.initializeFrom, "ME");
   }
   return { config, changes, initializeFrom, resumed: Boolean(metadata) };
 }
@@ -707,269 +566,6 @@ async function inspectTrainingResources(parameters = {}) {
   };
 }
 
-const MERGE_PARAMETERS = [
-  { id: "dstFaceset", label: "DST 人脸集", type: "text", default: "data_dst/aligned", maxLength: 1024, format: "workspace-path",
-    help: "选择与本次合成匹配的 aligned 文件夹，也可使用已复核的修复或遮罩副本。" },
-  {
-    id: "forceModelName",
-    label: "指定模型名称",
-    type: "text",
-    default: "",
-    placeholder: "留空时在终端选择",
-    format: "model-name",
-  },
-  {
-    id: "mode",
-    label: "合成模式",
-    type: "select",
-    default: "overlay",
-    options: [
-      { value: "overlay", label: "overlay（推荐）" },
-      { value: "hist-match", label: "hist-match" },
-      { value: "seamless", label: "seamless" },
-      { value: "seamless-hist-match", label: "seamless-hist-match" },
-      { value: "raw-rgb", label: "raw-rgb" },
-      { value: "raw-predict", label: "raw-predict" },
-      { value: "original", label: "original" },
-    ],
-  },
-  {
-    id: "maskMode",
-    label: "遮罩模式",
-    type: "select",
-    default: 4,
-    options: [
-      { value: 1, label: "dst" },
-      { value: 2, label: "learned-prd" },
-      { value: 3, label: "learned-dst" },
-      { value: 4, label: "learned-prd × learned-dst（推荐）" },
-      { value: 5, label: "learned-prd + learned-dst" },
-      { value: 6, label: "XSeg-prd" },
-      { value: 7, label: "XSeg-dst" },
-      { value: 8, label: "XSeg-prd × XSeg-dst" },
-      { value: 9, label: "learned × XSeg 组合" },
-      { value: 10, label: "已复核 DST 遮罩（要求原帧绑定）" },
-      { value: 11, label: "learned-prd × 已复核 DST 遮罩" },
-    ],
-  },
-  {
-    id: "workers",
-    label: "工作线程",
-    type: "number",
-    default: 8,
-    min: 1,
-    max: 128,
-    integer: true,
-  },
-  {
-    id: "erodeMask",
-    label: "遮罩侵蚀",
-    type: "number",
-    default: 0,
-    min: -400,
-    max: 400,
-    integer: true,
-    advanced: true,
-  },
-  {
-    id: "blurMask",
-    label: "遮罩羽化",
-    type: "number",
-    default: 0,
-    min: 0,
-    max: 400,
-    integer: true,
-    advanced: true,
-  },
-  {
-    id: "motionBlur",
-    label: "动态模糊",
-    type: "number",
-    default: 0,
-    min: 0,
-    max: 100,
-    integer: true,
-    advanced: true,
-  },
-  {
-    id: "faceScale",
-    label: "头像缩放",
-    type: "number",
-    default: 0,
-    min: -50,
-    max: 50,
-    integer: true,
-    advanced: true,
-  },
-  {
-    id: "colorTransfer",
-    label: "颜色迁移",
-    type: "select",
-    default: "robust-lab",
-    options: [
-      { value: "none", label: "关闭" },
-      { value: "rct", label: "rct" },
-      { value: "lct", label: "lct" },
-      { value: "mkl", label: "mkl" },
-      { value: "mkl-m", label: "mkl-m" },
-      { value: "idt", label: "idt" },
-      { value: "idt-m", label: "idt-m" },
-      { value: "sot-m", label: "sot-m" },
-      { value: "mix-m", label: "mix-m" },
-      { value: "robust-lab", label: "稳健 Lab 前景统计" },
-      { value: "lab-quantile", label: "Lab 前景分位数" },
-    ],
-    advanced: true,
-  },
-  { id: "randomSeed", label: "颜色随机种子", type: "number", default: 0, min: 0, max: 4294967295, integer: true, advanced: true },
-  { id: "geometryMode", label: "中心与尺度稳定", type: "select", default: "off", advanced: true,
-    options: [{ value: "off", label: "关闭" }, { value: "bounded-center-scale", label: "有界中心与尺度（保留眼嘴表情）" }] },
-  { id: "geometryStrength", label: "稳定强度", type: "number", default: 50, min: 0, max: 100, integer: true, advanced: true },
-  { id: "blendMode", label: "边缘融合", type: "select", default: "legacy", advanced: true,
-    options: [{ value: "legacy", label: "原有融合" }, { value: "distance", label: "距离场羽化" }, { value: "multiband", label: "多频段融合" }] },
-  { id: "blendWidth", label: "边缘宽度（脸尺寸 %）", type: "number", default: 4, min: 0, max: 20, integer: true, advanced: true },
-  {
-    id: "sharpenMode",
-    label: "锐化模式",
-    type: "select",
-    default: 0,
-    options: [
-      { value: 0, label: "关闭" },
-      { value: 1, label: "box" },
-      { value: 2, label: "gaussian" },
-    ],
-    advanced: true,
-  },
-  {
-    id: "sharpenAmount",
-    label: "锐化力度",
-    type: "number",
-    default: 0,
-    min: -100,
-    max: 100,
-    integer: true,
-    advanced: true,
-  },
-  {
-    id: "superResolution",
-    label: "超分辨率",
-    type: "number",
-    default: 0,
-    min: 0,
-    max: 100,
-    integer: true,
-    advanced: true,
-  },
-  { id: "superResolutionModel", label: "预测脸修复模型", type: "select", default: "mambairv2", advanced: true,
-    options: [{ value: "mambairv2", label: "MambaIRv2 Large x4" }, { value: "realesrgan-x4plus", label: "Real-ESRGAN x4plus" }],
-    help: "仅在超分辨率力度大于零时使用；与源帧修复分别评测。" },
-  {
-    id: "imageDenoise",
-    label: "图片降噪",
-    type: "number",
-    default: 0,
-    min: 0,
-    max: 500,
-    integer: true,
-    advanced: true,
-  },
-  {
-    id: "bicubicDegrade",
-    label: "双三次降低",
-    type: "number",
-    default: 0,
-    min: 0,
-    max: 100,
-    integer: true,
-    advanced: true,
-  },
-  {
-    id: "colorDegrade",
-    label: "颜色降低",
-    type: "number",
-    default: 0,
-    min: 0,
-    max: 100,
-    integer: true,
-    advanced: true,
-  },
-  ...GPU_PARAMETERS,
-];
-
-const CUT_PARAMETERS = [
-  {
-    id: "fromTime",
-    label: "开始时间",
-    type: "text",
-    default: "00:00:00.000",
-    placeholder: "00:00:00.000",
-    format: "time-code",
-  },
-  {
-    id: "toTime",
-    label: "结束时间",
-    type: "text",
-    default: "",
-    placeholder: "留空直到视频结尾",
-    format: "time-code",
-  },
-  {
-    id: "audioTrackId",
-    label: "音轨编号",
-    type: "number",
-    default: 0,
-    min: 0,
-    max: 32,
-    integer: true,
-    advanced: true,
-  },
-  {
-    id: "bitrate",
-    label: "视频码率",
-    type: "number",
-    default: 16,
-    min: 1,
-    max: 200,
-    integer: true,
-    suffix: "Mbps",
-  },
-];
-
-const DENOISE_PARAMETERS = [
-  {
-    id: "factor",
-    label: "降噪强度",
-    type: "number",
-    default: 5,
-    min: 1,
-    max: 20,
-    integer: true,
-  },
-];
-
-const PACK_PARAMETERS = [
-  {
-    id: "archiveType",
-    label: "打包格式",
-    type: "select",
-    default: "pak",
-    options: [
-      { value: "pak", label: "PAK（DFL 原生）" },
-      { value: "zip", label: "ZIP" },
-    ],
-  },
-];
-
-export class CommandValidationError extends Error {
-  constructor(message, code = "COMMAND_VALIDATION_FAILED", details) {
-    super(message);
-    this.name = "CommandValidationError";
-    this.code = code;
-    this.status = 400;
-    this.details = details;
-  }
-}
-
 function appendValue(args, flag, value) {
   if (value === undefined || value === null || value === "") return;
   args.push(flag, String(value));
@@ -1077,11 +673,25 @@ export function validateXSegTrainingLabels(srcSummary, dstSummary) {
 }
 
 function findWorkspaceVideo(name) {
-  const entries = readdirSync(PATHS.workspaceRoot, { withFileTypes: true });
-  return entries
-    .filter((entry) => entry.isFile() && new RegExp(`^${name}\\.[^.]+$`, "i").test(entry.name))
-    .map((entry) => path.join(PATHS.workspaceRoot, entry.name))
-    .sort((a, b) => a.localeCompare(b))[0];
+  if (lstatSync(path.join(PATHS.runtimeRoot,"frame-intent-"+name.slice(5)+".json"),{throwIfNoEntry:false}))
+    throw new CommandValidationError("提帧或帧恢复中断，请在空间与恢复按原编号核对。","FRAME_PENDING");
+  if (lstatSync(path.join(PATHS.runtimeRoot,"material-intent-"+name.slice(5)+".json"),{throwIfNoEntry:false}))
+    throw new CommandValidationError("视频操作中断，请先核对视频、归档及操作编号。","MATERIAL_PENDING");
+  const entries = readdirSync(PATHS.workspaceRoot).filter(file => videoName(file,name.slice(5)));
+  if (entries.length > 1) throw new CommandValidationError(
+    "同一侧存在多个原视频，请核对文件后刷新。","MATERIAL_AMBIGUOUS");
+  if (!entries.length) return null;
+  const file = path.join(PATHS.workspaceRoot,entries[0]);
+  const info = lstatSync(file);
+  if (!info.isFile() || info.nlink !== 1)
+    throw new CommandValidationError("原视频必须是独立的普通文件。","MATERIAL_UNSAFE");
+  return file;
+}
+
+function requireFrameVideo(side) {
+  const file = findWorkspaceVideo("data_" + side);
+  if (!file) throw new CommandValidationError("工作区素材尚未导入","INPUT_MISSING");
+  return file;
 }
 
 function datasetDirectory(side) {
@@ -1156,7 +766,7 @@ function createDatasetUtilityDefinitions() {
       ],
     });
     add("faces_resize", {
-      description: "生成 aligned_resized 副本，完成后可选择合并回原人脸集。",
+      description: "每次缩放生成独立副本，默认保留原图。确认替换时先归档原件，可凭回执恢复。",
       label: `调整 ${upper} aligned 尺寸`,
       shortLabel: `${upper} 缩放`,
       args: (directory) => ["facesettool", "resize", "--input-dir", directory],
@@ -1185,7 +795,7 @@ function createDatasetUtilityDefinitions() {
       },
     });
     add("faces_pack", {
-      description: "生成 PAK 或 ZIP。终端询问是否删除原图时，直接回车会删除。输入 n 可保留原图。",
+      description: "生成 PAK 或 ZIP。默认保留原图，替换数据包或删除原图需单独确认。",
       label: `打包 ${upper} aligned`,
       shortLabel: `${upper} 打包`,
       parameters: PACK_PARAMETERS,
@@ -1199,7 +809,7 @@ function createDatasetUtilityDefinitions() {
       ],
     });
     add("faces_unpack", {
-      description: "还原归档中的人脸。解包成功后会删除归档文件，请先备份。",
+      description: "确认后解包，保留已有图片。成功后归档原包，可按回执恢复。",
       label: `解包 ${upper} aligned`,
       shortLabel: `${upper} 解包`,
       args: (directory) => ["util", "--input-dir", directory, "--unpack-faceset"],
@@ -1233,7 +843,7 @@ function createDatasetUtilityDefinitions() {
       return path.join(datasetDirectory(side) + "_" + parameters.historyKind, parameters.batchId, "receipt.json");
     };
     add("recover_batch", {
-      description: "使用批次回执找回排序或元数据操作前的原件，默认只预览冲突。",
+      description: "使用批次回执恢复排序、元数据、提取或遮罩操作前的原件，默认只预览冲突。",
       label: `恢复 ${upper} 排序或元数据批次`, shortLabel: `${upper} 批次恢复`, allowEmpty: true,
       parameters: [
         { id: "historyKind", label: "批次记录位置", type: "select", default: "trash", options: [{ value: "trash", label: "排序归档 aligned_trash" }, { value: "history", label: "恢复历史 aligned_history" }] },
@@ -1262,7 +872,7 @@ function buildXsegUtility({ id, label, shortLabel, side, action, modelDirectory 
       apply: "使用通用 XSeg 模型，将遮罩写入对齐人脸文件。",
       remove_labels: "从人脸文件中清除手绘多边形标注，操作前请备份。",
       remove: "从人脸文件中清除已应用的 XSeg 遮罩，保留手绘标注。",
-      fetch: "复制已标注人脸到 aligned_xseg。删除提示中回车会删除原图，输入 n 可保留。",
+      fetch: "复制已标注人脸到 aligned_xseg。默认保留原图，替换副本或删除原图需单独确认。",
     }[action],
     profile: "current",
     category: "mask",
@@ -1312,7 +922,7 @@ function buildXsegUtility({ id, label, shortLabel, side, action, modelDirectory 
     },
     async postflight() {
       await requireDirectoryWithFiles(
-        datasetDirectory(side),
+        action === "fetch" ? datasetDirectory(side) + "_xseg" : datasetDirectory(side),
         `${side.toUpperCase()} aligned 操作已结束，但数据集为空`,
       );
     },
@@ -1415,7 +1025,7 @@ function buildModelExport(model, profile, label) {
       };
     },
     async postflight(context) {
-      await verifyDfmReceipt(meModelDirectory(context.parameters.forceModelName),
+      await verifyDfmReceipt(modelDirectory(context.parameters.forceModelName, model),
         { family: model, mode: context.parameters.exportMode || "normal", jobId: context.jobId });
     },
   };
@@ -1575,7 +1185,8 @@ async function preflightEncode() {
     throw new CommandValidationError("未找到 workspace/data_dst.* 参考视频", "INPUT_MISSING",
       { path: path.join(PATHS.workspaceRoot, "data_dst.*") });
   }
-  return requireMergeSequence({ reference });
+  const encodeSource = await checkEncodeSource(await projectStamp());
+  return { ...await requireMergeSequence({ reference }), encodeSource };
 }
 
 async function requireVideoDelivery(extension) {
@@ -1753,7 +1364,7 @@ const definitions = Object.freeze({
         "videoed",
         "extract-video",
         "--input-file",
-        path.join(PATHS.workspaceRoot, "data_src.*"),
+        requireFrameVideo("src"),
         "--output-dir",
         path.join(PATHS.workspaceRoot, "data_src"),
       ];
@@ -1858,7 +1469,7 @@ const definitions = Object.freeze({
         "videoed",
         "extract-video",
         "--input-file",
-        path.join(PATHS.workspaceRoot, "data_dst.*"),
+        requireFrameVideo("dst"),
         "--output-dir",
         path.join(PATHS.workspaceRoot, "data_dst"),
       ];
@@ -1964,7 +1575,7 @@ const definitions = Object.freeze({
       const args = [PATHS.taeMain, "web-train",
         "--src", pool ?? training.srcFaceset ?? resolveWorkspacePath(parameters.srcFaceset || "data_src/aligned", "SRC 人脸集"),
         "--dst", pool ?? training.dstFaceset ?? resolveWorkspacePath(parameters.dstFaceset || "data_dst/aligned", "DST 人脸集"),
-        "--model", meModelDirectory(parameters.forceModelName), "--name", parameters.forceModelName,
+        "--model", modelDirectory(parameters.forceModelName, "TAE"), "--name", parameters.forceModelName,
         "--config-json", JSON.stringify(training.config), "--steps", "0",
         "--max-minutes", String(parameters.maxMinutes),
         "--device", parameters.cpuOnly ? "cpu" : parameters.gpuIndexes ? `cuda:${parameters.gpuIndexes}` : "cuda",
@@ -1975,7 +1586,7 @@ const definitions = Object.freeze({
             || training.initialization.checkpoint_sha256 !== parameters.initializeSha256) {
           throw new CommandValidationError("请重新预检并核对预训练底模。", "TAE_PARENT_CONFIRMATION_REQUIRED");
         }
-        appendValue(args, "--initialize-from", meModelDirectory(parameters.initializeFrom));
+        appendValue(args, "--initialize-from", modelDirectory(parameters.initializeFrom, "TAE"));
         appendValue(args, "--initialize-sha256", parameters.initializeSha256);
       }
       appendValue(args, "--stop-at-utc", parameters.stopAtUtc);
@@ -2014,7 +1625,7 @@ const definitions = Object.freeze({
       const src = await requireMeFaceset(p.srcFaceset, "SRC 人脸集");
       const dst = await requireMeFaceset(p.dstFaceset, "DST 人脸集");
       await requireDistinctIdentityInputs(src, dst);
-      const model = meModelDirectory(p.forceModelName);
+      const model = modelDirectory(p.forceModelName, "TAE");
       return { model, weights, src: src.path, dst: dst.path, sha: await sha256File(path.join(model, "tae.pt")) };
     },
     build({ parameters, preflight: p }) {
@@ -2049,7 +1660,7 @@ const definitions = Object.freeze({
         throw new CommandValidationError("请选择一张显卡并核对固定清单 ID", "PARAMETER_INVALID");
       await requireFile(PATHS.python, "内置 Python 不存在", "RUNTIME_MISSING");
       await requireFile(PATHS.taeMain, "TAEQI2.1 评测入口不存在", "PROJECT_INCOMPLETE");
-      const model = meModelDirectory(p.forceModelName);
+      const model = modelDirectory(p.forceModelName, "TAE");
       const mode = p.evaluationMode;
       const metadata = mode === "pretraining-holdout" ? await taePretrainingParent(p.forceModelName) : await requireStoppedTaeModel(p.forceModelName);
       const manager = context.trainingEvaluationManager ?? new TrainingEvaluationManager();
@@ -2214,7 +1825,7 @@ const definitions = Object.freeze({
       const args = [PATHS.meMain, "web-train",
         "--src", training.srcFaceset ?? resolveWorkspacePath(parameters.srcFaceset || "data_src/aligned", "SRC 人脸集"),
         "--dst", training.dstFaceset ?? resolveWorkspacePath(parameters.dstFaceset || "data_dst/aligned", "DST 人脸集"),
-        "--model", meModelDirectory(parameters.forceModelName),
+        "--model", modelDirectory(parameters.forceModelName, "ME"),
         "--name", parameters.forceModelName,
         "--config-json", JSON.stringify(training.config), "--steps", "0",
         "--device", parameters.cpuOnly ? "cpu" : parameters.gpuIndexes ? `cuda:${parameters.gpuIndexes}` : "cuda",
@@ -2224,7 +1835,7 @@ const definitions = Object.freeze({
       appendBoolean(args, "--reset-optimizer", parameters.resetOptimizer);
       appendBoolean(args, "--reset-data-state", parameters.resetDataState);
       appendBoolean(args, "--debug-samples", parameters.debugSamples);
-      appendValue(args, "--initialize-from", training.initializeFrom ?? (parameters.initializeFrom ? meModelDirectory(parameters.initializeFrom) : ""));
+      appendValue(args, "--initialize-from", training.initializeFrom ?? (parameters.initializeFrom ? modelDirectory(parameters.initializeFrom, "ME") : ""));
       appendValue(args, "--pretraining-data-dir", training.pretrainingDataDir
         ?? (parameters.pretrainingDataDir ? resolveWorkspacePath(parameters.pretrainingDataDir, "预训练人脸集") : ""));
       if (parameters.stopAtTarget) appendValue(args, "--target-iterations", parameters.targetIterations);
@@ -2263,7 +1874,7 @@ const definitions = Object.freeze({
     },
     async postflight(context) {
       if (context.parameters.debugSamples) {
-        const directory = meModelDirectory(context.parameters.forceModelName);
+        const directory = modelDirectory(context.parameters.forceModelName, "ME");
         await requireNonEmptyFile(path.join(directory, "debug-src.png"), "SRC 采样检查未生成图片");
         await requireNonEmptyFile(path.join(directory, "debug-dst.png"), "DST 采样检查未生成图片");
         return;
@@ -2281,9 +1892,10 @@ const definitions = Object.freeze({
       await requireFile(PATHS.python, "内置 Python 不存在，请在启动器中修复依赖", "RUNTIME_MISSING");
       await requireFile(PATHS.meMain, "ME PyTorch 入口不存在，请检查项目更新", "PROJECT_INCOMPLETE");
       const parameters = context.parameters;
-      const destination = meModelDirectory(parameters.forceModelName);
+      const destination = modelDirectory(parameters.forceModelName, "ME");
       if (await pathExists(destination)) throw new CommandValidationError("目标模型目录已存在，请使用新名称", "MODEL_EXISTS");
-      meModelDirectory(parameters.legacyModelName);
+      if (!parameters.legacyModelName) throw new CommandValidationError("请填写旧模型文件前缀，例如 actor_ME", "PARAMETER_INVALID");
+      modelDirectory(parameters.legacyModelName, "ME");
       if (!parameters.sourceDirectory || !path.isAbsolute(parameters.sourceDirectory)) {
         throw new CommandValidationError("旧 TF 模型目录必须是本机绝对路径", "PARAMETER_INVALID");
       }
@@ -2306,7 +1918,7 @@ const definitions = Object.freeze({
       return { executable: PATHS.python, args: [PATHS.meMain, "import-tf",
         "--source", training.sourceDirectory ?? path.resolve(parameters.sourceDirectory),
         "--name", parameters.legacyModelName,
-        "--model", meModelDirectory(parameters.forceModelName), "--config-json", JSON.stringify(training.config)],
+        "--model", modelDirectory(parameters.forceModelName, "ME"), "--config-json", JSON.stringify(training.config)],
       env: buildDflEnvironment("pytorch") };
     },
     async postflight(context) { await requireMeCheckpoint(context.parameters.forceModelName); },
@@ -2733,88 +2345,8 @@ function requireDefinition(commandId) {
 export async function preflightCommand(commandId, context = {}) {
   const definition = requireDefinition(commandId);
   const result = await definition.preflight(context);
+  await requireStepSpace(commandId);
   return { definition, result };
-}
-
-function validateParameterValue(schema, value) {
-  if (schema.type === "boolean") {
-    if (typeof value !== "boolean") {
-      throw new CommandValidationError(`${schema.label} 必须是布尔值`, "PARAMETER_INVALID");
-    }
-    return value;
-  }
-
-  if (schema.type === "number") {
-    if (schema.optional && value === "") return "";
-    if ((schema.configKey || schema.optional || schema.id === "backupKeep")
-        && (typeof value !== "number" && typeof value !== "string" || value === "")) {
-      throw new CommandValidationError(`${schema.label} 必须是数字`, "PARAMETER_INVALID");
-    }
-    const number = typeof value === "number" ? value : Number(value);
-    if (!Number.isFinite(number)) {
-      throw new CommandValidationError(`${schema.label} 必须是数字`, "PARAMETER_INVALID");
-    }
-    if (schema.integer && !Number.isInteger(number)) {
-      throw new CommandValidationError(`${schema.label} 必须是整数`, "PARAMETER_INVALID");
-    }
-    if (schema.min !== undefined && number < schema.min) {
-      throw new CommandValidationError(
-        `${schema.label} 不能小于 ${schema.min}`,
-        "PARAMETER_OUT_OF_RANGE",
-      );
-    }
-    if (schema.max !== undefined && number > schema.max) {
-      throw new CommandValidationError(
-        `${schema.label} 不能大于 ${schema.max}`,
-        "PARAMETER_OUT_OF_RANGE",
-      );
-    }
-    return number;
-  }
-
-  if (schema.type === "select") {
-    if (schema.configKey === "archi" && typeof value === "string" && /^(df|liae)(-[udtc]+)?$/.test(value)
-        && new Set(value.split("-")[1] ?? "").size === (value.split("-")[1] ?? "").length) return value;
-    const option = schema.options.find((candidate) => String(candidate.value) === String(value));
-    if (!option) {
-      throw new CommandValidationError(`${schema.label} 的选项不受支持`, "PARAMETER_INVALID");
-    }
-    return option.value;
-  }
-
-  if (schema.type === "text") {
-    if (typeof value !== "string" || value.length > (schema.maxLength ?? 120) || /[\u0000-\u001f]/.test(value)) {
-      throw new CommandValidationError(`${schema.label} 的格式不合法`, "PARAMETER_INVALID");
-    }
-    if (value === "") return value;
-    if (schema.format === "gpu-indexes" && !/^\d+(,\d+)*$/.test(value)) {
-      throw new CommandValidationError(
-        `${schema.label} 只接受 0 或 0,1 这类格式`,
-        "PARAMETER_INVALID",
-      );
-    }
-    if (
-      schema.format === "time-code"
-      && !/^(?:\d{1,3}:)?[0-5]?\d:[0-5]\d(?:\.\d{1,3})?$/.test(value)
-    ) {
-      throw new CommandValidationError(
-        `${schema.label} 需使用 HH:MM:SS.mmm 格式`,
-        "PARAMETER_INVALID",
-      );
-    }
-    if (
-      schema.format === "model-name"
-      && (/[/\\:*?"<>|\u0000-\u001f]/.test(value) || value.trim() !== value)
-    ) {
-      throw new CommandValidationError(
-        `${schema.label} 包含不允许的字符`,
-        "PARAMETER_INVALID",
-      );
-    }
-    return value;
-  }
-
-  throw new CommandValidationError(`未知参数类型：${schema.type}`, "PARAMETER_SCHEMA_INVALID");
 }
 
 export function validateCommandParameters(commandId, rawParameters = {}, launchMode = "cli") {

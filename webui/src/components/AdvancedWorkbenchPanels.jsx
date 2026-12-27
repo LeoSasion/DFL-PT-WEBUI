@@ -55,13 +55,13 @@ export function DatasetCleaningPanel(props) {
   return (
     <div className="advanced-audit-shell">
       <div className="advanced-mode-switch" role="tablist" aria-label={t("清洗分析模式") }>
-        <button className={mode === "quality" ? "is-active" : ""} type="button" role="tab" aria-selected={mode === "quality"} onClick={() => setMode("quality")}>
+        <button className={mode === "quality" ? "is-active" : ""} type="button" role="tab" disabled={props.reviewLocked} aria-selected={mode === "quality"} onClick={() => setMode("quality")}>
           <IconAdjustmentsHorizontal size={15} />{t("质量审计")}
         </button>
-        <button className={mode === "similarity" ? "is-active" : ""} type="button" role="tab" aria-selected={mode === "similarity"} onClick={() => setMode("similarity")}>
+        <button className={mode === "similarity" ? "is-active" : ""} type="button" role="tab" disabled={props.reviewLocked} aria-selected={mode === "similarity"} onClick={() => setMode("similarity")}>
           <IconSparkles size={15} />{t("相似组清洗")}
         </button>
-        <button className={mode === "roles" ? "is-active" : ""} type="button" role="tab" aria-selected={mode === "roles"} onClick={() => setMode("roles")}>
+        <button className={mode === "roles" ? "is-active" : ""} type="button" role="tab" disabled={props.reviewLocked} aria-selected={mode === "roles"} onClick={() => setMode("roles")}>
           <IconPhoto size={15} />{t("按角色分组")}
         </button>
       </div>
@@ -194,24 +194,25 @@ export function AlignmentRepairPanel({ side, refreshVersion, onError, onNotice, 
     if (!face || landmarks.length !== 68) return;
     setBusy("preview");
     try {
-      setPreview(await runtimeApi.previewAlignedRepair(side, face.alignedName, landmarks));
+      setPreview(await runtimeApi.previewAlignedRepair(side, face.alignedName, landmarks, face.revision, frame.revision));
     } catch (error) { onError(error); } finally { setBusy(null); }
   };
   const applyRepair = async () => {
     if (!face || !previewMatches || !window.confirm(t("将按当前 68 点重新裁切 {name} 吗？原文件会先进入对齐恢复区。", { name: face.alignedName }))) return;
     setBusy("apply");
     try {
-      const result = await runtimeApi.applyAlignedRepair(side, face.alignedName, landmarks);
+      const result = await runtimeApi.applyAlignedRepair(side, face.alignedName, landmarks, preview);
       onNotice(t("对齐已重裁并原子替换；恢复令牌 {token}", { token: result.token }));
       setRetry((value) => value + 1);
     } catch (error) { onError(error); } finally { setBusy(null); }
   };
   const restore = async (backup) => {
-    if (!window.confirm(t("恢复 {name} 的对齐备份吗？当前版本也会保留一份撤销副本。", { name: backup.name }))) return;
     setBusy("restore");
     try {
-      await runtimeApi.restoreAlignedRepair(side, backup.token, backup.name);
-      onNotice(t("已恢复 {name}", { name: backup.name }));
+      const reviewed = await runtimeApi.previewRepairRestore(side, backup.token, backup.name, backup.undo);
+      if (!window.confirm(t("恢复 {name} 的对齐备份吗？当前版本也会保留一份撤销副本。", { name: backup.name }))) return;
+      const result = await runtimeApi.restoreAlignedRepair(side, backup.token, backup.name, reviewed);
+      onNotice(result.undoToken ? t("已恢复对齐图片，撤销编号 {token}", {token:result.undoToken}) : t("已恢复 {name}", { name: backup.name }));
       setRetry((value) => value + 1);
     } catch (error) { onError(error); } finally { setBusy(null); }
   };
@@ -318,7 +319,7 @@ export function AlignmentRepairPanel({ side, refreshVersion, onError, onNotice, 
           </section>
           <section className="alignment-backups">
             <header><strong>{t("最近恢复点")}</strong><span>{backups.length}</span></header>
-            {backups.slice(0, 4).map((backup) => <button key={`${backup.token}-${backup.name}`} type="button" disabled={Boolean(busy)} onClick={() => void restore(backup)}><IconRestore size={14} /><span>{backup.name}<small>{backup.token}</small></span></button>)}
+            {backups.slice(0, 4).map((backup) => <button key={`${backup.token}-${backup.name}`} type="button" disabled={Boolean(busy)} onClick={() => void restore(backup)}><IconRestore size={14} /><span>{backup.name}<small>{backup.undo && t("撤销副本")} {backup.token}</small></span></button>)}
             {!backups.length ? <small>{t("首次应用修复后会在这里出现")}</small> : null}
           </section>
           <button className="alignment-manual-link" type="button" onClick={() => onOpenCommand(`${side}.extract_faces`)}><IconPlayerPlay size={15} />{t("需要重跑检测器？打开提取任务")}</button>
@@ -345,15 +346,42 @@ export function SegmentTimelinePanel({ side, refreshVersion, onError, onNotice, 
   const [threshold, setThreshold] = useState(0.32);
   const [algorithm, setAlgorithm] = useState("ffmpeg");
   const [fps, setFps] = useState(0);
+  const [conflict,setConflict] = useState(false);
+  const [unconfirmed,setUnconfirmed] = useState(null);
+  const frameId = () => new Date().toISOString().replace(/\D/g,"").slice(0,14)+"-"+crypto.randomUUID().replaceAll("-","").slice(0,10);
+  const protectedDraft = useRef(false);
+  const handleWriteError = (error,id) => {
+    if (error.code==="SEGMENT_VERSION_CHANGED") {
+      protectedDraft.current = true;
+      setConflict(true);
+    } else if (id && (!error.status || error.status>=500 || error.code==="FRAME_RECOVERY_REQUIRED")) {
+      protectedDraft.current = true;
+      setUnconfirmed(id);
+    }
+    onError(error);
+  };
+  const checkFrames = async () => {
+    setBusy("restore");
+    try {
+      const result = await runtimeApi.frameReceipt(side,unconfirmed);
+      if (result.id!==unconfirmed || result.side!==side || !["committed","rolled-back"].includes(result.status))
+        throw new Error(t("请在空间与恢复按原编号核对。"));
+      const archives = await runtimeApi.frameArchives(side);
+      setTimeline(value=>({...value,archives}));
+      setUnconfirmed(null); protectedDraft.current = conflict;
+      onNotice(t(result.status==="committed" ? "已核对提交结果。" : "已恢复操作前的状态。"));
+    } catch (error) { onError(error); } finally { setBusy(null); }
+  };
   const [busy, setBusy] = useState(null);
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    setTimeline(null);
+    if (protectedDraft.current) return;
     void runtimeApi.videoTimeline(side).then((value) => {
-      if (cancelled) return;
+      if (cancelled || protectedDraft.current) return;
       setTimeline(value);
+      setConflict(false);
       setSegments(value.segments ?? []);
       setThreshold(value.sceneThreshold ?? 0.32);
       setAlgorithm(value.sceneAlgorithm ?? "ffmpeg");
@@ -381,10 +409,11 @@ export function SegmentTimelinePanel({ side, refreshVersion, onError, onNotice, 
   const save = async () => {
     setBusy("save");
     try {
-      const result = await runtimeApi.saveVideoSegments(side, segments);
-      setSegments(result.segments);
+      const result = await runtimeApi.saveVideoSegments(side, segments, timeline);
+      setTimeline(value=>({...value,...result}));
+      setSegments(value=>value===segments ? result.segments : value);
       onNotice(t("已保存 {count} 个分段", { count: result.segments.length }));
-    } catch (error) { onError(error); } finally { setBusy(null); }
+    } catch (error) { handleWriteError(error); } finally { setBusy(null); }
   };
   const detect = async () => {
     setBusy("detect");
@@ -398,22 +427,25 @@ export function SegmentTimelinePanel({ side, refreshVersion, onError, onNotice, 
     const count = segments.filter((segment) => segment.selected).length;
     if (!count || !window.confirm(t("将从 {count} 个分段批量提帧吗？现有直接帧会先归档，aligned 目录不会被改动。", { count }))) return;
     setBusy("extract");
+    const id = frameId();
     try {
-      const result = await runtimeApi.extractVideoSegments(side, segments, fps);
+      const result = await runtimeApi.extractVideoSegments(side, segments, fps, timeline,id);
       const archives = await runtimeApi.frameArchives(side);
       setTimeline((current) => ({ ...current, archives }));
       onNotice(t("已提取 {frames} 帧；原有 {archived} 帧已归档。", { frames: result.frameCount, archived: result.archivedFrameCount }));
-    } catch (error) { onError(error); } finally { setBusy(null); }
+    } catch (error) { handleWriteError(error,id); } finally { setBusy(null); }
   };
   const restoreArchive = async (archive) => {
     if (!window.confirm(t("恢复包含 {count} 帧的归档 {token} 吗？当前直接帧也会先形成新的撤销归档。", { count: archive.frameCount, token: archive.token }))) return;
     setBusy("restore");
+    const id = frameId();
     try {
-      const result = await runtimeApi.restoreFrameArchive(side, archive.token);
+      const result = await runtimeApi.restoreFrameArchive(side, archive.token,id);
       const archives = await runtimeApi.frameArchives(side);
       setTimeline((current) => ({ ...current, archives }));
-      onNotice(t("已恢复 {count} 帧；撤销令牌 {token}", { count: result.restoredFrameCount, token: result.undoToken }));
-    } catch (error) { onError(error); } finally { setBusy(null); }
+      onNotice(t("已恢复 {count} 帧；撤销令牌 {token}", { count: result.restoredFrameCount, token: result.undoToken })
+        + (result.originVerified ? "" : " · " + t("旧归档来源未核实，请核对原视频和时间清单。")));
+    } catch (error) { handleWriteError(error,id); } finally { setBusy(null); }
   };
 
   if (!timeline) return <PanelState loading icon={<IconScissors size={26} />} title={t("正在读取素材时间线…")} detail={t("场景和分段清单保存在当前项目内。") } />;
@@ -476,14 +508,20 @@ export function SegmentTimelinePanel({ side, refreshVersion, onError, onNotice, 
         <section>
           <strong>{t("批量提帧")}</strong>
           <label><span>{t("输出帧率")}</span><select value={fps} onChange={(event) => setFps(Number(event.target.value))}><option value="0">{t("保持源帧")}</option><option value="5">5 fps</option><option value="10">10 fps</option><option value="15">15 fps</option><option value="25">25 fps</option></select></label>
-          <button className="button secondary" type="button" disabled={Boolean(busy)} onClick={() => void save()}><IconDeviceFloppy size={15} />{busy === "save" ? t("正在保存…") : t("保存分段清单")}</button>
-          <button className="button primary" type="button" disabled={Boolean(busy) || !segments.some((segment) => segment.selected)} onClick={() => void extract()}><IconPlayerPlay size={15} />{busy === "extract" ? t("正在提帧…") : t("提取选中分段")}</button>
+          {conflict && <><small role="alert">{t("原片或分段清单已变化，已保留当前草稿。请核对后重新载入。")}</small>
+            <button type="button" disabled={Boolean(busy)} onClick={()=>{
+              protectedDraft.current=false; setRetry(value=>value+1);
+            }}>{t("放弃草稿并载入最新清单")}</button></>}
+          {unconfirmed && <><small role="alert">{t("视频操作结果待核对")} · {unconfirmed}</small>
+            <button disabled={Boolean(busy)} onClick={()=>void checkFrames()}>{t("按原编号核对")}</button></>}
+          <button className="button secondary" type="button" disabled={Boolean(busy || conflict || unconfirmed)} onClick={() => void save()}><IconDeviceFloppy size={15} />{busy === "save" ? t("正在保存…") : t("保存分段清单")}</button>
+          <button className="button primary" type="button" disabled={Boolean(busy || conflict || unconfirmed) || !segments.some((segment) => segment.selected)} onClick={() => void extract()}><IconPlayerPlay size={15} />{busy === "extract" ? t("正在提帧…") : t("提取选中分段")}</button>
           <small>{t("提交前会再次确认；现有直接帧先进入项目归档，aligned 不受影响。")}</small>
         </section>
         <section className="segment-archives">
           <strong>{t("帧恢复点")}</strong>
           {timeline.archives?.slice(0, 4).map((archive) => (
-            <button type="button" key={archive.token} disabled={Boolean(busy)} onClick={() => void restoreArchive(archive)}>
+            <button type="button" key={archive.token} disabled={Boolean(busy || conflict || unconfirmed)} onClick={() => void restoreArchive(archive)}>
               <IconRestore size={14} /><span>{archive.token}<small>{t("{count} 帧", { count: archive.frameCount })}</small></span>
             </button>
           ))}

@@ -204,6 +204,7 @@ export function QualityDiagnosticsView({
   onSnapshotCount,
   workspace,
   onOpenMerge,
+  mergeIssue,
 }) {
   const { language, t } = useI18n();
   const isTAE = selectedModel?.type === "TAE";
@@ -378,11 +379,15 @@ export function QualityDiagnosticsView({
         {t("自动性能调优")}</button> : null;
   const { meAvailable, taeAvailable } = getWorkflowArtifactState(workspace);
   const hasSavedModel = meAvailable || taeAvailable;
+  const mergeAction = hasSavedModel && onOpenMerge &&
+    <button className="button secondary" type="button" disabled={mergeIssue?.pending} onClick={onOpenMerge}>
+      {t(mergeIssue?.label ?? "配置或复核合成小样")}
+    </button>;
   const recoveryActions = <div className="diagnostics-empty-actions">
     <button className="button secondary" type="button" onClick={onOpenTraining}>
       <IconBoxModel2 size={16}/>{t("查看模型与训练配置")}
     </button>
-    {hasSavedModel && onOpenMerge ? <button className="button primary" type="button" onClick={onOpenMerge}>{t("检查模型并配置合成")}</button> : null}
+    {mergeAction}
     <small>{t(hasSavedModel ? "质量诊断是可选的趋势检查。已有模型仍可经预检进入合成。" : "评估比较需要受控 ME 任务生成两个可比较快照。")}</small>
   </div>;
 
@@ -476,7 +481,7 @@ export function QualityDiagnosticsView({
           </div> : <DiagnosticsState
             title={t("至少需要两个可比较快照")}
             detail={canEvaluate ? t("当前已有 {count} 个。可用当前训练进程生成快照；相同评测样本的两次快照才能比较趋势。", { count: snapshots.length }) : t("当前已有 {count} 个，且没有可生成快照的运行任务。已有模型仍可检查后合成，无需为了进入合成补齐诊断。", { count: snapshots.length })}
-            action={!canEvaluate ? recoveryActions : null}
+            action={recoveryActions}
           />}
         </div>
       </section>
@@ -513,10 +518,13 @@ export function QualityDiagnosticsView({
             </select>
           </label>
         </div>
-        {tuneAction}
-        <button className="button primary" type="button" onClick={handleEvaluate} disabled={!canEvaluate || evaluating} title={!isTAE && !canEvaluate ? t("仅运行中的受控 ME 任务可以生成快照") : ""}>
-          <IconCamera size={15}/>{t(evaluating ? "正在生成…" : "生成评估快照")}
-        </button>
+        <div className="diagnostics-toolbar-actions">
+          {mergeAction}
+          {tuneAction}
+          <button className="button primary" type="button" onClick={handleEvaluate} disabled={!canEvaluate || evaluating} title={!isTAE && !canEvaluate ? t("仅运行中的受控 ME 任务可以生成快照") : ""}>
+            <IconCamera size={15}/>{t(evaluating ? "正在生成…" : "生成评估快照")}
+          </button>
+        </div>
         {isTAE ? <TAEEvaluationSummary model={selectedModel} snapshot={current} baseline={baseline} expanded={false} /> : null}
       </header>
       {invalidWarning}

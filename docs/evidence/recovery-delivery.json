@@ -1,0 +1,270 @@
+{
+  "fixture": "3 native quality exports at 384x216, 30 frames, silent, third copy interrupted at 4 of 8 files with a 262144 B injected fragment",
+  "runtime": "v24.19.0",
+  "script": "webui/tests/bench-recovery-delivery.mjs",
+  "method": "Independent isolated runs. verifyMs totals all three retained versions, peakNodeRSSKiB is Node maxRSS (excludes children), amplification=(current+copies+backups)/current using logical bytes.",
+  "before": {
+    "median": {
+      "verifyMs": 399.91,
+      "peakNodeRSSKiB": 108840,
+      "amplification": 6.336201598671234,
+      "retainedBytes": 3187061,
+      "currentBytes": 963300,
+      "backupBytes": 1953302,
+      "attached": 262144,
+      "fragments": 262144,
+      "countedFragments": 0
+    },
+    "runs": [
+      {
+        "before": true,
+        "rows": [
+          {
+            "exportMs": 1775.76,
+            "preserveMs": 618.41,
+            "resumed": false,
+            "bytes": 971653,
+            "verifyMs": 150.26,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 1332.07,
+            "preserveMs": 300.83,
+            "resumed": false,
+            "bytes": 977750,
+            "verifyMs": 138.39,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 1378.84,
+            "preserveMs": 226.7,
+            "resumed": true,
+            "bytes": 963300,
+            "verifyMs": 250.23,
+            "integrity": "verified"
+          }
+        ],
+        "verifyMs": 538.94,
+        "ready": 3,
+        "currentBytes": 963300,
+        "retainedBytes": 3187061,
+        "backupBytes": 1953302,
+        "fragments": 262144,
+        "attached": 262144,
+        "countedFragments": 0,
+        "amplification": 6.336201598671234,
+        "peakNodeRSSKiB": 108840
+      },
+      {
+        "before": true,
+        "rows": [
+          {
+            "exportMs": 1272.08,
+            "preserveMs": 339.28,
+            "resumed": false,
+            "bytes": 971653,
+            "verifyMs": 132.42,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 1348.87,
+            "preserveMs": 293.03,
+            "resumed": false,
+            "bytes": 977750,
+            "verifyMs": 121.64,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 1305.44,
+            "preserveMs": 262.73,
+            "resumed": true,
+            "bytes": 963300,
+            "verifyMs": 130.63,
+            "integrity": "verified"
+          }
+        ],
+        "verifyMs": 384.74,
+        "ready": 3,
+        "currentBytes": 963300,
+        "retainedBytes": 3187053,
+        "backupBytes": 1953302,
+        "fragments": 262144,
+        "attached": 262144,
+        "countedFragments": 0,
+        "amplification": 6.336193293885602,
+        "peakNodeRSSKiB": 108508
+      },
+      {
+        "before": true,
+        "rows": [
+          {
+            "exportMs": 1239.61,
+            "preserveMs": 321.72,
+            "resumed": false,
+            "bytes": 971653,
+            "verifyMs": 142,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 1309.36,
+            "preserveMs": 288.77,
+            "resumed": false,
+            "bytes": 977750,
+            "verifyMs": 138.64,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 1289.12,
+            "preserveMs": 209.16,
+            "resumed": true,
+            "bytes": 963300,
+            "verifyMs": 119.21,
+            "integrity": "verified"
+          }
+        ],
+        "verifyMs": 399.91,
+        "ready": 3,
+        "currentBytes": 963300,
+        "retainedBytes": 3187064,
+        "backupBytes": 1953302,
+        "fragments": 262144,
+        "attached": 262144,
+        "countedFragments": 0,
+        "amplification": 6.336204712965847,
+        "peakNodeRSSKiB": 111288
+      }
+    ]
+  },
+  "after": {
+    "median": {
+      "verifyMs": 300.42,
+      "peakNodeRSSKiB": 95644,
+      "amplification": 6.336177722412541,
+      "retainedBytes": 3187038,
+      "currentBytes": 963300,
+      "backupBytes": 1953302,
+      "attached": 0,
+      "fragments": 262144,
+      "countedFragments": 262144
+    },
+    "runs": [
+      {
+        "before": false,
+        "rows": [
+          {
+            "exportMs": 1920.72,
+            "preserveMs": 313.65,
+            "resumed": false,
+            "bytes": 971653,
+            "verifyMs": 64.85,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 1776.35,
+            "preserveMs": 305.35,
+            "resumed": false,
+            "bytes": 977750,
+            "verifyMs": 59.78,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 1780.03,
+            "preserveMs": 158.17,
+            "resumed": true,
+            "bytes": 963300,
+            "verifyMs": 67.05,
+            "integrity": "verified"
+          }
+        ],
+        "verifyMs": 191.73,
+        "ready": 3,
+        "currentBytes": 963300,
+        "retainedBytes": 3187038,
+        "backupBytes": 1953302,
+        "fragments": 262144,
+        "attached": 0,
+        "countedFragments": 262144,
+        "amplification": 6.336177722412541,
+        "peakNodeRSSKiB": 95980
+      },
+      {
+        "before": false,
+        "rows": [
+          {
+            "exportMs": 2012.92,
+            "preserveMs": 572.09,
+            "resumed": false,
+            "bytes": 971653,
+            "verifyMs": 106.74,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 2003.83,
+            "preserveMs": 360.11,
+            "resumed": false,
+            "bytes": 977750,
+            "verifyMs": 98.48,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 2004.21,
+            "preserveMs": 187.53,
+            "resumed": true,
+            "bytes": 963300,
+            "verifyMs": 95.14,
+            "integrity": "verified"
+          }
+        ],
+        "verifyMs": 300.42,
+        "ready": 3,
+        "currentBytes": 963300,
+        "retainedBytes": 3187017,
+        "backupBytes": 1953302,
+        "fragments": 262144,
+        "attached": 0,
+        "countedFragments": 262144,
+        "amplification": 6.336155922350255,
+        "peakNodeRSSKiB": 94544
+      },
+      {
+        "before": false,
+        "rows": [
+          {
+            "exportMs": 2503.96,
+            "preserveMs": 576.79,
+            "resumed": false,
+            "bytes": 971653,
+            "verifyMs": 194.82,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 2187.07,
+            "preserveMs": 717.59,
+            "resumed": false,
+            "bytes": 977750,
+            "verifyMs": 162.18,
+            "integrity": "verified"
+          },
+          {
+            "exportMs": 2235.42,
+            "preserveMs": 468.83,
+            "resumed": true,
+            "bytes": 963300,
+            "verifyMs": 253.18,
+            "integrity": "verified"
+          }
+        ],
+        "verifyMs": 610.23,
+        "ready": 3,
+        "currentBytes": 963300,
+        "retainedBytes": 3187069,
+        "backupBytes": 1953302,
+        "fragments": 262144,
+        "attached": 0,
+        "countedFragments": 262144,
+        "amplification": 6.336209903456867,
+        "peakNodeRSSKiB": 95644
+      }
+    ]
+  }
+}

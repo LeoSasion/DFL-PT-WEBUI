@@ -144,7 +144,8 @@ test("model backup HTTP restore requires a session and no active workspace job",
   assert.equal(listing.status, 200);
   assert.deepEqual(calls[0], ["list", "人物 A"]);
   const route = `${base}/api/models/%E4%BA%BA%E7%89%A9%20A/backups/restore`;
-  const payload = { method:"POST", headers:{ Origin:origin, "Content-Type":"application/json" },
+  const payload = { method:"POST", headers:{ Origin:origin, "Content-Type":"application/json",
+    "X-DFL-Project":(await health.json()).data.project.id, "X-DFL-Instance":server.instanceId },
     body:JSON.stringify({ backupId:"automatic/iter-00000007-1234567890123456789" }) };
   assert.equal((await fetch(route, payload)).status, 403);
   assert.equal((await fetch(route, { ...payload, headers:{ ...payload.headers, Cookie:cookie } })).status, 409);

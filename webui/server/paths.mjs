@@ -3,7 +3,7 @@ import { access, mkdir, readFile } from "node:fs/promises";
 import { writeJsonFileAtomic } from "./atomic-json.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultProjectRegistry, parseProjectRegistry } from "../shared/project-identity.mjs";
+import { defaultProjectRegistry, parseProjectRegistry, projectDirectories, projectSubdirectories } from "../shared/project-identity.mjs";
 
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
 const webuiRoot = path.resolve(serverDirectory, "..");
@@ -17,6 +17,7 @@ const managedWorkspacesRoot = path.join(repositoryRoot, "workspaces");
 
 function readActiveProject() {
   let registry;
+  let firstLaunch = false;
   try {
     registry = parseProjectRegistry(readFileSync(projectRegistryFile, "utf8"));
   } catch (cause) {
@@ -26,9 +27,20 @@ function readActiveProject() {
       throw error;
     }
     registry = defaultProjectRegistry();
+    firstLaunch = true;
   }
   const record = registry.projects.find(project => project.id === registry.activeId);
   const workspaceRoot = record.id === "default" ? path.join(repositoryRoot, "workspace") : path.join(managedWorkspacesRoot, record.id);
+  // A project cannot alias another project, including through an in-tree
+  // junction. Check the runtime directory before any manager initializes it.
+  const directories = [workspaceRoot, ...[...projectDirectories,...projectSubdirectories].map(name => path.join(workspaceRoot,name))];
+  if (record.id !== "default") directories.unshift(managedWorkspacesRoot);
+  for (const directory of directories) {
+    const info = lstatSync(directory, { throwIfNoEntry: false });
+    if (info && !info.isDirectory()) throw Object.assign(new Error("项目目录不是普通文件夹，请检查目录重定向"), { code: "PROJECT_WORKSPACE_UNSAFE" });
+    if (!info && directory === workspaceRoot && !firstLaunch)
+      throw Object.assign(new Error("已登记的项目目录缺失，请先将原目录恢复到 " + workspaceRoot), { code:"PROJECT_WORKSPACE_MISSING" });
+  }
   // Resolve the nearest existing ancestor too: a missing project beneath an
   // externally redirected workspaces directory must not be created there.
   let existing = workspaceRoot;
@@ -48,7 +60,7 @@ function readActiveProject() {
   }
   const relative = path.relative(realpathSync(repositoryRoot).toLowerCase(), resolved.toLowerCase());
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw Object.assign(new Error("项目工作区超出仓库范围"), { code: "PROJECT_WORKSPACE_UNSAFE" });
-  return { id: record.id, name: record.name, workspaceRoot };
+  return { id: record.id, name: record.name, workspaceRoot, ...(record.practice && {practice:true}) };
 }
 
 const activeProject = readActiveProject();
@@ -100,10 +112,12 @@ export function assertWithin(parent, candidate, label = "路径") {
 }
 
 export function jobDirectory(jobId) {
-  if (!/^[a-z0-9][a-z0-9-]{5,63}$/i.test(jobId)) {
+  if (typeof jobId !== "string" || !/^[a-z0-9][a-z0-9-]{5,63}$/i.test(jobId)) {
     throw new Error("任务 ID 不合法");
   }
-  return assertWithin(PATHS.jobsRoot, path.join(PATHS.jobsRoot, jobId), "任务目录");
+  // The absolute root is fixed. The validated ASCII component cannot contain
+  // dots, separators or a drive prefix. Avoid resolving the root for every job.
+  return PATHS.jobsRoot + path.sep + jobId;
 }
 
 export async function pathExists(target) {
@@ -116,6 +130,8 @@ export async function pathExists(target) {
 }
 
 export async function ensureRuntimeDirectories() {
+  const current = readActiveProject();
+  if (current.id !== activeProject.id) throw Object.assign(new Error("项目已切换，请重新启动服务"), {code:"PROJECT_CHANGED"});
   await Promise.all([
     mkdir(PATHS.jobsRoot, { recursive: true }),
     mkdir(PATHS.archiveRoot, { recursive: true }),

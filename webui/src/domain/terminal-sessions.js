@@ -1,22 +1,11 @@
-export const TERMINAL_SESSION_STATES = new Set([
-  "succeeded",
-  "failed",
-  "cancelled",
-  "orphaned",
-]);
+import { activeJobStates as ACTIVE_SESSION_STATES, jobHoldsWorkspace, terminalJobStates as TERMINAL_SESSION_STATES } from "../../shared/task-states.mjs";
 
-export const ACTIVE_SESSION_STATES = new Set([
-  "queued",
-  "starting",
-  "running",
-  "waiting_input",
-  "stopping",
-]);
+export { TERMINAL_SESSION_STATES, ACTIVE_SESSION_STATES };
 
 export const DEFAULT_TERMINAL_TAB_LIMIT = 7;
 
 export function isTerminalSession(job) {
-  return TERMINAL_SESSION_STATES.has(job?.state);
+  return TERMINAL_SESSION_STATES.has(job?.state) && !job.exitUnconfirmed;
 }
 
 export function selectTerminalTabs(
@@ -29,16 +18,28 @@ export function selectTerminalTabs(
   } = {},
 ) {
   const hidden = hiddenJobIds instanceof Set ? hiddenJobIds : new Set(hiddenJobIds);
-  const available = jobs.filter((job) => !hidden.has(job.id));
-  if (showAll || available.length <= limit) return available;
-
-  const visibleIds = new Set(available.slice(0, limit).map((job) => job.id));
-  for (const job of available) {
-    if (ACTIVE_SESSION_STATES.has(job.state) || job.id === selectedJobId) {
-      visibleIds.add(job.id);
-    }
+  const visible = [];
+  for (const job of jobs) {
+    const active = jobHoldsWorkspace(job);
+    if (!active && hidden.has(job.id)) continue;
+    if (showAll || visible.length < limit || active || job.id === selectedJobId) visible.push(job);
   }
-  return available.filter((job) => visibleIds.has(job.id));
+  return visible;
+}
+
+// A PTY can split one path into multiple output events. Never combine
+// fragments across a missing or damaged record to infer a recovery ID.
+export function recoveryBatchIds(events) {
+  const chunks = [];
+  let previous;
+  for (const event of events) {
+    if (event.type === "terminal.incomplete" ||
+        (previous !== undefined && event.sequence !== previous + 1)) chunks.push("\0");
+    previous = event.sequence;
+    if (event.type === "terminal.output") chunks.push(event.payload.data);
+  }
+  const text = chunks.join("").replace(/\x1b\[[0-?]*[ -/]*[@-~]|\r?\n/g, "");
+  return [...new Set(text.match(/faceset-[a-f0-9]{32}/g))];
 }
 
 export function findAdjacentTerminalJobId(jobs, hiddenJobIds, closingJobId) {

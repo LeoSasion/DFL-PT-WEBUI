@@ -68,8 +68,8 @@ export async function inspectStorage(root, {
     reserveBytes: resolvedReserveBytes,
     usableBytes,
     requiredBytes: requestedBytes,
-    ready: usableBytes >= requestedBytes,
-    shortfallBytes: Math.max(0, requestedBytes - usableBytes),
+    ready: freeBytes - resolvedReserveBytes >= requestedBytes,
+    shortfallBytes: Math.max(0, requestedBytes - (freeBytes - resolvedReserveBytes)),
     sampledAt: new Date().toISOString(),
   };
 }

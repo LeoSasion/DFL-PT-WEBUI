@@ -11,7 +11,7 @@ cmd.exe /d /q /s /c "call _internal\setenv.bat && call legacy-cli\menu.bat"
 ## 启动合同
 
 ```powershell
-_internal\node\bin\node.exe launcher\server\index.mjs --port 0 --token <至少16字符的一次性令牌>
+.\_internal\node\bin\node.exe launcher\server\index.mjs --port 0
 ```
 
 - `--port` 可省略；`0` 表示由系统选择空闲端口。
@@ -33,17 +33,17 @@ ws://127.0.0.1:<port>/terminal?token=<URL 编码后的 token>
 
 ## WebSocket 消息
 
-客户端到桥接进程：
+以下每一行代表一条独立的 WebSocket 文本消息。客户端向桥接进程发送输入、调整窗口大小或请求关闭。
 
-```json
+```jsonl
 {"type":"input","data":"1"}
 {"type":"resize","cols":118,"rows":38}
 {"type":"close"}
 ```
 
-桥接进程到客户端：
+桥接进程向客户端报告就绪、输出、退出或错误。
 
-```json
+```jsonl
 {"type":"ready","pid":4321,"cols":118,"rows":38}
 {"type":"output","data":"..."}
 {"type":"exit","exitCode":0,"signal":0}
@@ -53,5 +53,5 @@ ws://127.0.0.1:<port>/terminal?token=<URL 编码后的 token>
 ## 合同测试
 
 ```powershell
-_internal\node\bin\node.exe --test launcher\server\tests\*.test.mjs
+.\_internal\node\bin\node.exe --test launcher\server\tests\*.test.mjs
 ```

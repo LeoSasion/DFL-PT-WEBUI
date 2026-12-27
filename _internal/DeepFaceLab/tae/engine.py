@@ -376,7 +376,7 @@ class TAEEngine:
                   for name, value in entry.items()}
             for key, entry in optimizer["state"].items()}
         payload["stage_history"] = copy.deepcopy(payload["stage_history"])
-        return lambda: atomic_save(payload, path)
+        return lambda target=path: atomic_save(payload, target)
 
     @classmethod
     def load(cls, path, device="cuda", weights=None, vae=None, training=True):

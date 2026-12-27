@@ -1,6 +1,8 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { PATHS, assertWithin } from "./paths.mjs";
+import { readState } from "./project-state.mjs";
+import { checkRoleWrites } from "./media-mutation.mjs";
 
 // Store project-relative keys so a relocated installation can recover the
 // reservation. Resolve existing ancestors even before an output folder exists.
@@ -65,6 +67,7 @@ export async function workspaceAccess(definition, parameters = {}, preflight = {
     }
   } else if (category === "encode") {
     add("data_dst", "read", true);
+    add((await readState("origin-merged.json"))?.faceset?.path || "data_dst/aligned");
     add("data_dst/merged");
     add("data_dst/merged_mask");
     add("data_dst/frames.timeline.json");
@@ -83,6 +86,8 @@ export async function workspaceAccess(definition, parameters = {}, preflight = {
     if (id.endsWith("_fetch_labels")) add(`${folder}/aligned_xseg`, "write");
   }
   if (!requested.length) return [];
+  if (category === "encode" || requested.some(item => item.mode === "write"))
+    await checkRoleWrites(["merge","encode"].includes(category) ? "dst" : side);
   const root = await realpath(PATHS.workspaceRoot);
   return Promise.all(requested.map(async ({ value, mode, direct }) => ({
     path: await resourceKey(root, value), mode, direct,

@@ -1,5 +1,11 @@
 # DFL-PT-WEBUI launcher validation
 
+## Local source ZIP acceptance
+
+On Windows, run `.venv\Scripts\python.exe -I -B tools\verify-local-source-upgrade.py` from the repository root. The command prints a new temporary directory containing local test archives, logs and `acceptance.json`. It uses the Git tree of the fixed source commit and a separate copy of the current source with a freshly generated inventory. Only the four digest-checked practice clips and Markdown are included from the current docs tree. The candidate's content-derived test ID is local to this run. It is never a published Git commit.
+
+The real PowerShell source installer handles a new directory with Chinese characters and spaces. Independent older installations exercise a successful upgrade, a bad ZIP and rollback after a simulated failed frontend build. The test compares installed and restored source against the local ZIPs and checks synthetic project, configuration and dependency files. It does not provision Python, GPU packages or WebView2, verify a public download, or exercise the native host's automatic rollback trigger.
+
 The CPython 3.7 / TensorFlow wheelhouse, CUDA/cuDNN payload downloader, BITS and legacy runtime bootstrap tests were retired with those implementations. Their historical pass counts do not apply to this repository.
 
 pt-runtime.Tests.ps1 validates the actual local Python 3.12 / torch 2.9.1 cu128 manifest, rejects old schemas and refuses missing required FFmpeg. repository-identity.Tests.ps1 rejects Git remote URLs while Git updates remain disabled. First installation uses the official source ZIP instead. install-project.Tests.ps1 covers archive identity, bounds and transactional publication; bootstrap-repair-routing.Tests.ps1 covers offline routing, active-task protection and the host's WebUI repair delegation. project-locator.Tests.ps1 and runtime-service-identity.Tests.ps1 isolate the selected PT project and prevent writes through linked output directories. Other retained tests cover generic launcher installation, logs, process execution, dependency repair, payload safety, and workspace handling.

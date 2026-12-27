@@ -1,6 +1,7 @@
 import { cudaPreview } from "./cuda-preview.js";
 import { sameProject } from "./cuda-runtime.js";
 import { applicationVersion, launcherVersion } from "./release-version.js";
+import sourcePin from "../../../release/source-pin.json" with { type: "json" };
 
 const listeners = new Map();
 const pending = new Map();
@@ -92,7 +93,7 @@ const readyPreview = {
     { text: "请选择操作:" },
     { text: "[1] 启动 WebUI（推荐）" },
     { text: "[2] 传统 BAT 模式" },
-    { text: "[3] 首次配置 / 重新检测" },
+    { text: "[3] 检查运行环境" },
     { text: "[4] 升级请使用发行页的新启动器" },
     { text: "[5] 修复依赖" },
     { text: "[6] PyTorch 官方匹配运行包" },
@@ -102,11 +103,16 @@ const readyPreview = {
 
 let mockState = {
   ...(forcedMode === "install" ? installPreview : readyPreview),
+  upgradeTarget: sourcePin,
   cudaRuntime: nativeWebView ? null : cudaPreview(query.get("cuda") || "compatible"),
-  ...(query.get("cudaBusy") === "1" && !nativeWebView ? { webuiRunning: true } : {}),
+  ...(query.get("cudaBusy") === "1" && !nativeWebView ? { webuiRunning: true, webuiPid: 18420 } : {}),
 };
 
 export function previewState() {
+  if (nativeWebView) return {
+    mode: "loading", environmentStatus: "checking", projectReady: false,
+    installPath: "", projectDir: "", runtimeItems: [], steps: [], logs: [], cudaRuntime: null,
+  };
   return clone(mockState);
 }
 
@@ -127,7 +133,7 @@ function mockRequest(method, params = {}) {
   return new Promise((resolve) => {
     const delay = method === "getState" ? 20 : 450;
     window.setTimeout(() => {
-      if (method === "getState") {
+      if (method === "getState" || method === "inspectEnvironment") {
         resolve(clone(mockState));
         return;
       }
@@ -138,7 +144,9 @@ function mockRequest(method, params = {}) {
       if (method === "prepareFeedback") {
         resolve({ preview: "产品：DFL-PT-WEBUI\n应用版本：" + applicationVersion + "\n启动器版本：" + launcherVersion + "\n安装来源：本地预览 / 未验证\n源码快照：未验证\n失败步骤：" + (params.step || "unknown") + "\n\n重现步骤：\n1. \n\n预期行为：\n\n实际行为：", issueUrl: "https://github.com/LeoSasion/DFL-PT-WEBUI/issues/new?template=bug_report.yml" }); return;
       }
-      if (method === "toggleMirror") {
+      if (method === "setMirror") {
+        mockState = { ...mockState, mirror: params.mirror };
+      } else if (method === "toggleMirror") {
         const china = mockState.mirror !== "china";
         mockState = { ...mockState, mirror: china ? "china" : "official", mirrorLabel: china ? "国内镜像" : "官方源" };
       } else if (method === "setGitNetwork") {
@@ -148,7 +156,7 @@ function mockRequest(method, params = {}) {
       } else if (method === "checkUpdates") {
         mockState = { ...mockState, lastCheck: "刚刚" };
         emit("log", { time: now(), tag: "OK", level: "success", text: "已获取 origin/main，当前项目无需更新。" });
-      } else if (method === "startWebUi") {
+      } else if (method === "startWebUi" && !mockState.webuiRunning) {
         mockState = { ...mockState, webuiRunning: true, webuiPid: 18420 };
         emit("log", { time: now(), tag: "INFO", text: "WebUI 正在启动，等待本地服务响应…" });
       } else if (method === "stopWebUi") {
@@ -264,14 +272,19 @@ export const launcherBridge = {
     if (!nativeWebView) return mockRequest(method, params);
     const id = "ui-" + Date.now() + "-" + (++sequence);
     return new Promise((resolve, reject) => {
-      const longRunning = ["runBootstrap", "retryBootstrap", "runFirstSetup", "repairDependencies", "applyUpdate", "prepareCudaRuntime", "deleteCudaRuntime", "recoverCudaRuntime"].includes(method);
+      const longRunning = ["runBootstrap", "retryBootstrap", "runFirstSetup", "repairDependencies", "applyUpdate", "finishUpdate", "relocateRuntime", "rollbackUpdate", "prepareCudaRuntime", "deleteCudaRuntime", "recoverCudaRuntime"].includes(method);
       const timeoutMs = longRunning ? 2 * 60 * 60 * 1000 : 120000;
       const timeout = window.setTimeout(() => {
         pending.delete(id);
         reject(new Error("启动器宿主响应超时"));
       }, timeoutMs);
       pending.set(id, { resolve, reject, timeout });
-      nativeWebView.postMessage({ id, method, params });
+      try { nativeWebView.postMessage({ id, method, params }); }
+      catch (error) {
+        pending.delete(id);
+        window.clearTimeout(timeout);
+        reject(error);
+      }
     });
   },
 };

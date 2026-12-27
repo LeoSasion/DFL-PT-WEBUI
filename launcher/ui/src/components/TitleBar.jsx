@@ -16,12 +16,12 @@ export function TitleBar({ state }) {
     if (event.button !== 0 || event.target.closest("button")) return;
     launcherBridge.request("window.drag").catch(() => {});
   };
-  const healthy = state.environmentStatus !== "error";
-  const label = state.mode === "install"
-    ? "首次配置"
-    : healthy
-      ? "环境就绪"
-      : "环境需修复";
+  const recovering = state.upgradePending || state.runtimeRepairPending || state.cudaRuntime?.canRecover;
+  const healthy = !recovering && state.mode === "ready" && state.environmentStatus === "ready";
+  const label = state.environmentStatus === "error" ? "检查失败"
+    : state.mode === "loading" ? "正在检查"
+      : state.environmentStatus === "changing" ? "维护中"
+        : recovering ? "等待恢复" : healthy ? "环境就绪" : state.projectReady ? "环境待准备" : "首次配置";
 
   return (
     <header className="titlebar" data-drag-region onPointerDown={beginWindowDrag}>

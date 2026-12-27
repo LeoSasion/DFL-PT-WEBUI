@@ -90,10 +90,15 @@ def test_active_projects_follow_same_ids_without_cross_project_writes(tmp_path):
     projects = [{'id': 'default', 'name': 'default'}, {'id': 'case-two', 'name': 'two'}]
     for active in ('default', 'case-two'):
         registry.write_text(json.dumps({'activeId': active, 'projects': projects}))
+        workspace = tmp_path / ('workspace' if active == 'default' else 'workspaces/case-two')
+        with pytest.raises(ValueError, match="project directory missing"):
+            PROJECT.resolve(tmp_path)
+        assert not workspace.exists()
+        workspace.mkdir(parents=True)
         value = PROJECT.resolve(tmp_path)
         assert value['id'] == active
-        assert Path(value['workspace']) == tmp_path / ('workspace' if active == 'default' else 'workspaces/case-two')
-        assert not Path(value['workspace']).exists()
+        assert Path(value['workspace']) == workspace
+        assert not list(workspace.iterdir())
     for active in ('../../outside', 'unknown'):
         registry.write_text(json.dumps({'activeId': active, 'projects': projects}))
         with pytest.raises(ValueError):

@@ -33,7 +33,7 @@ test("only successful writes to the visible aligned dataset invalidate its brows
   assert.equal(needsDatasetRefresh([...writes].reverse(), new Set(writes), {}), false);
   assert.equal(needsDatasetRefresh(writes.slice(1), new Set(writes), {}), false);
   const app = await readFile(new URL("../src/App.jsx", import.meta.url), "utf8");
-  const source = await readFile(new URL("../src/components/OperationsView.jsx", import.meta.url), "utf8");
+  const source = await readOperations();
   assert.equal([...app.matchAll(/<DatasetView\s[^>]*jobs=\{jobs\}/g)].length, 2);
   assert.match(source, /if \(automatic && maskDirtyRef\.current\) \{[\s\S]*?return false;[\s\S]*?resetAnnotation\(\);/);
   assert.match(source, /needsDatasetRefresh\([\s\S]*?void refresh\(\{ automatic: true \}\)/);
@@ -41,17 +41,11 @@ test("only successful writes to the visible aligned dataset invalidate its brows
 
 test("dataset browser keeps a height-derived inspector, fluid thumbnails, real overlays, and a shared recovery workspace", async () => {
   const [source, styles] = await Promise.all([
-    readFile(new URL("../src/components/OperationsView.jsx", import.meta.url), "utf8"),
+    readOperations(),
     readFile(new URL("../src/styles.css", import.meta.url), "utf8"),
   ]);
-  const annotationCanvasSource = source.slice(
-    source.indexOf("function AnnotationCanvas"),
-    source.indexOf("function InspectorLayerButton"),
-  );
-  const assetInspectorSource = source.slice(
-    source.indexOf("function AssetInspector"),
-    source.indexOf("export function DatasetView"),
-  );
+  const annotationCanvasSource = await readComponent("AnnotationCanvas");
+  const assetInspectorSource = await readComponent("AssetInspector");
   const assetActionRailSource = assetInspectorSource.slice(
     assetInspectorSource.indexOf('className="asset-preview-actions"'),
   );
@@ -64,8 +58,8 @@ test("dataset browser keeps a height-derived inspector, fluid thumbnails, real o
   assert.match(source, /aria-label=\{t\("增加每行数量，缩小缩略图"\)\}/);
   assert.match(source, /--asset-thumbnail-min/);
   assert.match(source, /function AssetInspector\(/);
-  assert.match(source, /runtimeApi\.quarantinedAnnotation\(side, selected\.token, selected\.name\)/);
-  assert.match(source, /runtimeApi\.alignedAnnotation\(side, selected\.name\)/);
+  assert.match(source, /runtimeApi\.quarantinedAnnotation\(side, selected\.token, selected\.name, \{ signal \}\)/);
+  assert.match(source, /runtimeApi\.alignedAnnotation\(side, selected\.name, \{ signal \}\)/);
   assert.match(source, /datasetMode === "recovery" \? quarantine : assets/);
   assert.match(source, /activeItems\.map\(\(item\) =>/);
   assert.match(source, /const datasetPageSize = 200/);
@@ -75,7 +69,10 @@ test("dataset browser keeps a height-derived inspector, fluid thumbnails, real o
   assert.match(source, /onClick=\{\(\) => changePage\(-1\)\}/);
   assert.match(source, /onClick=\{\(\) => changePage\(1\)\}/);
   assert.match(source, /collectionRevision/);
-  assert.match(source, /workspaceOffset \+ activeItems\.length < \(assets\?\.total \?\? 0\)/);
+  assert.match(source, /const pageLength = activeItems\.length;/);
+  assert.match(source, /locate = linkedItem\.current\?\.name/);
+  assert.doesNotMatch(source, /items: \[focusItem, \.\.\.current\.items\]/);
+  assert.match(source, /workspaceOffset \+ pageLength < \(assets\?\.total \?\? 0\)/);
   assert.match(source, /offset: workspaceOffset - 1,[\s\S]*?limit: 1/);
   assert.match(source, /className="dataset-command-context"/);
   assert.match(source, /aria-controls="dataset-browser-panel"/);
@@ -132,15 +129,11 @@ test("dataset browser keeps a height-derived inspector, fluid thumbnails, real o
 });
 
 test("dataset actions preserve sample context when opening image tools", async () => {
-  const [operationsSource, appSource, toolLabSource] = await Promise.all([
-    readFile(new URL("../src/components/OperationsView.jsx", import.meta.url), "utf8"),
+  const [assetInspectorSource, appSource, toolLabSource] = await Promise.all([
+    readComponent("AssetInspector"),
     readFile(new URL("../src/App.jsx", import.meta.url), "utf8"),
     readFile(new URL("../src/components/ToolLabView.jsx", import.meta.url), "utf8"),
   ]);
-  const assetInspectorSource = operationsSource.slice(
-    operationsSource.indexOf("function AssetInspector"),
-    operationsSource.indexOf("export function DatasetView"),
-  );
 
   assert.match(assetInspectorSource, /disabled=\{isQuarantined \|\| !onOpenXSeg\}/);
   assert.match(appSource, /setXsegFocus\(\{ side, sample, nonce: Date\.now\(\) \}\)/);
@@ -155,9 +148,9 @@ test("dataset actions preserve sample context when opening image tools", async (
 
 test("XSeg unsaved annotations guard refresh, app navigation, and page unload", async () => {
   const [operationsSource, appSource, translationsSource] = await Promise.all([
-    readFile(new URL("../src/components/OperationsView.jsx", import.meta.url), "utf8"),
+    readOperations(),
     readFile(new URL("../src/App.jsx", import.meta.url), "utf8"),
-    readFile(new URL("../src/i18n.jsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/english-catalog.mjs", import.meta.url), "utf8"),
   ]);
 
   assert.match(operationsSource, /onMaskDirtyChange/);
@@ -216,14 +209,8 @@ test("XSeg unsaved annotations guard refresh, app navigation, and page unload", 
 });
 
 test("XSeg save guards drafts, freezes mutations, and ignores the active side toggle", async () => {
-  const source = await readFile(
-    new URL("../src/components/OperationsView.jsx", import.meta.url),
-    "utf8",
-  );
-  const annotationCanvasSource = source.slice(
-    source.indexOf("function AnnotationCanvas"),
-    source.indexOf("function InspectorLayerButton"),
-  );
+  const source = await readOperations();
+  const annotationCanvasSource = await readComponent("AnnotationCanvas");
 
   assert.match(annotationCanvasSource, /const editorBusy = locked \|\| saving \|\| loadingPrevious/);
   assert.match(annotationCanvasSource, /const saveInFlightRef = useRef\(false\)/);
@@ -232,13 +219,24 @@ test("XSeg save guards drafts, freezes mutations, and ignores the active side to
     /const save = async \(\) => \{[\s\S]*?if \(editorBusy \|\| saveInFlightRef\.current\) return;[\s\S]*?if \(draft\.length > 0\)[\s\S]*?请先闭合当前多边形再保存/,
   );
   assert.match(annotationCanvasSource, /const submittedPolygons = structuredClone\(polygons\)/);
-  assert.match(annotationCanvasSource, /saveAlignedAnnotation\(side, item\.name, submittedPolygons\)/);
+  assert.match(annotationCanvasSource, /saveAlignedAnnotation\(side, item\.name, submittedPolygons, annotation\.revision\)/);
   assert.match(annotationCanvasSource, /if \(editorBusy \|\| dragging \|\| event\.button !== 0\) return/);
   assert.match(annotationCanvasSource, /if \(editorBusy \|\| !dragging \|\| !svgRef\.current\) return/);
   assert.match(annotationCanvasSource, /disabled=\{editorBusy \|\| draft\.length > 0\}/);
-  assert.match(source, /locked=\{loading \|\| Boolean\(readError\)\}/);
+  assert.match(source, /locked=\{loading \|\| Boolean\(readError\) \|\| !workspace\}/);
   assert.match(
     source,
     /onClick=\{\(\) => \{\s*if \(value === side \|\| !confirmDiscardMask\(\)\) return;/,
   );
 });
+
+function readComponent(name) {
+  return readFile(new URL("../src/components/"+name+".jsx",import.meta.url),"utf8");
+}
+
+async function readOperations() {
+  const [canvas,inspector,view] = await Promise.all(["AnnotationCanvas","AssetInspector","OperationsView"].map(readComponent));
+  assert.match(view, /import \{ AssetInspector \} from "\.\/AssetInspector\.jsx"/);
+  assert.match(view, /<AssetInspector\b/);
+  return [canvas,inspector,view].join("\n");
+}

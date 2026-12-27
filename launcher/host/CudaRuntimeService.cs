@@ -20,6 +20,7 @@ namespace DflPtWebUi.Launcher
         private readonly CudaRuntimeCommand execute;
         private readonly Action<object> changed;
         private readonly Func<DateTime> now;
+        private readonly Func<string> mirror;
         private readonly JavaScriptSerializer serializer = new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 };
         private sealed class CachedStatus
         {
@@ -32,15 +33,16 @@ namespace DflPtWebUi.Launcher
         private bool paused;
         private bool changing;
 
-        public CudaRuntimeService(ProcessRunner runner, Action<object> changed)
-            : this(runner.RunAsync, changed, delegate { return DateTime.UtcNow; }) { }
+        public CudaRuntimeService(ProcessRunner runner, Action<object> changed, Func<string> mirror)
+            : this(runner.RunAsync, changed, delegate { return DateTime.UtcNow; }, mirror) { }
 
-        internal CudaRuntimeService(CudaRuntimeCommand execute, Action<object> changed, Func<DateTime> now)
+        internal CudaRuntimeService(CudaRuntimeCommand execute, Action<object> changed, Func<DateTime> now, Func<string> mirror = null)
         {
             if (execute == null || now == null) throw new ArgumentNullException();
             this.execute = execute;
             this.changed = changed;
             this.now = now;
+            this.mirror = mirror;
         }
 
         public bool IsChanging { get { lock (gate) { return changing || paused; } } }
@@ -152,7 +154,7 @@ namespace DflPtWebUi.Launcher
             string python, tool;
             if (!TryResolveTool(root, out python, out tool))
                 return Unavailable("当前项目尚未提供 GPU 环境切换工具，请使用包含此功能的项目版本。");
-            CommandResult result = await execute(python, Arguments(tool, "status"), root, EnvironmentFor(root), "cuda-runtime", null);
+            CommandResult result = await execute(python, Arguments(tool, "status"), root, EnvironmentFor(), "cuda-runtime", null);
             if (!result.Success) throw Failure(result, "GPU 环境检测失败");
             return ParseFinal(result.StandardOutput);
         }
@@ -191,7 +193,7 @@ namespace DflPtWebUi.Launcher
                 try
                 {
                     CommandResult result = await execute(python, Arguments(tool, command) + suffix, root,
-                        EnvironmentFor(root), "cuda-runtime", delegate(string line) { return HandleProgress(root, line); });
+                        EnvironmentFor(), "cuda-runtime", delegate(string line) { return HandleProgress(root, line); });
                     if (!result.Success) throw Failure(result, "GPU 环境操作未完成");
                     state = ParseFinal(result.StandardOutput);
                 }
@@ -325,9 +327,12 @@ namespace DflPtWebUi.Launcher
 
         private static string Arguments(string tool, string command) { return "-I -B -X utf8 " + ProcessRunner.Quote(tool) + " " + command; }
 
-        private static IDictionary<string, string> EnvironmentFor(string root)
+        private IDictionary<string, string> EnvironmentFor()
         {
-            return new Dictionary<string, string> { { "PYTHONDONTWRITEBYTECODE", "1" }, { "NN_PROCESS_COUNT", "0" } };
+            return new Dictionary<string, string> {
+                { "PYTHONDONTWRITEBYTECODE", "1" }, { "NN_PROCESS_COUNT", "0" },
+                { "DFL_MIRROR", mirror == null ? "auto" : mirror() }
+            };
         }
 
         private Dictionary<string, object> CachedOrUnavailable(string root)

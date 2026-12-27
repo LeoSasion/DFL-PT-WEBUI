@@ -26,7 +26,7 @@ test("terminal bursts leave training panels idle while metrics, previews and con
   await mkdir(evidence, { recursive: true });
   const server = await createServer({
     configFile: false, root: webuiRoot, cacheDir: path.join(evidence, "vite-cache"),
-    server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false },
+    server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false, watch: null },
     // The middleware entry is invisible to Vite's HTML scan. Prebundle its
     // dependencies so a cold run cannot reload the page midway through a probe.
     optimizeDeps: { include: ["react", "react-dom/client", "@tabler/icons-react", "recharts", "@xterm/xterm", "@xterm/addon-fit"] },

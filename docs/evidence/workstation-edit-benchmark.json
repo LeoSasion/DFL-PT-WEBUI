@@ -1,0 +1,1083 @@
+{
+  "unit": "ms",
+  "before": {
+    "summary": {
+      "runtime": "159.0.8154.112",
+      "count": 10000,
+      "rounds": 30,
+      "arrows": false,
+      "clicked": {
+        "median": 1333.5,
+        "p95": 1693,
+        "max": 2008
+      },
+      "record": {
+        "median": 250.15,
+        "p95": 354.3,
+        "max": 406.4
+      },
+      "prepare": {
+        "median": 695.25,
+        "p95": 876.7,
+        "max": 959.6
+      },
+      "scanAndCheck": {
+        "median": 246.1,
+        "p95": 346.1,
+        "max": 403.1
+      },
+      "write": {
+        "median": 2.7,
+        "p95": 12.3,
+        "max": 19.5
+      },
+      "api": {
+        "median": 942.5,
+        "p95": 1199,
+        "max": 1210
+      },
+      "saved": {
+        "median": 1255.5,
+        "p95": 1624,
+        "max": 1955
+      },
+      "next": {
+        "median": 2049.5,
+        "p95": 2441,
+        "max": 2818
+      },
+      "originals": "3d2ba88240c208049ccd247fbe8080032ba4031b50456665c45a40e2558037cc",
+      "updated": "ca4f935b26f01f9deff3115b4276d39c85712364a5b6a2593cb9e25fec0a3c16",
+      "unchanged9970": "03d95f6deba18a0033e6e90ed1c0071412ed5779e248bcb9b9e133d2cbb7ad43"
+    },
+    "samples": [
+      {
+        "api": 991,
+        "saved": 1293,
+        "clicked": 1369,
+        "next": 2266,
+        "write": 2.5,
+        "prepare": 717.7,
+        "record": 266,
+        "scanAndCheck": 263.5
+      },
+      {
+        "api": 695,
+        "saved": 920,
+        "clicked": 973,
+        "next": 1721,
+        "write": 19.5,
+        "prepare": 490.1,
+        "record": 200.4,
+        "scanAndCheck": 180.9
+      },
+      {
+        "api": 559,
+        "saved": 783,
+        "clicked": 823,
+        "next": 1514,
+        "write": 2.4,
+        "prepare": 354.9,
+        "record": 201.7,
+        "scanAndCheck": 199.3
+      },
+      {
+        "api": 841,
+        "saved": 1088,
+        "clicked": 1145,
+        "next": 1921,
+        "write": 2.8,
+        "prepare": 584.7,
+        "record": 251.2,
+        "scanAndCheck": 248.4
+      },
+      {
+        "api": 1158,
+        "saved": 1464,
+        "clicked": 1551,
+        "next": 2366,
+        "write": 12.3,
+        "prepare": 845.5,
+        "record": 307.7,
+        "scanAndCheck": 295.4
+      },
+      {
+        "api": 1016,
+        "saved": 1303,
+        "clicked": 1384,
+        "next": 2818,
+        "write": 2.2,
+        "prepare": 791.8,
+        "record": 221.1,
+        "scanAndCheck": 218.8
+      },
+      {
+        "api": 1106,
+        "saved": 1396,
+        "clicked": 1437,
+        "next": 2441,
+        "write": 2.4,
+        "prepare": 788.6,
+        "record": 314.8,
+        "scanAndCheck": 312.4
+      },
+      {
+        "api": 746,
+        "saved": 1004,
+        "clicked": 1074,
+        "next": 1717,
+        "write": 2.3,
+        "prepare": 492.4,
+        "record": 250.3,
+        "scanAndCheck": 248
+      },
+      {
+        "api": 828,
+        "saved": 1100,
+        "clicked": 1137,
+        "next": 2045,
+        "write": 2.2,
+        "prepare": 596,
+        "record": 226.4,
+        "scanAndCheck": 224.2
+      },
+      {
+        "api": 805,
+        "saved": 1624,
+        "clicked": 1693,
+        "next": 1735,
+        "write": 4.2,
+        "prepare": 536.6,
+        "record": 265.2,
+        "scanAndCheck": 261
+      },
+      {
+        "api": 1088,
+        "saved": 1955,
+        "clicked": 2008,
+        "next": 2054,
+        "write": 8.4,
+        "prepare": 835,
+        "record": 250,
+        "scanAndCheck": 241.6
+      },
+      {
+        "api": 939,
+        "saved": 1224,
+        "clicked": 1264,
+        "next": 1954,
+        "write": 3.9,
+        "prepare": 718.1,
+        "record": 216.9,
+        "scanAndCheck": 212.9
+      },
+      {
+        "api": 1037,
+        "saved": 1294,
+        "clicked": 1359,
+        "next": 2296,
+        "write": 2.6,
+        "prepare": 781,
+        "record": 251.5,
+        "scanAndCheck": 248.9
+      },
+      {
+        "api": 1151,
+        "saved": 1427,
+        "clicked": 1477,
+        "next": 2395,
+        "write": 3.3,
+        "prepare": 738.4,
+        "record": 406.4,
+        "scanAndCheck": 403.1
+      },
+      {
+        "api": 1210,
+        "saved": 1513,
+        "clicked": 1598,
+        "next": 2363,
+        "write": 2.9,
+        "prepare": 959.6,
+        "record": 247,
+        "scanAndCheck": 244.2
+      },
+      {
+        "api": 827,
+        "saved": 1143,
+        "clicked": 1183,
+        "next": 1873,
+        "write": 2.4,
+        "prepare": 599.8,
+        "record": 225.1,
+        "scanAndCheck": 222.7
+      },
+      {
+        "api": 722,
+        "saved": 1012,
+        "clicked": 1044,
+        "next": 1603,
+        "write": 2.2,
+        "prepare": 522.9,
+        "record": 195.3,
+        "scanAndCheck": 193.1
+      },
+      {
+        "api": 992,
+        "saved": 1247,
+        "clicked": 1351,
+        "next": 2121,
+        "write": 3.8,
+        "prepare": 683.8,
+        "record": 300.2,
+        "scanAndCheck": 296.4
+      },
+      {
+        "api": 1199,
+        "saved": 1486,
+        "clicked": 1567,
+        "next": 2297,
+        "write": 3.2,
+        "prepare": 876.7,
+        "record": 320.3,
+        "scanAndCheck": 317.1
+      },
+      {
+        "api": 554,
+        "saved": 760,
+        "clicked": 822,
+        "next": 1206,
+        "write": 3.9,
+        "prepare": 404.9,
+        "record": 146.7,
+        "scanAndCheck": 142.7
+      },
+      {
+        "api": 668,
+        "saved": 890,
+        "clicked": 931,
+        "next": 1502,
+        "write": 1.9,
+        "prepare": 466.3,
+        "record": 198.8,
+        "scanAndCheck": 197
+      },
+      {
+        "api": 929,
+        "saved": 1141,
+        "clicked": 1214,
+        "next": 1827,
+        "write": 2.1,
+        "prepare": 729.6,
+        "record": 193.1,
+        "scanAndCheck": 191.1
+      },
+      {
+        "api": 1073,
+        "saved": 1336,
+        "clicked": 1395,
+        "next": 2167,
+        "write": 3.5,
+        "prepare": 801.9,
+        "record": 259,
+        "scanAndCheck": 255.5
+      },
+      {
+        "api": 1133,
+        "saved": 1422,
+        "clicked": 1456,
+        "next": 2128,
+        "write": 8.2,
+        "prepare": 774.4,
+        "record": 354.3,
+        "scanAndCheck": 346.1
+      },
+      {
+        "api": 977,
+        "saved": 1274,
+        "clicked": 1338,
+        "next": 2123,
+        "write": 2.5,
+        "prepare": 700.2,
+        "record": 272.8,
+        "scanAndCheck": 270.4
+      },
+      {
+        "api": 946,
+        "saved": 1264,
+        "clicked": 1329,
+        "next": 2122,
+        "write": 2.6,
+        "prepare": 690.3,
+        "record": 252.2,
+        "scanAndCheck": 249.5
+      },
+      {
+        "api": 1094,
+        "saved": 1419,
+        "clicked": 1470,
+        "next": 2330,
+        "write": 3.1,
+        "prepare": 799.6,
+        "record": 290.2,
+        "scanAndCheck": 287.1
+      },
+      {
+        "api": 661,
+        "saved": 882,
+        "clicked": 920,
+        "next": 1564,
+        "write": 3.8,
+        "prepare": 436.6,
+        "record": 221.2,
+        "scanAndCheck": 217.4
+      },
+      {
+        "api": 498,
+        "saved": 688,
+        "clicked": 728,
+        "next": 1205,
+        "write": 2.1,
+        "prepare": 353.6,
+        "record": 141.7,
+        "scanAndCheck": 139.6
+      },
+      {
+        "api": 693,
+        "saved": 956,
+        "clicked": 1008,
+        "next": 1761,
+        "write": 1.9,
+        "prepare": 496.8,
+        "record": 193.6,
+        "scanAndCheck": 191.6
+      }
+    ],
+    "files": {
+      "dist/client/index.html": "083049e60ab2429ffc589deb8aff2b87641fbb2a65a9e9d16532d30365860ed7",
+      "server/cleaning.mjs": "2052233802900ff23f5cf69ab7a9f8b89cd0b0a107eec73a11a333066a6c804f",
+      "server/asset-manager.mjs": "e3a4d5397c4e837fa727fc0ece808c70a5ba1169855b7f2a3ed4b5e58a8cb046",
+      "server/thumbnail-reader.mjs": "dcd91d5bca38f407ae11f5d82c23258684a46bd5f25ef30174c1ac435929cfae",
+      "python/dfl_asset_tool.py": "49b37a27b9fbe5b12a7da88f33de36a4cd8f08756253f824dbfbf4a5999da1c2"
+    }
+  },
+  "after": {
+    "summary": {
+      "runtime": "159.0.8154.112",
+      "count": 10000,
+      "rounds": 30,
+      "arrows": false,
+      "clicked": {
+        "median": 166,
+        "p95": 218,
+        "max": 218
+      },
+      "record": {
+        "median": 84.8,
+        "p95": 101.9,
+        "max": 122.9
+      },
+      "prepare": {
+        "median": 7.3,
+        "p95": 12.7,
+        "max": 16.7
+      },
+      "scanAndCheck": {
+        "median": 73.35,
+        "p95": 88.6,
+        "max": 111.2
+      },
+      "write": {
+        "median": 9.5,
+        "p95": 17.1,
+        "max": 20.6
+      },
+      "api": {
+        "median": 96,
+        "p95": 116,
+        "max": 141
+      },
+      "saved": {
+        "median": 117.5,
+        "p95": 154,
+        "max": 156
+      },
+      "next": {
+        "median": 220,
+        "p95": 259,
+        "max": 296
+      },
+      "originals": "3d2ba88240c208049ccd247fbe8080032ba4031b50456665c45a40e2558037cc",
+      "updated": "ca4f935b26f01f9deff3115b4276d39c85712364a5b6a2593cb9e25fec0a3c16",
+      "unchanged9970": "03d95f6deba18a0033e6e90ed1c0071412ed5779e248bcb9b9e133d2cbb7ad43"
+    },
+    "samples": [
+      {
+        "api": 141,
+        "saved": 156,
+        "clicked": 218,
+        "next": 296,
+        "write": 11.7,
+        "prepare": 12.7,
+        "record": 122.9,
+        "scanAndCheck": 111.2
+      },
+      {
+        "api": 109,
+        "saved": 130,
+        "clicked": 211,
+        "next": 251,
+        "write": 11.6,
+        "prepare": 7.4,
+        "record": 97.4,
+        "scanAndCheck": 85.8
+      },
+      {
+        "api": 91,
+        "saved": 130,
+        "clicked": 175,
+        "next": 227,
+        "write": 9,
+        "prepare": 9.1,
+        "record": 79.8,
+        "scanAndCheck": 70.8
+      },
+      {
+        "api": 92,
+        "saved": 111,
+        "clicked": 146,
+        "next": 202,
+        "write": 8.5,
+        "prepare": 6.6,
+        "record": 82.5,
+        "scanAndCheck": 74
+      },
+      {
+        "api": 83,
+        "saved": 95,
+        "clicked": 129,
+        "next": 189,
+        "write": 8.3,
+        "prepare": 7.3,
+        "record": 73,
+        "scanAndCheck": 64.7
+      },
+      {
+        "api": 61,
+        "saved": 68,
+        "clicked": 99,
+        "next": 158,
+        "write": 6.5,
+        "prepare": 4.8,
+        "record": 54,
+        "scanAndCheck": 47.5
+      },
+      {
+        "api": 103,
+        "saved": 119,
+        "clicked": 161,
+        "next": 219,
+        "write": 15,
+        "prepare": 8.5,
+        "record": 90.4,
+        "scanAndCheck": 75.4
+      },
+      {
+        "api": 76,
+        "saved": 85,
+        "clicked": 133,
+        "next": 179,
+        "write": 7.1,
+        "prepare": 5.9,
+        "record": 67.2,
+        "scanAndCheck": 60.1
+      },
+      {
+        "api": 97,
+        "saved": 116,
+        "clicked": 178,
+        "next": 202,
+        "write": 7.9,
+        "prepare": 8.3,
+        "record": 85.1,
+        "scanAndCheck": 77.2
+      },
+      {
+        "api": 80,
+        "saved": 96,
+        "clicked": 132,
+        "next": 190,
+        "write": 8,
+        "prepare": 6.8,
+        "record": 69,
+        "scanAndCheck": 61.1
+      },
+      {
+        "api": 102,
+        "saved": 123,
+        "clicked": 184,
+        "next": 235,
+        "write": 8.7,
+        "prepare": 6.2,
+        "record": 91.8,
+        "scanAndCheck": 83.1
+      },
+      {
+        "api": 86,
+        "saved": 96,
+        "clicked": 133,
+        "next": 190,
+        "write": 10,
+        "prepare": 7.3,
+        "record": 75.5,
+        "scanAndCheck": 65.6
+      },
+      {
+        "api": 68,
+        "saved": 79,
+        "clicked": 114,
+        "next": 171,
+        "write": 6.7,
+        "prepare": 4.6,
+        "record": 60.9,
+        "scanAndCheck": 54.2
+      },
+      {
+        "api": 77,
+        "saved": 92,
+        "clicked": 125,
+        "next": 184,
+        "write": 6.5,
+        "prepare": 8.3,
+        "record": 65.1,
+        "scanAndCheck": 58.6
+      },
+      {
+        "api": 84,
+        "saved": 97,
+        "clicked": 133,
+        "next": 189,
+        "write": 8.5,
+        "prepare": 16.7,
+        "record": 64.6,
+        "scanAndCheck": 56.1
+      },
+      {
+        "api": 106,
+        "saved": 139,
+        "clicked": 195,
+        "next": 255,
+        "write": 12.5,
+        "prepare": 10.2,
+        "record": 88.5,
+        "scanAndCheck": 76.1
+      },
+      {
+        "api": 94,
+        "saved": 122,
+        "clicked": 166,
+        "next": 221,
+        "write": 8.7,
+        "prepare": 5.6,
+        "record": 84.5,
+        "scanAndCheck": 75.8
+      },
+      {
+        "api": 107,
+        "saved": 124,
+        "clicked": 184,
+        "next": 227,
+        "write": 14.2,
+        "prepare": 7,
+        "record": 96.4,
+        "scanAndCheck": 82.3
+      },
+      {
+        "api": 115,
+        "saved": 154,
+        "clicked": 199,
+        "next": 253,
+        "write": 13.2,
+        "prepare": 9.7,
+        "record": 101.9,
+        "scanAndCheck": 88.6
+      },
+      {
+        "api": 101,
+        "saved": 122,
+        "clicked": 197,
+        "next": 246,
+        "write": 12.6,
+        "prepare": 10.2,
+        "record": 89.1,
+        "scanAndCheck": 76.6
+      },
+      {
+        "api": 116,
+        "saved": 136,
+        "clicked": 218,
+        "next": 256,
+        "write": 10.9,
+        "prepare": 10.3,
+        "record": 98.4,
+        "scanAndCheck": 87.5
+      },
+      {
+        "api": 77,
+        "saved": 91,
+        "clicked": 127,
+        "next": 182,
+        "write": 8,
+        "prepare": 6.3,
+        "record": 66.9,
+        "scanAndCheck": 58.9
+      },
+      {
+        "api": 72,
+        "saved": 82,
+        "clicked": 112,
+        "next": 169,
+        "write": 7.5,
+        "prepare": 4.5,
+        "record": 64.5,
+        "scanAndCheck": 57.1
+      },
+      {
+        "api": 80,
+        "saved": 97,
+        "clicked": 159,
+        "next": 218,
+        "write": 7,
+        "prepare": 6.7,
+        "record": 70.6,
+        "scanAndCheck": 63.6
+      },
+      {
+        "api": 111,
+        "saved": 132,
+        "clicked": 169,
+        "next": 222,
+        "write": 10.6,
+        "prepare": 7.2,
+        "record": 95.9,
+        "scanAndCheck": 85.3
+      },
+      {
+        "api": 99,
+        "saved": 113,
+        "clicked": 166,
+        "next": 209,
+        "write": 15.4,
+        "prepare": 6.9,
+        "record": 89.2,
+        "scanAndCheck": 73.8
+      },
+      {
+        "api": 96,
+        "saved": 125,
+        "clicked": 167,
+        "next": 225,
+        "write": 17.1,
+        "prepare": 5,
+        "record": 87.6,
+        "scanAndCheck": 70.4
+      },
+      {
+        "api": 96,
+        "saved": 109,
+        "clicked": 152,
+        "next": 222,
+        "write": 11.1,
+        "prepare": 9,
+        "record": 80.6,
+        "scanAndCheck": 69.5
+      },
+      {
+        "api": 105,
+        "saved": 129,
+        "clicked": 182,
+        "next": 243,
+        "write": 20.6,
+        "prepare": 8.7,
+        "record": 93.6,
+        "scanAndCheck": 72.9
+      },
+      {
+        "api": 110,
+        "saved": 136,
+        "clicked": 203,
+        "next": 259,
+        "write": 11.5,
+        "prepare": 8.1,
+        "record": 98.5,
+        "scanAndCheck": 87.1
+      }
+    ],
+    "files": {
+      "dist/client/index.html": "2337eaf18a376a13a7aeeccabf82bae80bbebe9fd2dbdf8d0e61108c9880c200",
+      "server/cleaning.mjs": "c5b82136446ce8db2e1a4f04b78c150b28f12006fc05efc0a2176b9ec756878c",
+      "server/asset-manager.mjs": "cb1c58535fddf978e724f803b2c0fb92ba747b91cc785a6829618de352040016",
+      "server/thumbnail-reader.mjs": "567badd2b25d6ee8f7d45caa40eb3f266e2bb369482b210a7abaf2e1f834e88a",
+      "python/dfl_asset_tool.py": "a9bd14400552f51576d589c361617a39d5aa7ff329c3bd71b5a41d3a3586cd6d",
+      "python/edit_inventory.py": "350db03198ff940825b6d59355e94f557867d98980bd7a34c9cc080e3d369665"
+    }
+  },
+  "thumbnails": {
+    "before": {
+      "summary": {
+        "view": "desktop200",
+        "restart": true,
+        "rounds": 20,
+        "api": {
+          "median": 291,
+          "p95": 518,
+          "max": 604
+        },
+        "mounted": {
+          "median": 391.5,
+          "p95": 628,
+          "max": 691
+        },
+        "total": {
+          "median": 443.5,
+          "p95": 689,
+          "max": 765
+        },
+        "grid": {
+          "median": 587.5,
+          "p95": 806,
+          "max": 915
+        },
+        "full": {
+          "median": 663.5,
+          "p95": 888,
+          "max": 998
+        },
+        "under800": 20,
+        "digest": "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b"
+      },
+      "samples": [
+        {
+          "api": 179,
+          "mounted": 336,
+          "total": 370,
+          "grid": 589,
+          "full": 653
+        },
+        {
+          "api": 257,
+          "mounted": 324,
+          "total": 356,
+          "grid": 457,
+          "full": 524
+        },
+        {
+          "api": 295,
+          "mounted": 385,
+          "total": 434,
+          "grid": 536,
+          "full": 633
+        },
+        {
+          "api": 518,
+          "mounted": 628,
+          "total": 689,
+          "grid": 806,
+          "full": 888
+        },
+        {
+          "api": 368,
+          "mounted": 458,
+          "total": 506,
+          "grid": 673,
+          "full": 772
+        },
+        {
+          "api": 415,
+          "mounted": 529,
+          "total": 624,
+          "grid": 726,
+          "full": 824
+        },
+        {
+          "api": 486,
+          "mounted": 546,
+          "total": 596,
+          "grid": 727,
+          "full": 811
+        },
+        {
+          "api": 405,
+          "mounted": 498,
+          "total": 546,
+          "grid": 678,
+          "full": 762
+        },
+        {
+          "api": 379,
+          "mounted": 504,
+          "total": 562,
+          "grid": 712,
+          "full": 796
+        },
+        {
+          "api": 458,
+          "mounted": 532,
+          "total": 592,
+          "grid": 729,
+          "full": 808
+        },
+        {
+          "api": 287,
+          "mounted": 398,
+          "total": 437,
+          "grid": 571,
+          "full": 653
+        },
+        {
+          "api": 287,
+          "mounted": 380,
+          "total": 425,
+          "grid": 580,
+          "full": 659
+        },
+        {
+          "api": 604,
+          "mounted": 691,
+          "total": 765,
+          "grid": 915,
+          "full": 998
+        },
+        {
+          "api": 363,
+          "mounted": 493,
+          "total": 550,
+          "grid": 653,
+          "full": 716
+        },
+        {
+          "api": 225,
+          "mounted": 300,
+          "total": 350,
+          "grid": 470,
+          "full": 550
+        },
+        {
+          "api": 150,
+          "mounted": 280,
+          "total": 329,
+          "grid": 428,
+          "full": 496
+        },
+        {
+          "api": 270,
+          "mounted": 353,
+          "total": 414,
+          "grid": 531,
+          "full": 613
+        },
+        {
+          "api": 213,
+          "mounted": 334,
+          "total": 390,
+          "grid": 540,
+          "full": 606
+        },
+        {
+          "api": 205,
+          "mounted": 308,
+          "total": 350,
+          "grid": 499,
+          "full": 566
+        },
+        {
+          "api": 286,
+          "mounted": 385,
+          "total": 450,
+          "grid": 586,
+          "full": 668
+        }
+      ]
+    },
+    "after": {
+      "summary": {
+        "view": "desktop200",
+        "restart": true,
+        "rounds": 20,
+        "api": {
+          "median": 127.5,
+          "p95": 241,
+          "max": 246
+        },
+        "mounted": {
+          "median": 206,
+          "p95": 344,
+          "max": 346
+        },
+        "total": {
+          "median": 243,
+          "p95": 392,
+          "max": 393
+        },
+        "grid": {
+          "median": 361.5,
+          "p95": 493,
+          "max": 516
+        },
+        "full": {
+          "median": 418.5,
+          "p95": 559,
+          "max": 591
+        },
+        "under800": 20,
+        "digest": "11247639f16465800cdbece1aec5014fe5cf9b890f4eea14627dc16162c5f09b"
+      },
+      "samples": [
+        {
+          "api": 126,
+          "mounted": 228,
+          "total": 287,
+          "grid": 453,
+          "full": 504
+        },
+        {
+          "api": 140,
+          "mounted": 206,
+          "total": 239,
+          "grid": 355,
+          "full": 406
+        },
+        {
+          "api": 179,
+          "mounted": 253,
+          "total": 299,
+          "grid": 420,
+          "full": 483
+        },
+        {
+          "api": 241,
+          "mounted": 344,
+          "total": 393,
+          "grid": 493,
+          "full": 559
+        },
+        {
+          "api": 246,
+          "mounted": 346,
+          "total": 392,
+          "grid": 516,
+          "full": 591
+        },
+        {
+          "api": 226,
+          "mounted": 318,
+          "total": 367,
+          "grid": 468,
+          "full": 534
+        },
+        {
+          "api": 122,
+          "mounted": 204,
+          "total": 236,
+          "grid": 321,
+          "full": 386
+        },
+        {
+          "api": 111,
+          "mounted": 192,
+          "total": 235,
+          "grid": 305,
+          "full": 368
+        },
+        {
+          "api": 129,
+          "mounted": 206,
+          "total": 247,
+          "grid": 368,
+          "full": 431
+        },
+        {
+          "api": 191,
+          "mounted": 254,
+          "total": 301,
+          "grid": 435,
+          "full": 518
+        },
+        {
+          "api": 105,
+          "mounted": 169,
+          "total": 201,
+          "grid": 301,
+          "full": 368
+        },
+        {
+          "api": 116,
+          "mounted": 177,
+          "total": 223,
+          "grid": 290,
+          "full": 340
+        },
+        {
+          "api": 122,
+          "mounted": 181,
+          "total": 228,
+          "grid": 311,
+          "full": 360
+        },
+        {
+          "api": 173,
+          "mounted": 251,
+          "total": 296,
+          "grid": 412,
+          "full": 479
+        },
+        {
+          "api": 184,
+          "mounted": 279,
+          "total": 342,
+          "grid": 458,
+          "full": 526
+        },
+        {
+          "api": 146,
+          "mounted": 216,
+          "total": 249,
+          "grid": 349,
+          "full": 399
+        },
+        {
+          "api": 78,
+          "mounted": 138,
+          "total": 181,
+          "grid": 250,
+          "full": 314
+        },
+        {
+          "api": 108,
+          "mounted": 172,
+          "total": 220,
+          "grid": 320,
+          "full": 370
+        },
+        {
+          "api": 96,
+          "mounted": 174,
+          "total": 223,
+          "grid": 373,
+          "full": 439
+        },
+        {
+          "api": 62,
+          "mounted": 175,
+          "total": 208,
+          "grid": 307,
+          "full": 357
+        }
+      ]
+    }
+  },
+  "testScripts": {
+    "benchmark-edits.mjs": "fc2345190c133f5f9468b42d408af0f6ab118ff9ad0fe87c934c4b2d13dc3a39",
+    "benchmark-thumbnails.mjs": "aa99885cfe5f4218968d7483d75b1048ea44714cb60d0ff465c01eb673ab5c5a",
+    "run-isolated.mjs": "23d9c1ac9d71de0ea22eed64b101e7d516e239af6bed6735fe4d042f90aba01a"
+  }
+}

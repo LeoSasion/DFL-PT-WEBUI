@@ -1,0 +1,201 @@
+{
+  "scenario": "frames",
+  "command": "_internal/node/bin/node.exe webui/tests/run-isolated.mjs --recovery-bench frames",
+  "method": "Three alternating baseline and current pairs, each in a fresh temporary repository. Two sets of 10,000 valid RGB PNGs. Unique pixels encode set identity and frame number. Timed restoreFrameArchive replacement and undo, excluding fixture setup and external verification of 40,000 files per round (exact bytes plus independent OpenCV pixel decode). Node process high-water RSS via process.resourceUsage, excluding helper processes. heapBefore/heapAfter are heapUsed after GC. Peak and retained metadata are logical bytes written by Node, including transient JSON, excluding image data, SQLite locks and filesystem allocation. Concurrent tests and installation verification affected timings. Preliminary non-decodable placeholder runs excluded.",
+  "median": {
+    "before": {
+      "replaceMs": 51919.64,
+      "restoreMs": 52068.86,
+      "maxRssMiB": 166.98,
+      "heapAfterMiB": 6.476,
+      "heapGrowthMiB": 0.591,
+      "peakMetadataBytes": 2219,
+      "retainedMetadataBytes": 1915
+    },
+    "after": {
+      "replaceMs": 19931.74,
+      "restoreMs": 17409.87,
+      "maxRssMiB": 194.898,
+      "heapAfterMiB": 6.832,
+      "heapGrowthMiB": 0.849,
+      "peakMetadataBytes": 3303859,
+      "retainedMetadataBytes": 3167
+    }
+  },
+  "rounds": [
+    {
+      "before": true,
+      "date": "2026-12-26T10:51:37.602Z",
+      "frames": 10000,
+      "payloadBytes": 72,
+      "heapBefore": 6171656,
+      "heapAfter": 6709888,
+      "decoded": 40000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "replace": {
+        "ms": 122536.46479999999,
+        "maxRssKiB": 144268,
+        "bytes": 1551,
+        "peak": 1764,
+        "token": "20261226104720-bc7a447afb"
+      },
+      "restore": {
+        "ms": 109606.10419999997,
+        "maxRssKiB": 147528,
+        "bytes": 1915,
+        "peak": 2219,
+        "token": "20261226104940-cb00d10e96"
+      },
+      "peakMetadataBytes": 2219,
+      "maxRssKiB": 157596,
+      "verifiedPayloads": 40000,
+      "alignedUnchanged": true
+    },
+    {
+      "before": false,
+      "date": "2026-12-26T10:52:42.749Z",
+      "frames": 10000,
+      "payloadBytes": 72,
+      "heapBefore": 6262232,
+      "heapAfter": 7152256,
+      "decoded": 40000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "replace": {
+        "ms": 20291.0912,
+        "maxRssKiB": 160212,
+        "bytes": 2177,
+        "peak": 3302846,
+        "token": "20261226105200-bff94d3460"
+      },
+      "restore": {
+        "ms": 12531.259700000002,
+        "maxRssKiB": 200052,
+        "bytes": 3167,
+        "peak": 3303836,
+        "token": "20261226105225-7340a7569a"
+      },
+      "peakMetadataBytes": 3303836,
+      "maxRssKiB": 200052,
+      "verifiedPayloads": 40000,
+      "alignedUnchanged": true
+    },
+    {
+      "before": true,
+      "date": "2026-12-26T10:53:50.796Z",
+      "frames": 10000,
+      "payloadBytes": 72,
+      "heapBefore": 6170880,
+      "heapAfter": 6806080,
+      "decoded": 40000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "replace": {
+        "ms": 13913.0169,
+        "maxRssKiB": 146200,
+        "bytes": 1551,
+        "peak": 1764,
+        "token": "20261226105301-404896821f"
+      },
+      "restore": {
+        "ms": 26766.2828,
+        "maxRssKiB": 200212,
+        "bytes": 1915,
+        "peak": 2219,
+        "token": "20261226105318-5a41d9d2d1"
+      },
+      "peakMetadataBytes": 2219,
+      "maxRssKiB": 200212,
+      "verifiedPayloads": 40000,
+      "alignedUnchanged": true
+    },
+    {
+      "before": false,
+      "date": "2026-12-26T10:54:49.187Z",
+      "frames": 10000,
+      "payloadBytes": 72,
+      "heapBefore": 6274256,
+      "heapAfter": 7164088,
+      "decoded": 40000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "replace": {
+        "ms": 12395.099600000001,
+        "maxRssKiB": 154580,
+        "bytes": 2177,
+        "peak": 3302869,
+        "token": "20261226105411-3f2c19341b"
+      },
+      "restore": {
+        "ms": 17409.8666,
+        "maxRssKiB": 199576,
+        "bytes": 3167,
+        "peak": 3303859,
+        "token": "20261226105427-c7b88f540a"
+      },
+      "peakMetadataBytes": 3303859,
+      "maxRssKiB": 199576,
+      "verifiedPayloads": 40000,
+      "alignedUnchanged": true
+    },
+    {
+      "before": true,
+      "date": "2026-12-26T10:57:07.496Z",
+      "frames": 10000,
+      "payloadBytes": 72,
+      "heapBefore": 6170912,
+      "heapAfter": 6790560,
+      "decoded": 40000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "replace": {
+        "ms": 51919.6411,
+        "maxRssKiB": 159392,
+        "bytes": 1551,
+        "peak": 1764,
+        "token": "20261226105514-bf866004be"
+      },
+      "restore": {
+        "ms": 52068.861999999994,
+        "maxRssKiB": 159392,
+        "bytes": 1915,
+        "peak": 2219,
+        "token": "20261226105611-395aeabb5e"
+      },
+      "peakMetadataBytes": 2219,
+      "maxRssKiB": 170988,
+      "verifiedPayloads": 40000,
+      "alignedUnchanged": true
+    },
+    {
+      "before": false,
+      "date": "2026-12-26T10:58:29.118Z",
+      "frames": 10000,
+      "payloadBytes": 72,
+      "heapBefore": 6272264,
+      "heapAfter": 7164608,
+      "decoded": 40000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "replace": {
+        "ms": 19931.7385,
+        "maxRssKiB": 154288,
+        "bytes": 2177,
+        "peak": 3302962,
+        "token": "20261226105730-c222004285"
+      },
+      "restore": {
+        "ms": 24340.134299999998,
+        "maxRssKiB": 199308,
+        "bytes": 3167,
+        "peak": 3303952,
+        "token": "20261226105758-9b215216f6"
+      },
+      "peakMetadataBytes": 3303952,
+      "maxRssKiB": 199308,
+      "verifiedPayloads": 40000,
+      "alignedUnchanged": true
+    }
+  ]
+}

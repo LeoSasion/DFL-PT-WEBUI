@@ -62,7 +62,7 @@ namespace CudaRuntimeHostTests
 
         public Scenario()
         {
-            Service = new CudaRuntimeService(Execute, delegate(object state) { Events.Add(new Dictionary<string,object>((Dictionary<string,object>)state)); }, delegate { return Clock; });
+            Service = new CudaRuntimeService(Execute, delegate(object state) { Events.Add(new Dictionary<string,object>((Dictionary<string,object>)state)); }, delegate { return Clock; }, delegate { return "official"; });
         }
         public static string State(string status, bool canDelete, bool canRecover)
         {
@@ -75,6 +75,7 @@ namespace CudaRuntimeHostTests
         }
         public Task<CommandResult> Execute(string executable,string arguments,string cwd,IDictionary<string,string> env,string channel,Func<string,bool> line)
         {
+            if (env["DFL_MIRROR"] != "official") throw new Exception("CUDA tool lost the selected download source");
             Commands.Add(arguments);
             if (!arguments.StartsWith("-I -B -X utf8 ")) throw new InvalidOperationException("non-isolated interpreter");
             if (!executable.EndsWith("_internal\\python_base\\python.exe",StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("non-local interpreter");
@@ -124,12 +125,15 @@ namespace CudaRuntimeHostTests
         __HOST_METHODS__
 
         private Task<object> Result() { return Task.FromResult<object>(new Dictionary<string,object>()); }
-        public Task<object> RunBootstrapAsync(bool repair) { return Result(); }
+        public Task<object> InspectEnvironmentAsync() { return Result(); }
+        public Task<object> RunBootstrapAsync(bool repair, string expectedProjectDir = null) { return Result(); }
         public object ChooseInstallPath(string path) { return null; } public object SetMirror(string value) { return null; }
         public object ToggleMirror() { return null; } public object SetGitNetwork(string a,string b,string c) { return null; }
-        public Task<object> CheckUpdatesAsync() { return Result(); } public Task<object> ApplyUpdateAsync() { return Result(); }
-        public Task<object> RollbackUpdateAsync() { return Result(); } public Task<object> PrepareFeedbackAsync(string step) { return Result(); }
-        public Task<object> StartWebUiAsync() { return Result(); } public Task<object> StopWebUiAsync() { return Result(); }
+        public Task<object> CheckUpdatesAsync() { return Result(); } public Task<object> ApplyUpdateAsync(string expectedProjectDir = null) { return Result(); }
+        public Task<object> FinishUpdateAsync(string expectedProjectDir) { return Result(); }
+        public Task<object> RelocateRuntimeAsync(string expectedProjectDir) { return Result(); }
+        public Task<object> RollbackUpdateAsync(string expectedProjectDir) { return Result(); } public Task<object> PrepareFeedbackAsync(string step) { return Result(); }
+        public Task<object> StartWebUiAsync(string root = null) { return Result(); } public Task<object> StopWebUiAsync(string root, string pid) { return Result(); }
         public Task<object> OpenLegacyAsync() { return Result(); } public Task<object> StartTerminalAsync() { return Result(); }
         public object OpenExternal(string value) { return null; } public object PollLogs(long since,int limit) { return null; }
     }
@@ -294,6 +298,8 @@ namespace CudaRuntimeHostTests
                 } else if(name=="rpc-project-required") {
                     Error(delegate{Dispatch(rpc,"prepareCudaRuntime",new Dictionary<string,object>{{"targetRuntime","cu126"}});},"expectedProjectDir");
                     Error(delegate{Dispatch(rpc,"keepCudaRuntime",new Dictionary<string,object>{{"transactionId","0123456789abcdef0123456789abcdef"},{"expectedProjectDir",123}});},"expectedProjectDir");
+                    foreach(string method in new[] { "runBootstrap", "retryBootstrap", "repairDependencies", "applyUpdate", "rollbackUpdate" })
+                        Error(delegate{Dispatch(rpc,method,new Dictionary<string,object>());},"expectedProjectDir");
                     Require(s.Commands.Count==0,"missing project identity launched a process");
                 } else if(name=="rpc-check-is-lightweight") {
                     Dispatch(rpc,"checkCudaRuntime",new Dictionary<string,object>{{"force",true}});

@@ -4,7 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import hashlib
 import json
+import os
 import re
+import stat
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -17,7 +19,8 @@ IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.tif', '.tiff'}
 
 def frame_key(path):
     """Numeric runs belong to the stem. Segment prefixes are part of the ID."""
-    parts = re.split(r'([0-9]+)', Path(path).stem.lower())
+    stem = path.stem if isinstance(path, Path) else Path(path).stem
+    parts = re.split(r'([0-9]+)', stem.lower())
     return tuple(int(value) if index % 2 else value for index, value in enumerate(parts))
 
 
@@ -32,7 +35,9 @@ def check_order(paths):
 
 
 def _regular(path):
-    if path.is_symlink() or not path.is_file():
+    # A single no-follow stat checks both properties for every frame on
+    # each independent verification pass.
+    if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError('Expected an ordinary file: ' + path.name)
 
 
@@ -86,12 +91,20 @@ def check_merge_directories(source, merged, masks):
 def frame_inventory(directory):
     directory = Path(directory)
     _check_directory(directory)
-    if not directory.exists():
+    try:
+        entries = os.scandir(directory)
+    except FileNotFoundError:
         return ()
-    paths = [item for item in directory.iterdir()
-             if not item.name.startswith('.') and item.suffix.lower() in IMAGE_EXTENSIONS]
-    for item in paths:
-        _regular(item)
+    paths = []
+    with entries:
+        for entry in entries:
+            if entry.name.startswith('.') or os.path.splitext(entry.name)[1].lower() not in IMAGE_EXTENSIONS:
+                continue
+            # Reject image-shaped links and directories instead of silently
+            # omitting them. _sha still rechecks each file before reading it.
+            if not entry.is_file(follow_symlinks=False):
+                raise ValueError('Expected an ordinary file: ' + entry.name)
+            paths.append(directory / entry.name)
     return tuple(sorted(paths, key=frame_key))
 
 
@@ -157,6 +170,7 @@ class MergeSequence:
     masks: tuple
     verification: dict
     hashes: dict
+    source_video_sha256: str | None = None
 
 
 def _check_pairing(source, paths, masks):
@@ -208,7 +222,7 @@ def _validate(source, paths, masks, audit_path, *, require_audit=False, referenc
     verification = {'schemaVersion': 1, 'frameCount': len(source), 'sequenceSha256': digest.hexdigest(),
                     'auditSha256': audit_hash, 'timelineSha256': binding.get('sha256'),
                     'provenance': 'verified' if audit else 'unverified'}
-    return MergeSequence(source, paths, masks, verification, hashes)
+    return MergeSequence(source, paths, masks, verification, hashes, binding.get('sourceSha256'))
 
 
 def validate_merge_sequence(source_dir, *, merged_dir=None, mask_dir=None, require_audit=False, reference=None,
@@ -238,13 +252,17 @@ def validate_encode_inputs(images, merge_sequence=None):
     return sequence
 
 
-def review_sequence(source_dir, offset, limit):
+def review_sequence(source_dir, offset, limit, *, browse=False):
     source, paths, masks = (frame_inventory(directory) for directory in
                             (source_dir, source_dir / 'merged', source_dir / 'merged_mask'))
     try:
         audit = source_dir / 'merged' / AUDIT_NAME
         if any(marker.exists() or marker.is_symlink() for marker in (audit, source_dir / MANIFEST_NAME)):
-            verification = _validate(source, paths, masks, audit).verification
+            if browse:
+                _check_pairing(source, paths, masks)
+                verification = {'provenance': 'pending'}
+            else:
+                verification = _validate(source, paths, masks, audit).verification
         else:
             # Legacy browsing has no receipt or timeline to compare bytes to.
             # Still check the entire sequence. Encoding always uses _validate.
@@ -253,6 +271,15 @@ def review_sequence(source_dir, offset, limit):
                             'sequenceSha256': None, 'auditSha256': None, 'timelineSha256': None}
     except (ValueError, OSError) as error:
         verification = {'schemaVersion': 1, 'frameCount': len(source), 'provenance': 'invalid', 'error': str(error)}
+    else:
+        # Both successful paths checked all three sequences for unique IDs,
+        # order and matching stems. Only incomplete sets need lookup tables.
+        page = range(max(0, offset), min(len(source), offset + limit))
+        items = [{'name': source[i].name, 'merged': paths[i].name, 'mask': masks[i].name,
+                  'complete': True} for i in page]
+        return {'total': len(source), 'offset': offset, 'limit': limit, 'items': items,
+                'completeCount': len(source), 'missingMergedCount': 0, 'missingMaskCount': 0,
+                'sequenceVerification': verification}
 
     # Keep incomplete projects reviewable. Never choose an arbitrary duplicate.
     def unique(sequence):
@@ -288,12 +315,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--source-dir', type=Path, required=True)
     parser.add_argument('--reference', type=Path)
+    parser.add_argument('--browse', action='store_true')
     parser.add_argument('--review', type=int, nargs=2)
     parser.add_argument('--require-audit', action='store_true')
     args = parser.parse_args()
     try:
         if args.review:
-            report = review_sequence(args.source_dir, *args.review)
+            report = review_sequence(args.source_dir, *args.review, browse=args.browse)
         else:
             report = validate_merge_sequence(args.source_dir, require_audit=args.require_audit, reference=args.reference).verification
     except (ValueError, OSError) as exc:

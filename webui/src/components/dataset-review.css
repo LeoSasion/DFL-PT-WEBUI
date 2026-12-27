@@ -1,9 +1,12 @@
 .dataset-layout.is-browser { grid-template-rows: auto minmax(0, 1fr); gap: 8px 10px; }
-.dataset-review, .review-location, .review-position, .dataset-layout-controls summary {
+.dataset-review, .review-location, .dataset-layout-controls summary {
   display: flex;
   align-items: center;
   gap: 8px;
 }
+.dataset-loading { display: grid; place-items: center; flex: 1; min-height: 100px; }
+.dataset-loading > .loading-progress { width: min(480px, 100%); }
+.asset-page-loading { color: var(--green); font-size: 12px; white-space: nowrap; }
 .dataset-review {
   grid-column: 1 / -1;
   min-width: 0;
@@ -13,21 +16,7 @@
   color: var(--muted);
 }
 .review-location { flex: none; gap: 4px; }
-.review-location button, .review-position input {
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--text-soft);
-  height: 32px;
-  border-radius: 5px;
-  font: inherit;
-}
-.review-location button { width: 34px; display: grid; place-items: center; }
-.review-location button:hover:enabled, .dataset-layout-controls summary:hover { color: var(--green); }
-.review-location button:disabled { opacity: .45; }
-.review-position { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.review-position input { width: 8ch; text-align: center; color: var(--text); background: var(--bg); }
-.review-position input:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
-.review-position input[aria-invalid="true"] { outline: 2px solid var(--amber); outline-offset: -2px; }
+.dataset-layout-controls summary:hover { color: var(--green); }
 .review-name { display: flex; align-items: baseline; gap: 12px; flex: 1; min-width: 0; }
 .review-name strong, .review-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .review-name strong { color: var(--text); font-size: 13px; }
@@ -62,6 +51,26 @@
   .dataset-view.is-browser-view { overflow-y: auto; }
   .dataset-view.is-browser-view .dataset-layout { min-height: 284px; }
 }
+@media (min-width: 1021px) and (max-height: 860px) {
+  .is-browser-view .dataset-header { padding-bottom: 8px; }
+  .is-browser-view .dataset-header > div:first-child {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    align-items: baseline;
+  }
+  .is-browser-view .dataset-header h2 { margin: 0; }
+  .dataset-view.is-browser-view .dataset-command-strip { margin-block: 6px; }
+  .is-browser-view .asset-thumbnails { padding-block: 4px; row-gap: 4px; }
+  .is-browser-view .asset-thumbnail { row-gap: 2px; }
+}
+@media (max-width: 780px) {
+  .is-browser-view .dataset-header { flex-direction: row; align-items: center; gap: 8px; padding-bottom: 8px; }
+  .is-browser-view .dataset-header h2 { margin-bottom: 3px; }
+  .is-browser-view .dataset-header p { line-height: 1.4; }
+  .is-browser-view .dataset-header-actions { flex: none; }
+  .asset-page-loading { display: none; }
+}
 @media (max-width: 1200px) { .review-key-hint { display: none; } }
 @media (max-width: 1020px) {
   .dataset-view .dataset-layout-controls { display: none; }
@@ -75,20 +84,32 @@
   .dataset-view .dataset-layout .asset-browser { grid-template-rows: auto minmax(0,1fr) auto; }
   .dataset-view .asset-browser-heading { padding-block: 5px; }
   .dataset-review { max-width: 602px; gap: 10px; }
-  .review-location button, .review-position input, .asset-browser-pager button { height: 44px; min-width: 44px; }
+  .asset-browser-pager button { height: 44px; min-width: 44px; }
   .review-name { flex-direction: column; align-items: stretch; gap: 4px; }
   .dataset-view .asset-preview-actions .button, .dataset-view .asset-layer-button { height: 44px; }
 }
 @media (max-width: 640px) {
   .dataset-view .dataset-layout.is-browser { --dataset-detail-bottom: 98px; }
+  .dataset-view.is-browser-view .dataset-command-strip { margin-block: 6px; gap: 6px; }
+  .is-browser-view .dataset-header p { font-size: 12px; }
   .dataset-review { flex-direction: column; gap: 5px; }
-  .review-location { width: 100%; justify-content: space-between; }
+  .dataset-review .review-location { width: 100%; justify-content: space-between; }
   .review-name { width: 100%; flex-direction: row; justify-content: space-between; }
-  .review-position, .review-name { gap: 5px; }
+  .review-name { gap: 5px; }
   .dataset-view .asset-browser-heading { gap: 4px; padding-inline: 6px; }
   .dataset-view .asset-browser-heading > div { gap: 4px; }
   .dataset-view .asset-browser-pager { padding-inline: 3px; gap: 2px; }
   .asset-browser-pager button { padding-inline: 3px; }
+}
+@media (max-width: 380px) {
+  /* Give each density setting a distinct column count on narrow phones. */
+  .dataset-view.is-browser-view .asset-thumbnails {
+    grid-template-columns: repeat(var(--compact-columns), minmax(0, 1fr));
+    gap: 3px;
+    padding: 3px;
+  }
+  .dataset-view.is-browser-view .dataset-header { padding-bottom: 5px; }
+  .dataset-view.is-browser-view .asset-browser-heading { padding-block: 2px; }
 }
 .modal-card.face-move-dialog { width: min(480px, 100%); padding: 18px; }
 .face-move-dialog h2 { font-size: 17px; margin: 0 0 16px; }

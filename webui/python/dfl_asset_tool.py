@@ -1,19 +1,18 @@
 import argparse
+from contextlib import redirect_stdout
 import base64
 import hashlib
 import json
 import math
 import os
-import pickletools
 import re
 import shutil
+import stat
 import struct
 import sys
 import tempfile
-import zipfile
 from collections import Counter
 from pathlib import Path
-from statistics import median
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -28,6 +27,7 @@ DFL_ROOT = Path(
 )
 sys.path.insert(0, str(DFL_ROOT))
 
+from core.file_hash import file_sha256
 from core.imagelib import SegIEPolyType, SegIEPolys
 from DFLIMG import DFLIMG
 from facelib import FaceType, LandmarksProcessor
@@ -81,8 +81,10 @@ def progress_due(current, total):
     return current in (0, 1, total) or current % max(total // 100, 1) == 0
 
 
-def load_dfl_image(image_path):
-    dfl_image = DFLIMG.load(image_path)
+def load_dfl_image(image_path, *, data=None):
+    # DFLJPG can print a traceback on malformed metadata. Preserve the JSON channel.
+    with redirect_stdout(sys.stderr):
+        dfl_image = DFLIMG.load(image_path, loader_func=(lambda _: data) if data is not None else None)
     if dfl_image is None or not dfl_image.has_data():
         raise ValueError("文件不是有效的 DFL aligned JPG")
     return dfl_image
@@ -165,16 +167,23 @@ def quality_band(score):
     return len(QUALITY_BANDS)
 
 
+def image_names(directory):
+    # DirEntry already carries the file type on Windows. Keep the same order
+    # as sorted(Path) within a single directory, including lexical 10 before 2.
+    names = []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            dot = entry.name.rfind(".")
+            if dot <= 0 or entry.name[dot:].lower() not in IMAGE_EXTENSIONS:
+                continue
+            if entry.is_file(follow_symlinks=False):
+                names.append(entry.name)
+    names.sort(key=str.lower if os.name == "nt" else None)
+    return names
+
+
 def iter_images(directory):
-    return sorted(
-        path
-        for path in directory.iterdir()
-        if (
-            not path.is_symlink()
-            and path.is_file()
-            and path.suffix.lower() in IMAGE_EXTENSIONS
-        )
-    )
+    return [directory / name for name in image_names(directory)]
 
 
 def file_digest_prefix(target, length=16):
@@ -187,6 +196,7 @@ def file_digest_prefix(target, length=16):
 
 def safe_pickle_list_length(data):
     """Count a protocol-4 top-level list without executing pickle callables."""
+    import pickletools
     if len(data) > MAX_PACK_CONFIG_BYTES:
         raise ValueError("metadata_too_large")
     stack = []
@@ -499,10 +509,10 @@ def audit_sample(image_path):
 
 
 def audit_directory(directory, offset=0, limit=120):
-    files = iter_images(directory)
+    files = image_names(directory)
     safe_offset = max(offset, 0)
     safe_limit = min(max(limit, 1), MAX_AUDIT_ITEMS)
-    page_files = files[safe_offset:safe_offset + safe_limit]
+    page_files = [directory / name for name in files[safe_offset:safe_offset + safe_limit]]
     items = []
     total_work = len(page_files)
     emit_progress("audit-samples", 0, total_work, "正在分析样本质量")
@@ -627,6 +637,7 @@ def inspect_packed_faceset(directory):
                 if version != 1:
                     result["warnings"].append("unsupported_version")
         else:
+            import zipfile
             with zipfile.ZipFile(target, "r") as archive:
                 names = archive.namelist()
                 if "config.pak" not in names:
@@ -679,6 +690,7 @@ def build_extraction_coverage(frames_directory, aligned_directory, offset=0, lim
             source_landmarks = dfl_image.get_source_landmarks()
             faces_by_frame[source_name].append({
                 "alignedName": aligned_path.name,
+                "revision": hashlib.sha256(dfl_image.data).hexdigest(),
                 "rect": [float(value) for value in source_rect] if source_rect is not None else None,
                 "landmarks": (
                     [[float(x), float(y)] for x, y in source_landmarks]
@@ -695,10 +707,15 @@ def build_extraction_coverage(frames_directory, aligned_directory, offset=0, lim
 
     items = []
     for frame_path in page_paths:
-        image = cv2.imread(str(frame_path), cv2.IMREAD_COLOR)
+        try:
+            frame_bytes = frame_path.read_bytes()
+        except OSError:
+            frame_bytes = b""
+        image = cv2.imdecode(np.frombuffer(frame_bytes, np.uint8), cv2.IMREAD_COLOR) if frame_bytes else None
         faces = faces_by_frame.get(frame_path.name, [])
         items.append({
             "name": frame_path.name,
+            "revision": hashlib.sha256(frame_bytes).hexdigest(),
             "width": int(image.shape[1]) if image is not None else None,
             "height": int(image.shape[0]) if image is not None else None,
             "readable": image is not None,
@@ -737,6 +754,7 @@ def analyze_pose(image_path):
     sharpness, brightness = image_quality(image)
     return {
         "name": image_path.name,
+        "revision": hashlib.sha256(dfl_image.data).hexdigest()[:20],
         "sourceFilename": dfl_image.get_source_filename(),
         "pitch": float(math.degrees(pitch)),
         "yaw": float(math.degrees(-yaw)),
@@ -839,6 +857,7 @@ def build_pose_probe_manifest(directory, side):
 
 def pose_probe_from_inventory(inventory, side):
     """Rank the supplied faces only, including validation-only inventories."""
+    from statistics import median
     dataset_kind, dataset_fingerprint, files = inventory
     records = []
     invalid_count = 0
@@ -985,9 +1004,9 @@ def pose_probe_from_inventory(inventory, side):
     }
 
 
-def describe_list_image(image_path):
+def describe_list_image(image_path, *, data=None):
     try:
-        dfl_image = load_dfl_image(image_path)
+        dfl_image = load_dfl_image(image_path, data=data)
         polygons = serialize_polygons(dfl_image)
         return {
             "name": image_path.name,
@@ -1008,39 +1027,107 @@ def describe_list_image(image_path):
         }
 
 
-def list_images(directory, offset, limit):
-    files = iter_images(directory)
-    items = [describe_list_image(image_path) for image_path in files[offset : offset + limit]]
+def add_thumbnail(item, raw):
+    try:
+        data = np.frombuffer(raw, dtype=np.uint8)
+        image = cv2.imdecode(data, cv2.IMREAD_REDUCED_COLOR_2)
+        if image is None:
+            return
+        scale = min(1, 144 / max(image.shape[:2]))
+        if scale < 1:
+            image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 74])
+        if ok and encoded.size < 13000:
+            item["thumbnail"] = "data:image/jpeg;base64," + base64.b64encode(encoded).decode("ascii")
+        item["revision"] = hashlib.sha256(data).hexdigest()[:20]
+    except (ValueError, OSError, cv2.error):
+        pass  # Malformed assets still belong in the original repair browser.
+
+
+def list_images(directory, offset, limit, thumbnails=False, *, files=None, pool=None):
+    if files is None:
+        files = image_names(directory)
+    page = files[offset : offset + limit]
+    if not thumbnails:
+        items = [describe_list_image(directory / name) for name in page]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        from itertools import islice
+        from threading import Semaphore
+
+        # Overlap first opens on cold directories. Keep only six payloads in
+        # flight and at most three simultaneous image decodes per page.
+        decoders = Semaphore(3)
+
+        def read_preview(file):
+            preview = {}
+            try:
+                info = file.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("素材已被替换，请刷新")
+                raw = file.read_bytes() if info.st_size <= 32 * 1024 * 1024 else None
+            except OSError:
+                raw = None
+            if raw:
+                with decoders:
+                    add_thumbnail(preview, raw)
+            if raw is not None and "revision" not in preview:
+                preview["revision"] = hashlib.sha256(raw).hexdigest()[:20]
+            return raw, preview
+
+        # DFL logging redirects stdout. Parse metadata on the main thread
+        # in page order, reusing the preview bytes whenever available.
+        items = []
+        window = 6
+        from contextlib import nullcontext
+        with (nullcontext(pool) if pool else ThreadPoolExecutor(max_workers=window)) as workers:
+            paths = (directory / name for name in page)
+            pending = [(file, workers.submit(read_preview, file)) for file in islice(paths, window)]
+            while pending:
+                file, task = pending.pop(0)
+                raw, preview = task.result()
+                item = describe_list_image(file, data=raw)
+                item.update(preview)
+                items.append(item)
+                del raw, task
+                following = next(paths, None)
+                if following is not None:
+                    pending.append((following, workers.submit(read_preview, following)))
     return {"total": len(files), "offset": offset, "limit": limit, "items": items}
 
 
 def list_quarantined_images(directory, offset, limit):
-    records = []
+    total = 0
+    page = []
     token_directories = sorted(
         (
             entry
             for entry in directory.iterdir()
             if (
-                not entry.is_symlink()
+                QUARANTINE_TOKEN_PATTERN.fullmatch(entry.name)
+                and not entry.is_symlink()
+                and not entry.is_junction()
                 and entry.is_dir()
-                and QUARANTINE_TOKEN_PATTERN.fullmatch(entry.name)
             )
         ),
         key=lambda entry: entry.name,
         reverse=True,
     )
     for token_directory in token_directories:
-        for image_path in iter_images(token_directory):
-            if image_path.is_symlink():
-                continue
-            records.append((token_directory.name, image_path))
-    page = records[offset : offset + limit]
+        names = image_names(token_directory)
+        start = max(0, offset - total)
+        if start < len(names) and len(page) < limit:
+            for name in names[start:start + limit - len(page)]:
+                image_path = token_directory / name
+                if not image_path.is_symlink():
+                    page.append((token_directory.name, image_path))
+        total += len(names)
     return {
-        "total": len(records),
+        "total": total,
         "offset": offset,
         "limit": limit,
         "items": [
-            {**describe_list_image(image_path), "token": token}
+            {**describe_list_image(image_path), "token": token, "revision": file_sha256(image_path)}
             for token, image_path in page
         ],
     }
@@ -1104,13 +1191,13 @@ def group_similar_images(directory, threshold=0.86, limit=MAX_SIMILARITY_ITEMS,
     window_size = min(safe_limit // 2, 250) if paired else safe_limit
     if paired and abs(safe_offset - compare_offset) < window_size:
         raise ValueError("similarity windows must not overlap")
-    all_files = iter_images(directory)
+    all_files = image_names(directory)
     offsets = [safe_offset, int(compare_offset)] if paired else [safe_offset]
     windows = []
     files = []
     batches = []
     for batch, window_offset in enumerate(offsets):
-        selected = all_files[window_offset:window_offset + window_size]
+        selected = [directory / name for name in all_files[window_offset:window_offset + window_size]]
         windows.append({
             "batch": batch, "offset": window_offset, "count": len(selected),
             "analyzedCount": 0, "invalidCount": 0,
@@ -1322,11 +1409,46 @@ def inspect_native_landmarks(dfl_image, width, height):
         return unavailable
 
 
+def track_polygons(first, second, polygons):
+    """One-frame forward/backward Lucas-Kanade. Reject the entire draft on uncertain motion."""
+    if first is None or second is None or first.shape != second.shape or not polygons:
+        raise ValueError("需要同尺寸的相邻图片和已有多边形")
+    height, width = first.shape
+    if np.mean(cv2.absdiff(cv2.GaussianBlur(first, (7, 7), 0), cv2.GaussianBlur(second, (7, 7), 0))) > 48:
+        raise ValueError("画面变化过大，请手工标注")
+    output = []
+    for poly in polygons:
+        pts = np.asarray(poly["points"], dtype=np.float32).reshape(-1, 1, 2)
+        if len(pts) < 3 or not np.isfinite(pts).all():
+            raise ValueError("前帧标注无效")
+        forward, valid, err = cv2.calcOpticalFlowPyrLK(first, second, pts, None, maxLevel=2)
+        backward, reverse, _ = cv2.calcOpticalFlowPyrLK(second, first, forward, None, maxLevel=2)
+        if (not valid.all() or not reverse.all() or not np.isfinite(forward).all()
+                or not np.isfinite(backward).all() or np.max(err) > 25
+                or np.max(np.linalg.norm(backward - pts, axis=2)) > 1.5
+                or np.max(np.linalg.norm(forward - pts, axis=2)) > min(width, height) * 0.12
+                or np.any(forward < 0) or np.any(forward >= [width, height])):
+            raise ValueError("光流未能稳定追踪所有顶点，请手工标注")
+        output.append({"type": poly["type"], "points": forward[:, 0].tolist()})
+    return output
+
+
+def track_annotation(previous, current):
+    left, right = load_dfl_image(previous), load_dfl_image(current)
+    def frame(dfl):
+        return re.fullmatch(r"(.*?)(\d+)", Path(dfl.get_source_filename() or "").stem)
+    a, b = frame(left), frame(right)
+    if not a or not b or a[1] != b[1] or int(b[2]) != int(a[2]) + 1:
+        raise ValueError("仅支持源帧编号连续的相邻图片，请核对人物")
+    gray = lambda file: cv2.imdecode(np.fromfile(file, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    return {"polygons": track_polygons(gray(previous), gray(current), serialize_polygons(left))}
+
+
 def inspect_image(image_path):
-    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    dfl_image = load_dfl_image(image_path)
+    image = cv2.imdecode(np.frombuffer(dfl_image.data, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError("无法读取 aligned 图片")
-    dfl_image = load_dfl_image(image_path)
     mask = dfl_image.get_xseg_mask() if dfl_image.has_xseg_mask() else None
     if mask is not None and mask.shape[:2] != image.shape[:2]:
         mask = cv2.resize(mask, (image.shape[1], image.shape[0]), interpolation=cv2.INTER_LINEAR)
@@ -1334,6 +1456,7 @@ def inspect_image(image_path):
         "name": image_path.name,
         "width": int(image.shape[1]),
         "height": int(image.shape[0]),
+        "revision": hashlib.sha256(dfl_image.data).hexdigest(),
         **inspect_dfl_geometry(dfl_image),
         "nativeLandmarks": inspect_native_landmarks(dfl_image, int(image.shape[1]), int(image.shape[0])),
         "polygons": serialize_polygons(dfl_image),
@@ -1369,17 +1492,24 @@ def resolve_source_frame(dfl_image, frames_directory):
     source_path = frames_directory / source_name
     if not source_path.is_file() or source_path.suffix.lower() not in IMAGE_EXTENSIONS:
         raise ValueError("对应源帧不存在")
-    source_image = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
+    if source_path.is_symlink():
+        raise ValueError("源帧不能是链接")
+    raw = source_path.read_bytes()
+    source_image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
     if source_image is None:
         raise ValueError("无法读取对应源帧")
-    return source_path, source_image
+    return source_path, source_image, hashlib.sha256(raw).hexdigest()
 
 
-def alignment_result(image_path, frames_directory, payload, apply=False, backup_directory=None):
+def alignment_result(image_path, frames_directory, payload, apply=False, backup_directory=None, stage_file=None):
     original = load_dfl_image(image_path)
-    _source_path, source_image = resolve_source_frame(original, frames_directory)
+    source_path, source_image, source_revision = resolve_source_frame(original, frames_directory)
+    revision = hashlib.sha256(original.data).hexdigest()
+    if (payload.get("revision", revision) != revision
+            or payload.get("sourceRevision", source_revision) != source_revision):
+        raise ValueError("对齐图片或源帧已变化，请重新核对后预览")
     source_landmarks = validate_source_landmarks(payload, source_image)
-    aligned_image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    aligned_image = cv2.imdecode(np.frombuffer(original.data, np.uint8), cv2.IMREAD_COLOR)
     if aligned_image is None or aligned_image.shape[0] != aligned_image.shape[1]:
         raise ValueError("aligned 图片必须为可读取的正方形")
     image_size = int(aligned_image.shape[1])
@@ -1400,6 +1530,7 @@ def alignment_result(image_path, frames_directory, payload, apply=False, backup_
         raise ValueError("无法生成对齐预览")
     response = {
         "name": image_path.name,
+        "revision": revision, "sourceRevision": source_revision,
         "previewDataUrl": "data:image/jpeg;base64," + base64.b64encode(encoded).decode("ascii"),
         "landmarks": [[float(x), float(y)] for x, y in aligned_landmarks],
         "sourceLandmarks": [[float(x), float(y)] for x, y in source_landmarks],
@@ -1413,7 +1544,19 @@ def alignment_result(image_path, frames_directory, payload, apply=False, backup_
     backup_target = backup_directory / image_path.name
     if backup_target.exists():
         raise ValueError("本次对齐备份已存在")
-    shutil.copy2(image_path, backup_target)
+    with tempfile.NamedTemporaryFile(dir=backup_directory, suffix=".tmp", delete=False) as stream:
+        staged_backup = Path(stream.name)
+    try:
+        with staged_backup.open("wb") as stream:
+            if stream.write(original.data) != len(original.data):
+                raise OSError("对齐备份校验失败，原文件未动")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if file_sha256(staged_backup) != revision:
+            raise ValueError("对齐备份校验失败，原文件未动")
+        os.link(staged_backup, backup_target)
+    finally:
+        staged_backup.unlink(missing_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -1472,25 +1615,40 @@ def alignment_result(image_path, frames_directory, payload, apply=False, backup_
                     flags=cv2.INTER_LINEAR,
                     borderMode=cv2.BORDER_CONSTANT,
                 ))
-        repaired.save()
-        os.replace(temporary, image_path)
+        repaired.save(verify=True)
+        if (image_path.is_symlink() or source_path.is_symlink() or file_sha256(image_path) != revision
+                or file_sha256(source_path) != source_revision):
+            raise ValueError("对齐图片或源帧已变化，请重新核对后预览")
+        digest = file_sha256(temporary)
+        if stage_file is None:
+            os.replace(temporary, image_path)
+        else:
+            with stage_file.open("xb") as staged:
+                staged.write(temporary.read_bytes())
+                staged.flush()
+                os.fsync(staged.fileno())
+            temporary.unlink()
         temporary = None
     except Exception:
         if temporary is not None and temporary.exists():
             temporary.unlink()
-        if backup_target.exists():
-            shutil.copy2(backup_target, image_path)
         raise
-    return {**response, "applied": True, "backupName": backup_target.name}
+    return {**response, "applied": True, "backupName": backup_target.name,
+            "preparedSha256": digest, "sourceName": source_path.name}
 
 
-def save_annotation(image_path):
-    payload = json.load(sys.stdin)
+def save_annotation(image_path, payload=None, *, compose=False, stage_file=None):
+    if payload is None:
+        payload = json.load(sys.stdin)
     polygons = payload.get("polygons")
     if not isinstance(polygons, list) or len(polygons) > 64:
         raise ValueError("多边形列表无效或数量超过 64")
 
-    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    dfl_image = load_dfl_image(image_path)
+    revision = hashlib.sha256(dfl_image.data).hexdigest()
+    if payload.get("revision", revision) != revision:
+        raise ValueError("图片已变化，请保留标注草稿并刷新核对")
+    image = cv2.imdecode(np.frombuffer(dfl_image.data, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError("无法读取 aligned 图片")
     height, width = image.shape[:2]
@@ -1530,10 +1688,102 @@ def save_annotation(image_path):
                 raise ValueError("标注点超出图片范围")
             target.add_pt(x, y)
 
-    dfl_image = load_dfl_image(image_path)
     dfl_image.set_seg_ie_polys(result)
-    dfl_image.save()
-    return {"saved": True, "polygonCount": len(polygons), "pointCount": total_points}
+    response = {"saved": True, "polygonCount": len(polygons), "pointCount": total_points}
+    if not compose and stage_file is None:
+        dfl_image.save(expected_sha256=revision, verify=True)
+        return response
+
+    # This branch never publishes. The warm reader returns only checked bytes.
+    data = dfl_image.dump()
+    checked = load_dfl_image(image_path, data=data)
+    if (cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED) is None
+            or checked.get_seg_ie_polys().get_pts_count() != total_points):
+        raise ValueError("JPG 写入校验失败，原文件未变")
+    response.update(preparedSha256=hashlib.sha256(data).hexdigest(), polygons=serialize_polygons(checked))
+    if compose:
+        if len(data) > 2 * 1024 * 1024:
+            return {"requiresFile": True}
+        response["jpeg"] = base64.b64encode(data).decode("ascii")
+    else:
+        with stage_file.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return response
+
+
+# Only names survive between requests, for one watched listing per side.
+# The server checks the version both before and after reading a batch.
+_thumbnail_listings = {}
+
+
+def thumbnail_page(request, pool=None):
+    side = request["side"]
+    if side not in ("src", "dst"):
+        raise ValueError("缩略图分页参数无效")
+    root = Path(os.environ["DFL_WORKSPACE"])
+    dataset = root / ("data_" + side)
+    directory = dataset / "aligned"
+    for folder in (root, dataset, directory):
+        if not folder.is_dir() or folder.is_symlink() or (hasattr(folder, "is_junction") and folder.is_junction()):
+            raise ValueError("aligned 目录不可用")
+    if request.get("roleInventory") is True:
+        from edit_inventory import role_inventory
+        return {"snapshot": role_inventory(directory)}
+    if "editSnapshot" in request:
+        from edit_inventory import edit_snapshot
+        return {"snapshot": edit_snapshot(directory, request["editSnapshot"])}
+    if "inspect" in request:
+        name = request["inspect"]
+        if (not isinstance(name, str) or Path(name).name != name or any(ch in name for ch in "/\\:")
+                or Path(name).suffix.lower() not in IMAGE_EXTENSIONS
+                or not stat.S_ISREG((directory / name).lstat().st_mode)):
+            raise ValueError("素材已被替换，请刷新")
+        if "compose" in request:
+            return save_annotation(directory / name, request["compose"], compose=True)
+        return inspect_image(directory / name)
+    offset, limit = request["offset"], request["limit"]
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 200:
+        raise ValueError("缩略图分页参数无效")
+    generation = request.get("generation")
+    files = None
+    if generation is not None:
+        if not isinstance(generation, str) or len(generation) != 36:
+            raise ValueError("缩略图分页参数无效")
+        key = (directory, generation)
+        if _thumbnail_listings.get(side, (None,))[0] != key:
+            _thumbnail_listings[side] = (key, image_names(directory))
+        files = _thumbnail_listings[side][1]
+    if "locate" in request:
+        # Resolve against the same listing that will produce this page.
+        # No client-supplied path is ever opened.
+        if files is None:
+            files = image_names(directory)
+        try:
+            offset = files.index(request["locate"]) // limit * limit
+        except ValueError:
+            return {"missing": True, "items": []}
+    return list_images(directory, offset, limit, thumbnails=True, files=files, pool=pool)
+
+
+def serve_thumbnail_pages():
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        _serve_requests(pool)
+
+
+def _serve_requests(pool):
+    # One response per page or inspected basename. No client paths, writes or image cache.
+    for line in sys.stdin.buffer:
+        try:
+            with redirect_stdout(sys.stderr):
+                response = json.dumps({"data": thumbnail_page(json.loads(line), pool)}, ensure_ascii=False)
+        except Exception as error:
+            response = json.dumps({"error": str(error)})
+        sys.stdout.buffer.write(response.encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
+        del response
 
 
 def main():
@@ -1542,6 +1792,7 @@ def main():
         "action",
         choices=(
             "list",
+            "thumbnail-pages",
             "quarantine-list",
             "xseg-label-summary",
             "inspect",
@@ -1555,6 +1806,7 @@ def main():
             "roles",
             "alignment-preview",
             "alignment-apply",
+            "track-annotation",
         ),
     )
     parser.add_argument("--directory", type=Path)
@@ -1562,16 +1814,38 @@ def main():
     parser.add_argument("--file", type=Path)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--compare-offset", type=int)
+    parser.add_argument("--previous", type=Path)
+    parser.add_argument("--locate")
+    parser.add_argument("--thumbnails", action="store_true")
+    parser.add_argument("--role-window", action="store_true")
     parser.add_argument("--limit", type=int, default=60)
     parser.add_argument("--side", choices=("src", "dst"))
     parser.add_argument("--threshold", type=float, default=0.86)
     parser.add_argument("--backup-directory", type=Path)
+    parser.add_argument("--stage-file", type=Path)
     args = parser.parse_args()
+
+    if args.action == "thumbnail-pages":
+        serve_thumbnail_pages()
+        return
+
+    if args.action == "track-annotation":
+        emit(track_annotation(args.previous, args.file))
+        return
 
     if args.action == "list":
         if args.directory is None or not args.directory.is_dir():
             raise ValueError("aligned 目录不存在")
-        emit(list_images(args.directory, max(args.offset, 0), min(max(args.limit, 1), 200)))
+        limit = min(max(args.limit, 1), 200)
+        offset = max(args.offset, 0)
+        files = None
+        if args.locate:
+            files = image_names(args.directory)
+            if args.locate not in files:
+                emit({"missing": True})
+                return
+            offset = files.index(args.locate) // limit * limit
+        emit(list_images(args.directory, offset, limit, args.thumbnails, files=files))
         return
 
     if args.action == "quarantine-list":
@@ -1638,7 +1912,8 @@ def main():
         if args.directory is None or not args.directory.is_dir():
             raise ValueError("aligned 目录不存在")
         emit(group_directory(args.directory, DFL_ROOT.parent / "vision_models" / MODEL_NAME,
-                             load_dfl_image, emit_progress, args.threshold, args.limit))
+                             load_dfl_image, emit_progress, args.threshold, args.limit,
+                             window=json.load(sys.stdin) if args.role_window else None, reuse_bytes=True))
         return
 
     if args.file is None or not args.file.is_file():
@@ -1653,10 +1928,10 @@ def main():
             args.frames,
             json.load(sys.stdin),
             apply=args.action == "alignment-apply",
-            backup_directory=args.backup_directory,
+            backup_directory=args.backup_directory, stage_file=args.stage_file,
         ))
     else:
-        emit(save_annotation(args.file))
+        emit(save_annotation(args.file, stage_file=args.stage_file))
 
 
 if __name__ == "__main__":

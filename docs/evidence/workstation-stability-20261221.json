@@ -1,0 +1,417 @@
+{
+  "date": "2026-12-21",
+  "baseCommit": "08d5d636402b98716d41e7297b7a0ad381226cf6",
+  "baseline": "Local tree before A1, including existing uncommitted changes",
+  "inputsSha256": {
+    "before": "859d27b064903cd9dc6786ac3bba0bb032f6b068e87b82e043a9e71a7ea60fae",
+    "after": "f367cc6285d8b6419ec0dd12105737be081e9f406feca455095d537dd8bcaaaa",
+    "deskAfter": "207ead7194aa1a3646dcbe00ebc08b185af81fa5d0459d32785012effa554cab"
+  },
+  "platform": "Windows",
+  "node": "24.19.0",
+  "python": "3.12.14",
+  "fixtures": "Isolated synthetic data, one timed run per workload and version. No training or user media.",
+  "units": {
+    "time": "ms",
+    "rss": "MiB",
+    "heap": "MiB",
+    "payload": "bytes"
+  },
+  "sample": "Node RSS sampled every 50 ms, Python helper process tree every 100 ms in image scenarios, heap after GC. Peaks occur independently. Browser JS heap sampled before task submission and after each 50 tasks at UI refresh completion, no forced GC. Timed desk case uses the final revision.",
+  "cases": {
+    "jobs": {
+      "before": {
+        "jobs": {
+          "part": "jobs",
+          "reference": true,
+          "elapsed": 29052.23,
+          "rssStart": 193.41,
+          "rssPeak": 319.78,
+          "rssEnd": 227.7,
+          "heapEnd": 42.52,
+          "tasks": {
+            "n": 1000,
+            "total": 25914.37,
+            "median": 24.69,
+            "p95": 35.93
+          },
+          "changed": {
+            "ms": {
+              "n": 21,
+              "total": 2653.41,
+              "median": 127.07,
+              "p95": 137.07
+            },
+            "bytes": {
+              "n": 21,
+              "total": 227568902,
+              "median": 10836527,
+              "p95": 11662277
+            },
+            "lastRows": 11000
+          },
+          "idle": {
+            "ms": {
+              "n": 21,
+              "total": 370.02,
+              "median": 16.29,
+              "p95": 27.98
+            },
+            "bytes": {
+              "n": 21,
+              "total": 19272191,
+              "median": 917636,
+              "p95": 1743386
+            },
+            "lastRows": 1000
+          },
+          "firstChanged": 10001,
+          "events": 37000
+        }
+      },
+      "after": {
+        "jobs": {
+          "part": "jobs",
+          "reference": false,
+          "elapsed": 24209.08,
+          "rssStart": 211.79,
+          "rssPeak": 213.46,
+          "rssEnd": 211.34,
+          "heapEnd": 34.28,
+          "tasks": {
+            "n": 1000,
+            "total": 23665.91,
+            "median": 23.52,
+            "p95": 27.62
+          },
+          "changed": {
+            "ms": {
+              "n": 21,
+              "total": 257.64,
+              "median": 13.67,
+              "p95": 17.47
+            },
+            "bytes": {
+              "n": 21,
+              "total": 1838087,
+              "median": 91897,
+              "p95": 91897
+            },
+            "lastRows": 50
+          },
+          "idle": {
+            "ms": {
+              "n": 21,
+              "total": 277.8,
+              "median": 13.88,
+              "p95": 14.56
+            },
+            "bytes": {
+              "n": 21,
+              "total": 3108,
+              "median": 148,
+              "p95": 148
+            },
+            "lastRows": 0
+          },
+          "firstChanged": 1,
+          "events": 0
+        }
+      }
+    },
+    "sequential": {
+      "before": {
+        "sequential": {
+          "part": "sequential",
+          "reference": true,
+          "elapsed": 25801.68,
+          "rssStart": 81.56,
+          "rssPeak": 122.42,
+          "rssEnd": 105.13,
+          "heapEnd": 10.83,
+          "read": {
+            "n": 501,
+            "total": 25746.55,
+            "median": 50.97,
+            "p95": 58.5
+          },
+          "retries": 0,
+          "sha": "037002d507d9aa90bb03c74d221871bdc2a2a1a49f84115ca157d18d3801ac01",
+          "workerPeak": 66.54,
+          "workerEnd": 65.86
+        }
+      },
+      "after": {
+        "sequential": {
+          "part": "sequential",
+          "reference": false,
+          "elapsed": 8474.38,
+          "rssStart": 81.5,
+          "rssPeak": 138.38,
+          "rssEnd": 133.13,
+          "heapEnd": 37.97,
+          "read": {
+            "n": 501,
+            "total": 8420.18,
+            "median": 0.98,
+            "p95": 52.52
+          },
+          "retries": 0,
+          "sha": "037002d507d9aa90bb03c74d221871bdc2a2a1a49f84115ca157d18d3801ac01",
+          "workerPeak": 64.04,
+          "workerEnd": 63.68
+        }
+      }
+    },
+    "pages": {
+      "before": {
+        "pages": {
+          "part": "pages",
+          "reference": true,
+          "elapsed": 205466.62,
+          "rssStart": 84.13,
+          "rssPeak": 256.3,
+          "rssEnd": 202.78,
+          "heapEnd": 11.07,
+          "read": {
+            "n": 5000,
+            "total": 205379.17,
+            "median": 40.33,
+            "p95": 48.24
+          },
+          "retries": 6,
+          "sha": "dfdf6ad98f62081e41c629e928d31eb94acee91079fdf4914723c8fac153ec09",
+          "workerPeak": 69.27,
+          "workerEnd": 68.27
+        },
+        "review": {
+          "part": "review",
+          "reference": true,
+          "elapsed": 40592.4,
+          "rssStart": 218.95,
+          "rssPeak": 223.23,
+          "rssEnd": 193.62,
+          "heapEnd": 10.45,
+          "mark": {
+            "n": 100,
+            "total": 40590.97,
+            "median": 392.27,
+            "p95": 520.24
+          },
+          "sha": "cebc20b3b9027bbcf7085ff922523883e229486fee732db16392ce1f08c0459d"
+        }
+      },
+      "after": {
+        "pages": {
+          "part": "pages",
+          "reference": false,
+          "elapsed": 12127.82,
+          "rssStart": 76.63,
+          "rssPeak": 148.65,
+          "rssEnd": 146.94,
+          "heapEnd": 38,
+          "read": {
+            "n": 5000,
+            "total": 12037.31,
+            "median": 0.84,
+            "p95": 1.3
+          },
+          "retries": 0,
+          "sha": "dfdf6ad98f62081e41c629e928d31eb94acee91079fdf4914723c8fac153ec09",
+          "workerPeak": 63.75,
+          "workerEnd": 63.5
+        },
+        "review": {
+          "part": "review",
+          "reference": false,
+          "elapsed": 2706.03,
+          "rssStart": 147.16,
+          "rssPeak": 156.32,
+          "rssEnd": 151.84,
+          "heapEnd": 38.2,
+          "mark": {
+            "n": 100,
+            "total": 2704.41,
+            "median": 26.92,
+            "p95": 33.52
+          },
+          "sha": "cebc20b3b9027bbcf7085ff922523883e229486fee732db16392ce1f08c0459d",
+          "workerPeak": 63.35,
+          "workerEnd": 61.93
+        }
+      }
+    },
+    "marks": {
+      "before": {
+        "review": {
+          "part": "review",
+          "reference": true,
+          "elapsed": 37488.96,
+          "rssStart": 76.43,
+          "rssPeak": 181.33,
+          "rssEnd": 179.41,
+          "heapEnd": 10.17,
+          "mark": {
+            "n": 100,
+            "total": 37486.9,
+            "median": 365,
+            "p95": 445.11
+          },
+          "sha": "cebc20b3b9027bbcf7085ff922523883e229486fee732db16392ce1f08c0459d",
+          "workerPeak": 58.92,
+          "workerEnd": 58.89
+        }
+      },
+      "after": {
+        "review": {
+          "part": "review",
+          "reference": false,
+          "elapsed": 2803.56,
+          "rssStart": 77.17,
+          "rssPeak": 80,
+          "rssEnd": 78.85,
+          "heapEnd": 11.61,
+          "mark": {
+            "n": 100,
+            "total": 2801.77,
+            "median": 27.68,
+            "p95": 36.92
+          },
+          "sha": "cebc20b3b9027bbcf7085ff922523883e229486fee732db16392ce1f08c0459d",
+          "workerPeak": 63.19,
+          "workerEnd": 62.16
+        }
+      }
+    },
+    "roles": {
+      "before": {
+        "roles": {
+          "part": "roles",
+          "reference": true,
+          "elapsed": 68791.64,
+          "rssStart": 97.87,
+          "rssPeak": 205.72,
+          "rssEnd": 143.49,
+          "heapEnd": 11.29,
+          "preview": 0,
+          "apply": 68791.57
+        },
+        "undo": {
+          "part": "undo",
+          "reference": true,
+          "elapsed": 6522.02,
+          "rssStart": 212.43,
+          "rssPeak": 246.21,
+          "rssEnd": 180.99,
+          "heapEnd": 11.29
+        }
+      },
+      "after": {
+        "roles": {
+          "part": "roles",
+          "reference": false,
+          "elapsed": 13518.61,
+          "rssStart": 93.12,
+          "rssPeak": 182.3,
+          "rssEnd": 180.95,
+          "heapEnd": 11.25,
+          "preview": 27.66,
+          "apply": 13490.89
+        },
+        "undo": {
+          "part": "undo",
+          "reference": false,
+          "elapsed": 861.79,
+          "rssStart": 183.24,
+          "rssPeak": 220.25,
+          "rssEnd": 184.83,
+          "heapEnd": 11.15
+        }
+      }
+    },
+    "client": {
+      "before": {
+        "client": {
+          "part": "client",
+          "reference": true,
+          "elapsed": 2482.96,
+          "rssStart": 80.82,
+          "rssPeak": 188.7,
+          "rssEnd": 153.97,
+          "heapEnd": 15.01,
+          "merge": {
+            "n": 100,
+            "total": 2474.68,
+            "median": 23.81,
+            "p95": 36.92
+          },
+          "sha": "1d2e9cd72e5759214c325e0694509650b002d89696cf6e516292cb8b6793be7d"
+        }
+      },
+      "after": {
+        "client": {
+          "part": "client",
+          "reference": false,
+          "elapsed": 104.6,
+          "rssStart": 79.81,
+          "rssPeak": 87.27,
+          "rssEnd": 85.88,
+          "heapEnd": 15.16,
+          "merge": {
+            "n": 100,
+            "total": 101.54,
+            "median": 0.92,
+            "p95": 1.68
+          },
+          "sha": "1d2e9cd72e5759214c325e0694509650b002d89696cf6e516292cb8b6793be7d"
+        }
+      }
+    },
+    "desk": {
+      "before": {
+        "desk": {
+          "part": "desk",
+          "reference": true,
+          "elapsed": 30531.67,
+          "rssStart": 283.96,
+          "rssPeak": 310.95,
+          "rssEnd": 266.59,
+          "heapEnd": 89.62,
+          "refresh": {
+            "n": 20,
+            "total": 7433.36,
+            "median": 388.29,
+            "p95": 421.5
+          },
+          "browser": "159.0.8154.112",
+          "heapSamples": 21,
+          "jsHeapStart": 21.71,
+          "jsHeapPeak": 144.75,
+          "jsHeapEnd": 72.06
+        }
+      },
+      "after": {
+        "desk": {
+          "part": "desk",
+          "reference": false,
+          "elapsed": 23527.34,
+          "rssStart": 254,
+          "rssPeak": 264.8,
+          "rssEnd": 264.86,
+          "heapEnd": 79.8,
+          "refresh": {
+            "n": 20,
+            "total": 1610.23,
+            "median": 77.94,
+            "p95": 93.18
+          },
+          "browser": "159.0.8154.112",
+          "heapSamples": 21,
+          "jsHeapStart": 21.71,
+          "jsHeapPeak": 51.35,
+          "jsHeapEnd": 35.07
+        }
+      }
+    }
+  }
+}

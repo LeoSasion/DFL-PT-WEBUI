@@ -30,11 +30,14 @@ export function prepareFeedback({ release = {}, diagnostics = {}, failureStep = 
     appVersion: safeWord(release.appVersion), launcherVersion: safeWord(release.launcherVersion),
     installationSource: ["official-source", "source", "portable", "local-source"].includes(release.installationSource) ? release.installationSource : "unknown",
     source: {
+      clientSha256: /^[a-f0-9]{64}$/.test(release.build?.clientSha256 ?? "") ? release.build.clientSha256 : "unknown",
+      taePreview: typeof release.build?.taePreview === "boolean" ? release.build.taePreview : null,
       revision: /^[a-f0-9]{40}$/i.test(release.source?.revision ?? "") ? release.source.revision : "unknown",
       tree: /^[a-f0-9]{40}$/i.test(release.source?.tree ?? "") ? release.source.tree : "unknown",
       archiveSha256: /^[a-f0-9]{64}$/i.test(release.source?.archiveSha256 ?? "") ? release.source.archiveSha256 : "unknown",
       contentSha256: /^[a-f0-9]{64}$/i.test(release.source?.contentSha256 ?? "") ? release.source.contentSha256 : "unknown",
       status: ["content-verified", "modified-or-incomplete", "unverified"].includes(release.source?.status) ? release.source.status : "unverified",
+      receiptStatus: ["matched", "missing", "unbound", "mismatch"].includes(release.source?.receiptStatus) ? release.source.receiptStatus : "unknown",
     },
   };
   const safeDiagnostic = feedbackDiagnostic(diagnostics);

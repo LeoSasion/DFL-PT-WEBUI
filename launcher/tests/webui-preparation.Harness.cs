@@ -57,6 +57,8 @@ namespace DflPtWebUi.Launcher
             File.Copy(fakeNode, Path.Combine(root, "_internal", "node", "bin", "node.exe"));
             Write(root, "webui/package.json", "{\"packageManager\":\"pnpm@11.19.0\"}");
             Write(root, "webui/pnpm-lock.yaml", "lock-v1");
+            Write(root, "webui/pnpm-workspace.yaml", "workspace-v1");
+            Write(root, "webui/node_modules/ws/package.json", "{}");
             Write(root, "webui/node_modules/vite/bin/vite.js", "old-vite");
             Write(root, "webui/node_modules/node-pty/package.json", "{}");
             Write(root, "webui/node_modules/node-pty/index.js", "ready-old");
@@ -98,6 +100,8 @@ namespace DflPtWebUi.Launcher
             Write(root, "webui/package.json", "changed-package"); Assert(!WebUiDependencies.DependencyInputsMatch(root), "Changed package was missed.");
             WebUiDependencies.RecordDependencyInputs(root); Write(root, "webui/pnpm-lock.yaml", "lock-v2");
             Assert(!WebUiDependencies.DependencyInputsMatch(root), "Changed lock was missed.");
+            WebUiDependencies.RecordDependencyInputs(root); Write(root, "webui/pnpm-workspace.yaml", "workspace-v2");
+            Assert(!WebUiDependencies.DependencyInputsMatch(root), "Changed native build policy was missed.");
             WebUiDependencies.RecordDependencyInputs(root);
             string node = Path.Combine(root, "_internal", "node", "bin", "node.exe");
             File.SetLastWriteTimeUtc(node, File.GetLastWriteTimeUtc(node).AddSeconds(3));

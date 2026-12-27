@@ -16,9 +16,9 @@ from fractions import Fraction
 from pathlib import Path
 
 if __package__:
-    from .merge_sequence import MANIFEST_NAME, check_order, frame_key, read_timeline, validate_encode_inputs
+    from .merge_sequence import MANIFEST_NAME, bind_timeline, check_order, frame_inventory, frame_key, read_timeline, validate_encode_inputs
 else:  # This module is also the standalone extraction CLI.
-    from merge_sequence import MANIFEST_NAME, check_order, frame_key, read_timeline, validate_encode_inputs
+    from merge_sequence import MANIFEST_NAME, bind_timeline, check_order, frame_inventory, frame_key, read_timeline, validate_encode_inputs
 COLOR_FIELDS = ('pix_fmt', 'color_range', 'color_space', 'color_transfer', 'color_primaries', 'chroma_location')
 
 
@@ -54,9 +54,12 @@ def probe_timeline(source, ffprobe):
     tb = Fraction(video['time_base'])
     if tb <= 0:
         raise ValueError('Source has no valid video time base')
-    decoded = json.loads(run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_frames', '-show_entries',
+    # ffprobe otherwise decodes H.264 in one thread. Keep a small frame pool
+    # even when reading back both outputs of a high-resolution delivery.
+    threads = ['-threads', str(min(6, os.cpu_count() or 1))] if video.get('codec_name') == 'h264' else []
+    decoded = json.loads(run([ffprobe, '-v', 'error', *threads, '-select_streams', 'v:0', '-show_frames', '-show_entries',
                               'frame=pts,best_effort_timestamp,duration,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries',
-                              '-of', 'json', source])).get('frames', [])
+                              '-of', 'json=compact=1', source])).get('frames', [])
     frames, previous = [], None
     for index, frame in enumerate(decoded):
         if frame.get('color_transfer') in ('smpte2084', 'arib-std-b67') or frame.get('color_primaries') == 'bt2020':
@@ -82,12 +85,14 @@ def probe_timeline(source, ffprobe):
     for packet in data.get('packets', []):
         if packet['stream_index'] in audio_indices:
             first_audio_pts.setdefault(packet['stream_index'], packet.get('pts'))
-    if audio_indices - first_audio_pts.keys():
-        # Sparse/delayed tracks can be beyond the interleaved packet window.
-        packets = json.loads(run([ffprobe, '-v', 'error', '-select_streams', 'a', '-show_packets', '-read_intervals', '%+#128',
-                                  '-show_entries', 'packet=stream_index,pts', '-of', 'json', source])).get('packets', [])
-        for packet in packets:
-            first_audio_pts.setdefault(packet['stream_index'], packet.get('pts'))
+    for index in sorted(audio_indices - first_audio_pts.keys()):
+        # An earlier track may fill an entire audio-only packet window before
+        # a delayed track starts. Ask only for that missing stream's first packet.
+        packets = json.loads(run([ffprobe, '-v', 'error', '-select_streams', str(index), '-show_packets',
+                                  '-read_intervals', '%+#1', '-show_entries', 'packet=stream_index,pts',
+                                  '-of', 'json', source])).get('packets', [])
+        if packets and packets[0]['stream_index'] == index:
+            first_audio_pts[index] = packets[0].get('pts')
     return {'schemaVersion': 1, 'product': 'DFL-PT-WEBUI', 'kind': 'decoded-video-timeline',
             'source': {'name': Path(source).name, 'bytes': Path(source).stat().st_size, 'sha256': file_sha256(source)},
             'video': {key: video.get(key) for key in ('index', 'codec_name', 'time_base', 'start_pts', 'duration_ts', 'width', 'height', 'sample_aspect_ratio', *COLOR_FIELDS)},
@@ -267,6 +272,33 @@ def _extract_frames(source, output, ffmpeg, ffprobe, extension, fps, segments, h
     return timeline
 
 
+def verify_frame_set(directory, source, ffprobe, side):
+    """Validate archived or copied frames against a fresh decode before installation."""
+    paths = frame_inventory(directory)
+    marker = Path(directory) / MANIFEST_NAME
+    if not paths or marker.is_symlink() or not marker.is_file():
+        raise ValueError('Missing frames or timeline')
+    payload = json.loads(marker.read_bytes())
+    reference = probe_timeline(source, ffprobe)
+    if (payload.get('schemaVersion') != 1 or payload.get('kind') != 'extracted-frames'
+            or payload['source']['sha256'] != reference['source']['sha256']
+            or payload['sourceFrameCount'] != reference['sourceFrameCount']
+            or len(payload['frames']) != len(paths)):
+        raise ValueError('Timeline source or frame count changed')
+    for image, row in zip(paths, payload['frames'], strict=True):
+        index = row['sourceFrameIndex']
+        if type(index) is not int or not 0 <= index < len(reference['frames']):
+            raise ValueError('Invalid source index')
+        frame = reference['frames'][index]
+        if row['file'] != image.name or any(row.get(key) != frame[key] for key in ('pts', 'timeBase', 'durationPts')):
+            raise ValueError('Timeline frame differs from source: ' + image.name)
+        if side == 'src' and file_sha256(image) != row['imageSha256']:
+            raise ValueError('Image differs from timeline: ' + image.name)
+    if side == 'dst':
+        bind_timeline(paths, require_all=True)
+    return payload
+
+
 def resolve_sequence_timeline(images, reference, ffprobe, *, reference_cache=None):
     check_order(images)
     candidates = [images[0].parent / MANIFEST_NAME, images[0].parent.parent / MANIFEST_NAME]
@@ -379,6 +411,13 @@ def publish_verified_export(output, target, record):
         raise
 
 
+def _h264_threads(lossless):
+    # Auto-sized decoder, filter and x264 pools multiply across the pair.
+    # CRF 0 (including every mask) needs fewer in-flight frames than ABR.
+    cpus = os.cpu_count() or 1
+    return min(4, cpus), min(6 if lossless else 12, cpus)
+
+
 def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, bitrate=16, lossless=False, include_audio=False,
                     *, merge_sequence=None, _reference_cache=None):
     """A grouped publisher may provide a snapshot and must recheck it before group commit."""
@@ -445,7 +484,11 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
             lines.append(f'duration {duration_us / 1000000:.6f}')
         concat.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         output = Path(temporary) / ('result' + Path(target).suffix)
-        args = [ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-f', 'concat', '-safe', '0', '-i', concat]
+        args = [ffmpeg, '-v', 'error', '-nostdin', '-copyts']
+        if not master:
+            input_threads, encoder_threads = _h264_threads(lossless)
+            args += ['-filter_threads', str(input_threads), '-threads:v', str(input_threads)]
+        args += ['-f', 'concat', '-safe', '0', '-i', concat]
         has_audio = bool(include_audio and reference and payload and payload.get('audio'))
         complete_source = bool(frames and len(frames) == payload.get('sourceFrameCount') and frames[0]['sourceFrameIndex'] == 0)
         audio_copy = bool(master and not avi_rgb and complete_source and origin == 0 and payload.get('audio') and
@@ -469,7 +512,13 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
             scale_matrix = 'bt601' if matrix in ('bt470bg', 'smpte170m') else matrix
             output_filter = f'scale=in_range=full:out_range=limited:out_color_matrix={scale_matrix},format=yuv420p'
             output_parameters = ['range=limited', f'colorspace={matrix}']
-            args += ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', matrix,
+            # ffconcat's 1 MHz input clock is for precise VFR PTS. If x264 uses it
+            # as a frame rate, ABR can spend the opening frames on flat gray.
+            # Give only x264 a nominal rate. Leave passthrough and PTS untouched.
+            rate = (len(images) / (relative_times[-1] + last_duration)).limit_denominator(1000000)
+            args += ['-c:v', 'libx264', '-threads:v', str(encoder_threads),
+                     '-x264-params', f'fps={rate.numerator}/{rate.denominator}',
+                     '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', matrix,
                      *(['-crf', '0'] if lossless else ['-b:v', f'{bitrate}M'])]
             if Path(target).suffix.lower() in ('.mp4', '.mov'):
                 # ffconcat sets the next image's PTS but the last image has no
@@ -514,7 +563,7 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
         if not master and not lossless and os.environ.get("DFL_NVENC") == "1":
             hardware = args.copy()
             index = hardware.index('libx264')
-            hardware[index:index+1] = ['h264_nvenc', '-preset', 'p5', '-tune', 'hq']
+            hardware[index:hardware.index('-pix_fmt', index)] = ['h264_nvenc', '-preset', 'p5', '-tune', 'hq']
             try:
                 source_proof = run(hardware)
                 encoder = 'h264_nvenc'
@@ -524,6 +573,14 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
         else:
             source_proof = run(args)
         observed = probe_timeline(output, ffprobe)
+        # FFmpeg may exit successfully and omit an audio stream when a cut
+        # contains no samples from it. Fail before publishing either file.
+        expected_audio = len(payload['audio']) if has_audio else 0
+        if len(observed['audio']) != expected_audio or any(
+                track['firstPacketPts'] is None for track in observed['audio']):
+            raise RuntimeError('Export audio track count or first packet differs from the request. '
+                               'Check that the selected video range contains audio from every track. '
+                               'Output was not published.')
         if len(observed['frames']) != len(images):
             raise RuntimeError('Export frame count changed; output was not published')
         errors = [abs(Fraction(frame['pts']) * Fraction(*frame['timeBase']) - expected)
@@ -571,8 +628,14 @@ def encode_sequence(images, target, ffmpeg, ffprobe, reference=None, fps=None, b
             if validate_encode_inputs(images).verification != sequence.verification:
                 raise RuntimeError('Merge sequence changed during export; output provenance cannot be published')
         elif any(file_sha256(image) != input_hashes[image] for image in images):
+            if merge_sequence is not None:
+                # A sibling encoder may finish before this leg. Report the
+                # same group conflict whether detected here or at commit.
+                raise ValueError('Merge sequence mismatch during video delivery')
             raise RuntimeError('Input images changed during export; output provenance cannot be published')
         if reference and payload and file_sha256(reference) != payload['source']['sha256']:
+            if merge_sequence is not None:
+                raise ValueError('Reference video changed between outputs')
             raise RuntimeError('Source video changed during export; output provenance cannot be published')
         record = {'schemaVersion': 1, 'product': 'DFL-PT-WEBUI', 'kind': 'video-export', 'encoder': encoder,
                   'mode': 'ffv1-rgb-avi' if avi_rgb else 'ffv1-rgb-master' if master else 'h264-codec-lossless-yuv420p' if lossless else 'standard-h264',
@@ -607,7 +670,11 @@ if __name__ == '__main__':
     parser.add_argument('--ffprobe', required=True)
     parser.add_argument('--fps', type=float, default=0)
     parser.add_argument('--segments-json')
+    parser.add_argument('--verify-frames', choices=('src', 'dst'))
     arguments = parser.parse_args()
-    result = extract_frames(arguments.source, arguments.output, arguments.ffmpeg, arguments.ffprobe,
-                            fps=arguments.fps, segments=json.loads(arguments.segments_json) if arguments.segments_json else None)
+    if arguments.verify_frames:
+        result = verify_frame_set(arguments.output, arguments.source, arguments.ffprobe, arguments.verify_frames)
+    else:
+        result = extract_frames(arguments.source, arguments.output, arguments.ffmpeg, arguments.ffprobe,
+                                fps=arguments.fps, segments=json.loads(arguments.segments_json) if arguments.segments_json else None)
     print(json.dumps({'schemaVersion': result['schemaVersion'], 'frameCount': len(result['frames']), 'manifest': MANIFEST_NAME}))

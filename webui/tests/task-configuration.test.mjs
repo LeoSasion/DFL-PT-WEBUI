@@ -12,6 +12,23 @@ import { ME_CONFIG_PARAMETERS, ME_DEFAULT_CONFIG } from "../shared/me-training-o
 const commands = listCommands();
 const command = id => commands.find(item => item.id === id);
 
+test("empty model selectors report the right family during guided preflight", {
+  skip: !process.env.DFLSN_ISOLATED_TEST_ROOT,
+}, async () => {
+  for (const [family, ids] of [
+    ["TAEQI2.1", ["merge.tae", "merge.preview_tae", "tune.tae", "evaluate.tae", "export.dfm_tae"]],
+    ["ME", ["merge.me", "merge.preview_me", "export.dfm_me"]],
+  ]) {
+    for (const id of ids) {
+      const { parameters } = createTaskConfiguration(command(id));
+      await assert.rejects(getCommandDefinition(id).preflight({ launchMode: "guided", parameters }),
+        error => error.code === "PARAMETER_INVALID" && error.message.includes("请选择 " + family + " 模型"), id);
+    }
+  }
+  const { parameters } = createTaskConfiguration(command("model.import_me_tf"), { forceModelName: "legacy-import-draft" });
+  await assert.rejects(getCommandDefinition("model.import_me_tf").preflight({ launchMode: "guided", parameters }), /旧模型文件前缀/);
+});
+
 test("new extraction uses verified quality defaults while retaining explicit compatibility choices", () => {
   assert.deepEqual(taskOutputLocations(command("encode.master")).paths, ["result.nut", "result_mask.nut", "result.nut.media.json", "result_mask.nut.media.json"]);
   const detector = command("src.extract_faces").parameters.find(item => item.id === "detector");

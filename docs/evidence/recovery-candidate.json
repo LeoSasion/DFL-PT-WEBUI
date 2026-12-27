@@ -1,0 +1,47 @@
+{
+  "scope": "offline source only, local archive hashes, simulated dependency and build sentinels",
+  "previous": {
+    "schemaVersion": 1,
+    "product": "DFL-PT-WEBUI",
+    "applicationVersion": "0.1.7-preview",
+    "sourceCommit": "86bec04ee55f45f73332465f12266584d42e8c5e",
+    "archiveSha256": "a800a6a6e0b912bf294af6ee936d2ab0ddbf2091bffcc626b9571b6e3181ab60",
+    "archiveRoot": "DFL-PT-WEBUI-86bec04ee55f45f73332465f12266584d42e8c5e"
+  },
+  "candidate": {
+    "schemaVersion": 1,
+    "product": "DFL-PT-WEBUI",
+    "applicationVersion": "0.1.7-preview",
+    "sourceCommit": "d573fc4f6ee5c185b8503a28caaa4f458cddc097",
+    "archiveSha256": "b7b967c5ab3f59fd6b46e8c7491a06cdf8654e77c897f6ac7e1ac54c029e2bd5",
+    "archiveRoot": "DFL-PT-WEBUI-d573fc4f6ee5c185b8503a28caaa4f458cddc097",
+    "upgradeFrom": [
+      "86bec04ee55f45f73332465f12266584d42e8c5e"
+    ]
+  },
+  "cleanInstall": {
+    "files": 1267,
+    "tutorial": {
+      "references": 25,
+      "screenshots": 24
+    },
+    "practice": "passed",
+    "delivery-recovery": "passed"
+  },
+  "upgrade": {
+    "status": "complete",
+    "schemaVersion": 1,
+    "history": "upgrade-backup-0a5ec1b9d6c545f78d7efdeb1bffbd23",
+    "product": "DFL-PT-WEBUI",
+    "tutorial": {
+      "references": 25,
+      "screenshots": 24
+    }
+  },
+  "digestRejectionAndRollback": {
+    "status": "rolled-back",
+    "schemaVersion": 1,
+    "history": "upgrade-rollback-e899ad95ef3944e4b2b2815e24641ee6",
+    "product": "DFL-PT-WEBUI"
+  }
+}

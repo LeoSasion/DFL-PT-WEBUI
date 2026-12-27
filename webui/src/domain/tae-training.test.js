@@ -129,7 +129,7 @@ test("TAE-only inventory is resumable and routes to the TAE merger", () => {
   assert.equal(resolveSavedTrainingModel([h3, me]), null);
   assert.equal(getSavedTrainingModelState([h3, me]), "ambiguous");
   assert.equal(trainingModelFamily(null, h3), "TAE");
-  assert.equal(getNextWorkflowStep({ models: [h3] }).commandId, "merge.tae");
+  assert.equal(getNextWorkflowStep({ models: [h3] }).commandId, "merge.preview_tae");
 });
 
 test("TAE safe stop confirmation still requires the acknowledged terminal state", () => {

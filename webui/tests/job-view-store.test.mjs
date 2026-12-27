@@ -6,6 +6,18 @@ import { createLocalizedJobSelector } from "../src/domain/localized-jobs.js";
 const job = (id, sequence = 1, values = {}) => ({ id, sequence, createdAt: id, commandId: "train.me", label: "ME 训练", state: "running", ...values });
 const metric = (sequence, iteration, jobId = "a") => ({ jobId, sequence, type: "job.metric", payload: { iteration, srcLoss: 0.3, dstLoss: 0.4 } });
 
+test("live index follows insertion, removal, reordering and project reset", () => {
+  const store = createJobViewStore();
+  store.merge([job("a"), job("b")]);
+  store.merge([job("c")]);
+  assert.equal(store.apply(metric(2, 5))[2].latestMetric.iteration, 5);
+  const retained = store.merge([job("a")], new Set(["a", "b", "c"]));
+  assert.equal(store.apply(metric(9, 9, "b")), retained);
+  assert.equal(store.apply(metric(3, 6))[0].latestMetric.iteration, 6);
+  store.reset();
+  assert.deepEqual(store.apply(metric(4, 8)), []);
+});
+
 test("terminal traffic and sequence-only snapshots preserve visible job references", () => {
   const store = createJobViewStore();
   const initial = store.merge([job("a")]);
@@ -98,4 +110,50 @@ test("localization reuses unchanged jobs and responds to language, fallback and 
   assert.equal(chinese[0], nextFirst);
   assert.equal(chinese[1], second);
   assert.equal(select([nextFirst, second], new Map()), chinese);
+});
+
+test("live deltas keep stable history references and never roll back socket sequence numbers",()=>{
+  const history=Array.from({length:10000},(_,i)=>job(String(i).padStart(5,"0")));
+  const store=createJobViewStore();
+  const first=store.merge(history);
+  store.apply({type:"terminal.output",jobId:"09999",sequence:21});
+  assert.equal(store.merge([job("09999",20,{label:"stale"})]),first);
+  assert.equal(store.merge([job("09999",22)]),first);
+  assert.equal(store.sequence("09999"),22);
+  const next=store.merge([job("10000"),job("10000",3),job("09999",23,{state:"succeeded"})]);
+  assert.equal(next.length,10001);
+  assert.equal(next[0].id,"10000");
+  assert.equal(next[1].state,"succeeded");
+  assert.equal(next.at(-1),first.at(-1));
+  assert.equal(store.sequence("10000"),3);
+  assert.ok(store.has("10000") && store.has("00000"));
+  store.reset();
+  assert.equal(store.has("10000"),false);
+});
+
+test("expanding an authoritative history adopts new immutable rows and preserves in-flight activity", () => {
+  const history = Array.from({ length: 10000 }, (_, i) =>
+    Object.freeze(job(String(10000 - i).padStart(5, "0"), 4, { controls: ["save"] })));
+  const store = createJobViewStore();
+  const first = store.merge([history[0], job("archived")]);
+  const known = new Set(first.map(item => item.id));
+  const during = job("99999");
+  store.merge([during]);
+  store.apply({ type: "terminal.output", jobId: history[0].id, sequence: 42 });
+  const expanded = store.merge(history, known);
+  assert.equal(expanded.length, 10001);
+  assert.equal(expanded[0], during);
+  assert.equal(expanded[1], history[0]);
+  assert.equal(expanded.at(-1), history.at(-1));
+  assert.deepEqual([...known], first.map(item => item.id));
+  assert.equal(store.sequence("archived"), 0);
+  assert.equal(store.sequence(history[0].id), 42);
+  assert.equal(store.sequence(history.at(-1).id), 4);
+  assert.equal(store.apply(metric(41, 1, history[0].id)), expanded);
+  assert.equal(store.merge([{ ...history[0], controls: ["close"], sequence: 41 }]), expanded);
+  const changed = store.merge([{ id: history[0].id, controls: ["close"] }]);
+  assert.equal(changed[1].sequence, 42);
+  assert.deepEqual(changed[1].controls, ["close"]);
+  assert.equal(store.apply(metric(42, 1, history[0].id)), changed);
+  assert.equal(store.apply(metric(5, 4, history.at(-1).id)).at(-1).latestMetric.iteration, 4);
 });

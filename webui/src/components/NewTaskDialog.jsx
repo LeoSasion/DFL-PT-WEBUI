@@ -26,6 +26,7 @@ import { TrainingInputPicker } from "./TrainingInputPicker.jsx";
 import "./WorkflowGuidance.css";
 
 import { useDialogFocus } from "./Overlays.jsx";
+import { runtimeApi } from "../runtime/api.js";
 
 export function NewTaskDialog({
   open,
@@ -38,6 +39,7 @@ export function NewTaskDialog({
   onResolvePreflight,
   onClose,
   onCreate,
+  onRecovered,
   workspace,
   telemetry,
   initialParameters,
@@ -50,6 +52,26 @@ export function NewTaskDialog({
 }) {
   const { t } = useI18n();
   const [submitting, setSubmitting] = useState(false);
+  const [pending, setPending] = useState(() => runtimeApi.pendingSubmission());
+  const [receipt, setReceipt] = useState(null);
+  const checkPending = async () => {
+    if (submittingRef.current || !pending) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setLaunchError(null);
+    setReceipt(null);
+    try {
+      const result = await runtimeApi.checkSubmission(pending);
+      setReceipt(result);
+      if (result.status === "accepted" || result.status === "rejected") {
+        runtimeApi.clearSubmission(pending);
+        setPending(null);
+        if (result.job) onRecovered(result.jobId);
+        else setLaunchError(result.error);
+      }
+    } catch (error) { setLaunchError(error); }
+    finally { submittingRef.current = false; setSubmitting(false); }
+  };
   const submittingRef = useRef(false);
   const { dialogRef, initialFocusRef } = useDialogFocus(open, () => {
     if (!submittingRef.current) onClose();
@@ -86,19 +108,20 @@ export function NewTaskDialog({
   const configuringME = selectedCommand?.id === "train.me" || importingME;
   const configuringTAE = selectedCommand?.id === "train.tae";
   const evaluatingTAE = selectedCommand?.id === "evaluate.tae";
-  const isTAE = commandModelFamily(selectedCommand) === "TAE";
+  const family = commandModelFamily(selectedCommand);
+  const isTAE = family === "TAE";
   const hiddenEvaluationField = id => evaluatingTAE && (parameters.evaluationMode === "pretraining-holdout"
     ? ["evaluationSrcFaceset", "evaluationDstFaceset"].includes(id) : id === "pretrainingDataDir");
   const configuringFaceModel = configuringME || configuringTAE;
   const previewing = ["merge.preview_me", "merge.preview_tae"].includes(selectedCommand?.id);
   const mergingME = previewing || ["merge.me", "merge.tae"].includes(selectedCommand?.id);
-  const runtimeLabel = commandModelFamily(selectedCommand) === "TAE" ? "TAEQI2.1 PyTorch"
-    : selectedCommand?.id === "train.me" ? "ME PyTorch" : "PyTorch 素材工具";
+  const runtimeLabel = isTAE ? "TAEQI2.1 PyTorch"
+    : family === "ME" ? "ME PyTorch" : "PyTorch 素材工具";
   const models = taskModels(selectedCommand, workspace?.models);
   const selectedModel = models.find(model => model.name === parameters.forceModelName);
   const modelIssue = modelNameIssue(parameters.forceModelName, newModel, workspace?.models);
-  const modelMissing = !newModel && Boolean(parameters.forceModelName) && !selectedModel
-    && ["ME", "TAE"].includes(commandModelFamily(selectedCommand));
+  const hasModelChoice = parameterSchemas.some(schema => schema.id === "forceModelName");
+  const modelMissing = hasModelChoice && !newModel && !selectedModel && (isTAE || family === "ME");
   const parentMissing = configuringTAE && parameters.initializeFrom
     && !models.some(model => model.name === parameters.initializeFrom && isTAEParent(model));
   const parent = configuringTAE && confirmedTAEParent(parameters, preflight.data);
@@ -109,7 +132,6 @@ export function NewTaskDialog({
   const receipts = outputLocations.paths.filter(name => name.endsWith(".media.json"));
   const renderPath = location => <span className="wizard-output-path" key={location}
     title={displayWorkspacePath(workspacePath, location)}>{location || workspacePath}</span>;
-  const hasModelChoice = parameterSchemas.some(schema => schema.id === "forceModelName");
   const hasDeviceChoice = parameterSchemas.some(schema => schema.id === "gpuIndexes");
   const visibleParameters = parameterSchemas.filter(
     (parameter) => !parameter.hidden && !["forceModelName", "gpuIndexes", "cpuOnly"].includes(parameter.id)
@@ -154,28 +176,37 @@ export function NewTaskDialog({
 
   useEffect(() => {
     if (!open || step !== 3 || !selectedCommand) return undefined;
-    let cancelled = false;
-    setPreflight({ state: "checking", data: null, error: null });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const checking = { state: "checking", data: null, error: null };
+    setPreflight({ ...checking, waiting: Boolean(navigator.locks) });
+    const check = async () => {
+      if (signal.aborted) return;
+      setPreflight(checking);
+      const data = await preflightRef.current(selectedCommand.id, { launchMode: "guided", parameters });
+      if (signal.aborted) return;
+      if (selectedCommand.id === "train.tae" && parameters.initializeFrom && !confirmedTAEParent(parameters, data)) {
+        throw new Error("未能确认预训练底模的名称、步数与摘要，请重新检查。");
+      }
+      if (selectedCommand.id === "evaluate.tae" && !/^[a-f0-9]{64}$/i.test(data?.evaluation?.checkpointSha256)) {
+        throw new Error("未能确认评测检查点摘要，请重新检查。");
+      }
+      setPreflight({ state: "ready", data, error: null });
+    };
     // Let the command/configuration reset commit before issuing a request.
     // Closing and immediately reopening must not preflight the old step 3.
     const kickoff = setTimeout(() => {
-      if (cancelled) return;
-      void preflightRef.current(selectedCommand.id, {
-        launchMode: "guided", parameters,
-      }).then(data => {
-        if (selectedCommand.id === "train.tae" && parameters.initializeFrom && !confirmedTAEParent(parameters, data)) {
-          throw new Error("未能确认预训练底模的名称、步数与摘要，请重新检查。");
-        }
-        if (selectedCommand.id === "evaluate.tae" && !/^[a-f0-9]{64}$/i.test(data?.evaluation?.checkpointSha256)) {
-          throw new Error("未能确认评测检查点摘要，请重新检查。");
-        }
-        if (!cancelled) setPreflight({ state: "ready", data, error: null });
-      }).catch(error => {
-        if (!cancelled) setPreflight({ state: "failed", data: null, error });
+      // Dropping a queued check is safe. A sent request still holds the server's
+      // workspace lock until it settles, even if the wizard has been closed.
+      const request = navigator.locks
+        ? navigator.locks.request("dfl-task-preflight", { signal }, check)
+        : check();
+      void request.catch(error => {
+        if (!signal.aborted) setPreflight({ state: "failed", data: null, error });
       });
     }, 0);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(kickoff);
     };
   }, [open, parameters, selectedCommand?.id, step, preflightAttempt]);
@@ -233,11 +264,18 @@ export function NewTaskDialog({
     try {
       await onCreate({
         launchMode,
+        ...(launchMode === "guided" && selectedCommand?.category === "encode" && preflight.data?.encodeSource
+          ? { encodeSource:preflight.data.encodeSource } : {}),
         parameters: launchMode === "guided" ? { ...parameters,
           ...(parent && { initializeSha256: parent.checkpoint_sha256 }),
           ...(evaluationDigest && { checkpointSha256: evaluationDigest }) } : {},
       });
     } catch (error) {
+      if (error.code === "SUBMISSION_UNKNOWN") {
+        setPending(error.requestId);
+        setReceipt(null);
+        return;
+      }
       setLaunchError(error);
       setPreflight({ state: "failed", data: null, error });
       setStep(3);
@@ -301,14 +339,31 @@ export function NewTaskDialog({
             );
           })}
         </div>
-        {submitting ? (
+        {pending ? null : submitting ? (
           <LoadingProgress inline compact label={t("正在创建任务并连接终端…")} detail={t("窗口会在任务成功创建后关闭")} operationKey="task-create" />
         ) : preflight.state === "checking" ? (
-          <LoadingProgress inline compact label={t("正在执行前置检查…")} detail={t("正在核对素材、运行时与资源锁")} operationKey="task-preflight" />
+          <LoadingProgress inline compact label={t("正在执行前置检查…")} detail={preflight.waiting
+            ? t("上一项检查结束后会自动检查当前任务。") : t("正在核对素材、运行时与资源锁")} operationKey="task-preflight" />
         ) : null}
 
         <div className="wizard-body">
           <section className="wizard-main" ref={stepPanelRef} tabIndex={-1} aria-label={stepLabels[step - 1]} aria-busy={submitting} inert={submitting || undefined}>
+            {pending && <div className="preflight-banner is-failed" role="alert">
+              <IconAlertTriangle size={18}/><div>
+                <strong>{t("任务提交结果待核对，请按原编号查询，勿重复启动")}</strong>
+                <p><code>{pending}</code></p>
+                {receipt && <p>{receipt.status === "damaged" ? t("提交记录损坏。请核对任务和产物，结束查询只解除本页等待。") :
+                  receipt.status === "pending" ? t("服务正在处理，请稍后再查") :
+                  t("无法确认原任务，请核对终端、任务队列和现有产物")}{receipt.jobId && " · " + receipt.jobId}</p>}
+                {launchError && <p>{t(launchError.message)}</p>}
+                <button type="button" className="button secondary" disabled={submitting} onClick={checkPending}>{t("查询原任务")}</button>
+                {receipt?.status === "damaged" && receipt.job && <button type="button" className="button secondary"
+                  onClick={() => onRecovered(receipt.job.id)}>{t("查看任务与终端")}</button>}
+                {["unknown","missing","unavailable","damaged"].includes(receipt?.status) &&
+                  <button type="button" className="text-button" disabled={submitting}
+                    onClick={() => { runtimeApi.clearSubmission(pending); onClose(); }}>{t("已人工核对，结束查询")}</button>}
+              </div>
+            </div>}
             {step === 1 && (
               <div className="wizard-step-panel wizard-task-selection">
                 {recommendedCommandId && availableCommands.some(command => command.id === recommendedCommandId) ? <button type="button" className="button secondary" onClick={() => { onTaskType(recommendedCommandId); setCommandSearch(""); }}>
@@ -389,7 +444,10 @@ export function NewTaskDialog({
                     </small>
                   </label>
                     : selectedModel?.modifiedAt ? <p>{t("保存时间")} · {new Date(selectedModel.modifiedAt).toLocaleString()}</p> : null}
-                  {modelMissing ? <p role="alert" className="wizard-field-error">{t("所选模型不可用，请重新选择或检查恢复状态。")}</p> : null}
+                  {modelMissing ? <p role="alert" className="wizard-field-error">{parameters.forceModelName
+                    ? t("所选模型不可用，请重新选择或检查恢复状态。")
+                    : models.length || configuringFaceModel ? t("请选择模型")
+                    : t("当前项目没有可用的 {model} 模型，请先在模型训练页检查模型。", { model: isTAE ? "TAEQI2.1" : "ME" })}</p> : null}
                   {!newModel && selectedModel && selectedCommand.category === "training" ? <p>{t("继续所选模型的训练；已有进度和模型设置会保留。")}</p> : null}
                 </div> : null}
                 {hasDeviceChoice ? <label className="wizard-field device-choice"><span>{t("运行设备")}</span>
@@ -492,7 +550,7 @@ export function NewTaskDialog({
                     <button type="button" className="text-button" onClick={() => setMEParameters(current => ({ ...current, previewJobId: "" }))}>{t("清除小样绑定，保留当前参数")}</button>
                   </div> : null}
                   <p>{t([10, 11].includes(Number(parameters.maskMode)) ? "使用已复核 DST 遮罩时，系统仍会检查原帧绑定、身份与几何匹配；缺失或不匹配不能跳过。" : "遮罩决定替换范围。交集更保守，并集覆盖更广；先检查眼睛、嘴和下颌边缘。")}</p>
-                  {onOpenMergeReview && workspace?.readiness?.merged ? <button type="button" className="text-button" onClick={() => { onClose(); onOpenMergeReview(); }}>{t("查看已有合成帧与遮罩")}</button> : null}
+                  {onOpenMergeReview && workspace?.readiness?.merged ? <button type="button" className="text-button" onClick={() => { if (onOpenMergeReview() !== false) onClose(); }}>{t("查看已有合成帧与遮罩")}</button> : null}
                 </section> : null}
               </div>
             )}
@@ -519,6 +577,9 @@ export function NewTaskDialog({
                           : t("不会在检查期间启动 DFL 进程。"))}
                     </p>
                     {preflight.error?.code ? <code>{preflight.error.code}</code> : null}
+                    {preflight.state === "ready" && selectedCommand?.category === "encode" &&
+                      workspace?.lineage?.merged?.status === "unknown" &&
+                      <p className="output-warning">{t("合成来源未知，请先人工核对 DST 素材、合成帧和遮罩。")}</p>}
                   </div>
                   {recovery ? (
                     <button className="button secondary preflight-recovery" type="button" onClick={resolvePreflight}>
@@ -588,7 +649,7 @@ export function NewTaskDialog({
                 {receipts.length > 0 && <details><summary>{t("媒体记录")} · {receipts.length}</summary>{receipts.map(renderPath)}</details>}
               </dd></div>
             </dl>
-            {outputLocations.note === "merge-back" ? <p className="wizard-summary-note">{t("先生成到此目录；处理完成后，终端会询问是否合并回原人脸集。")}</p> : null}
+            {outputLocations.note === "merge-back" ? <p className="wizard-summary-note">{t("每次缩放生成独立副本，默认保留原图。确认替换时先归档原件，可凭回执恢复。")}</p> : null}
             {outputLocations.note === "file-change" && <div className="wizard-summary-note file-change">
               <IconAlertTriangle size={16}/><p>{selectedCommand.description}</p>
             </div>}
@@ -627,7 +688,7 @@ export function NewTaskDialog({
                 className="button cli-button"
                 type="button"
                 onClick={() => void launch("cli")}
-                disabled={!serviceOnline || submitting || mergingME || evaluatingTAE || ["train.me", "train.tae", "model.import_me_tf", "export.dfm_me", "export.dfm_tae"].includes(selectedCommand?.id)}
+                disabled={!serviceOnline || !!pending || submitting || mergingME || evaluatingTAE || ["train.me", "train.tae", "model.import_me_tf", "export.dfm_me", "export.dfm_tae"].includes(selectedCommand?.id)}
               >
                 <IconCode size={16} />{t("保留 CLI 问答")}
               </button>
@@ -659,7 +720,7 @@ export function NewTaskDialog({
                 className="button primary"
                 type="button"
                 onClick={() => void launch("guided")}
-                disabled={!serviceOnline || preflight.state !== "ready" || submitting || Boolean(modelMissing || parentMissing)}
+                disabled={!serviceOnline || !!pending || preflight.state !== "ready" || submitting || Boolean(modelMissing || parentMissing)}
               >
                 <IconPlus size={17} />{t("启动任务")}
               </button>

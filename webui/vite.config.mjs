@@ -34,6 +34,8 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 4173,
     strictPort: true,
+    // Watching staged builds on Windows can lock both activation and rollback.
+    watch: { ignored: ["**/.runtime/**", "**/dist/**"] },
     allowedHosts: ["terminal.local"],
     proxy: runtimeProxy(),
     warmup: {

@@ -1,6 +1,5 @@
 import numpy as np
 import cv2
-from scipy.spatial import Delaunay
 
 
 def applyAffineTransform(src, srcTri, dstTri, size) :
@@ -25,6 +24,9 @@ def morphTriangle(dst_img, src_img, st, dt) :
     dst_img[dr[1]:dr[1]+dr[3], dr[0]:dr[0]+dr[2]] = dst_img[dr[1]:dr[1]+dr[3], dr[0]:dr[0]+dr[2]]*(1-d_mask) + warpImage1 * d_mask
 
 def morph_by_points (image, sp, dp):
+    # Metadata-only DFL readers also import imagelib. Only morphing needs Qhull.
+    from scipy.spatial import Delaunay
+
     if sp.shape != dp.shape:
         raise ValueError ('morph_by_points() sp.shape != dp.shape')
     (h,w,c) = image.shape

@@ -1,3 +1,4 @@
+import { readCheckpointMetadata, savePending } from "./checkpoint-metadata.mjs";
 import { createHash } from "node:crypto";
 import { sha256File } from "./hash-file.mjs";
 import { lstat, readFile, realpath, readdir } from "node:fs/promises";
@@ -124,11 +125,9 @@ async function verifyModel(preview) {
     if (!info?.isDirectory() || info.isSymbolicLink()) throw new MergePreviewError("小样模型目录缺失或路径已变化");
   }
   await verifyFile(path.join(model, preview.checkpoint), preview.modelSha256);
+  if (await savePending(model)) throw new MergePreviewError("模型保存尚未完成", "MERGE_PREVIEW_SOURCE_CHANGED");
   if (preview.modelClass === "TAE") {
-    const file = path.join(model, "metadata.json");
-    const info = await lstat(file).catch(() => null);
-    const metadata = info?.isFile() && !info.isSymbolicLink() && info.size <= 65536
-      ? await readFile(file, "utf8").then(JSON.parse).catch(() => null) : null;
+    const { metadata } = await readCheckpointMetadata(model).catch(() => ({}));
     if (metadata?.model_class !== "TAE" || (metadata.modelClass !== undefined && metadata.modelClass !== "TAE")
         || metadata.checkpoint !== preview.checkpoint || metadata.name !== preview.modelName
         || metadata.iteration !== preview.checkpointIteration || metadata.vae_sha256 !== preview.vaeSha256)

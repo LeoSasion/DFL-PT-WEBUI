@@ -98,6 +98,9 @@ def test_faceset_real_metadata_pack_roundtrip(tmp_path, extension, monkeypatch):
         assert sample.load_bgr().shape == (128, 128, 3)
     for path in folder.glob("*.jpg"):
         path.unlink()
+    monkeypatch.delenv("DFL_WEB_CONFIRM", raising=False)
+    monkeypatch.delenv("DFL_SILENT_INPUT", raising=False)
+    monkeypatch.setattr(io, "input", lambda *_: "y")
     PackedFaceset.unpack(folder)
     assert not archive.exists()
     assert {path.name: path.read_bytes() for path in folder.glob("*.jpg")} == expected
@@ -253,9 +256,9 @@ def test_metadata_restore_mask_export_and_resize_keep_dfl_data(tmp_path, monkeyp
         path.unlink()
     monkeypatch.setattr(io, "input_int", lambda *args, **kwargs: 256)
     monkeypatch.setattr(io, "input_str", lambda *args, **kwargs: "same")
-    monkeypatch.setattr(io, "input_bool", lambda *args, **kwargs: False)
+    monkeypatch.setattr(io, "input", lambda *args, **kwargs: "n")
     FacesetResizer.process_folder(folder)
-    resized = folder.parent / "aligned_resized" / "001.jpg"
+    resized, = (folder.parent / "aligned_resized").glob("resize-*/001.jpg")
     image = DFLJPG.load(resized)
     assert image.has_data() and image.get_shape()[:2] == (256, 256) and image.has_xseg_mask()
 

@@ -17,6 +17,7 @@ export default function TerminalSurface({ events, interactive, onInput, onResize
   resizeRef.current = onResize;
 
   useEffect(() => {
+    lastSequenceRef.current = 0;
     const terminal = new Terminal({
       allowProposedApi: false,
       convertEol: true,
@@ -61,10 +62,17 @@ export default function TerminalSurface({ events, interactive, onInput, onResize
     terminalRef.current = terminal;
     fitRef.current = fit;
 
-    const inputDisposable = terminal.onData((value) => inputRef.current?.(value));
+    const inputDisposable = terminal.onData((value) => {
+      // DEC focus tracking is generated on tab/button focus. It is not a
+      // keyboard answer and must not be replayed into a pending CLI prompt.
+      // ConPTY can also query device attributes or cursor position as part
+      // of its initial repaint. Never treat these replies as user input.
+      if (/^\x1b\[(?:[IO]|[?>][0-9;]*c|[0-9]+;[0-9]+R|0n)$/.test(value)) return;
+      inputRef.current?.(value);
+    });
     const resizeObserver = new ResizeObserver(() => {
       window.requestAnimationFrame(() => {
-        if (!containerRef.current || !fitRef.current) return;
+        if (!containerRef.current || fitRef.current !== fit) return;
         fitRef.current.fit();
         resizeRef.current?.(terminal.cols, terminal.rows);
       });
@@ -90,13 +98,24 @@ export default function TerminalSurface({ events, interactive, onInput, onResize
     if (!terminal) return;
     for (const event of events) {
       if (event.sequence <= lastSequenceRef.current) continue;
+      if (event.sequence > lastSequenceRef.current + 1) {
+        terminal.writeln("\r\n[WEB] " + t("部分历史未显示，可从任务目录查看完整日志"));
+      }
       lastSequenceRef.current = event.sequence;
-      if (event.type === "terminal.output") terminal.write(event.payload.data);
+      if (event.type === "terminal.incomplete") {
+        terminal.writeln("\r\n[WEB] " + t("已跳过不完整的日志记录，请核对任务状态"));
+        continue;
+      }
+      // Keep the launch command in the inspector/on disk. Native cursor
+      // positions are relative to the PTY, with no web header in front.
+      if (event.type === "terminal.output" && !event.payload.header) terminal.write(event.payload.data);
       if (event.type === "job.control") {
         terminal.writeln(`\r\n\u001b[38;2;44;227;159m[WEB]\u001b[0m ${t("已请求 {operation}", { operation: event.payload.operation })}`);
       }
       if (event.type === "job.finished") {
-        const color = event.payload.state === "succeeded" ? "44;227;159" : "255;90;70";
+        const color = event.payload.state === "succeeded" ? "44;227;159"
+          : event.payload.state === "cancelled" ? "240;199;91" : "255;90;70";
+        terminal.write("\x1b[J");
         terminal.writeln(
           `\r\n\u001b[38;2;${color}m[WEB]\u001b[0m ${t("任务结束 · {state} · exit {code}", {
             state: event.payload.state,
@@ -104,8 +123,8 @@ export default function TerminalSurface({ events, interactive, onInput, onResize
           })}`,
         );
       }
-      if (event.type === "protocol.error") {
-        terminal.writeln(`\r\n\u001b[38;2;255;90;70m[${t("协议错误")}]\u001b[0m ${event.payload.message}`);
+      if (event.type === "job.warning") {
+        terminal.writeln(`\r\n\u001b[38;2;255;90;70m[${t("任务提示")}]\u001b[0m ${event.payload.message}`);
       }
     }
   }, [events, t]);

@@ -153,16 +153,16 @@ namespace DflPtWebUi.Launcher
                 string endpointPath = ready.ContainsKey("path") ? Convert.ToString(ready["path"]) : "/terminal";
                 string url = "ws://127.0.0.1:" + port + endpointPath + "?token=" + Uri.EscapeDataString(token);
 
-                Process previous;
                 lock (gate)
                 {
-                    previous = process;
+                    // Never replace a live session, which may own an active job.
+                    if (process != null && !process.HasExited)
+                    {
+                        TryTerminate(started);
+                        throw new InvalidOperationException("已有传统终端会话，已保留原会话。");
+                    }
                     process = started;
                     terminalUrl = url;
-                }
-                if (previous != null)
-                {
-                    TryTerminate(previous);
                 }
 
                 started.Exited += delegate

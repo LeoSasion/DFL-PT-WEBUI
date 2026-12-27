@@ -5,6 +5,20 @@ import {
   inspectStorage,
 } from "../server/system-diagnostics.mjs";
 
+test("zero requested bytes still require the entire reserve", async () => {
+  const reserve = 5 * 1024 ** 3;
+  for (const free of [0, 1024 ** 3, reserve-1, reserve, reserve+1]) {
+    for (const request of [undefined, 1]) {
+      const storage=await inspectStorage("fixture", {
+        requiredBytes:request,
+        readStatfs:async()=>({bsize:1n,blocks:BigInt(reserve*2),bavail:BigInt(free)}),
+      });
+      assert.equal(storage.ready,free>=reserve+(request??0),String(free));
+      assert.equal(storage.shortfallBytes,Math.max(0,reserve+(request??0)-free));
+    }
+  }
+});
+
 test("inspectStorage preserves a safety reserve and reports shortfall", async () => {
   const result = await inspectStorage("C:\\workspace", {
     requiredBytes: 7_000,

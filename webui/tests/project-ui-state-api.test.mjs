@@ -41,7 +41,7 @@ async function fixture(t) {
   const request = async (url, { body, authenticated = true, origin } = {}) => {
     const response = await fetch(`${base}${url}`, { method: body === undefined ? "GET" : "POST",
       body: body === undefined ? undefined : JSON.stringify(body), headers: {
-        ...(authenticated ? { Cookie: cookie } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(authenticated ? { Cookie: cookie, "X-DFL-Project":"default", "X-DFL-Instance":server.instanceId } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         ...(origin ? { Origin: origin } : {}) } });
     return { status: response.status, payload: await response.json() };
   };

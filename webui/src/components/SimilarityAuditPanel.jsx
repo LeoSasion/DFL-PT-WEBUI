@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconArchive, IconCheck, IconChevronLeft, IconChevronRight, IconRefresh } from "@tabler/icons-react";
 import { useI18n } from "../i18n.jsx";
 import { runtimeApi } from "../runtime/api.js";
-import { clearSimilarityReview, pendingSimilarityReview, rememberSimilarityReview, reviewedSimilarityNames, similarityReceiptMatches, similarityResultMatches, similarityReviewFor, similarityScopeKey } from "../domain/similarity-review.js";
+import { clearSimilarityReview, nextSimilarityWindow, pendingSimilarityReview, rememberSimilarityReview, reviewedSimilarityNames, similarityReceiptMatches, similarityResultMatches, similarityReviewFor, similarityScopeKey } from "../domain/similarity-review.js";
 import { LoadingProgress } from "./ProgressFeedback.jsx";
 import { QuarantineConfirmation } from "./QuarantineConfirmation.jsx";
+import { useReviewMarks } from "../runtime/useReviewMarks.js";
 
 export function SimilarityAuditPanel({ side, workspaceKey, refreshVersion, onError, onNotice, onNavigateDataset, onBusyChange }) {
   const { t } = useI18n();
@@ -16,6 +17,7 @@ export function SimilarityAuditPanel({ side, workspaceKey, refreshVersion, onErr
   const [failure, setFailure] = useState(null);
   const [totals, setTotals] = useState({});
   const [selected, setSelected] = useState([]);
+  const [receipt,setReceipt]=useState(null);
   const [confirmation, setConfirmation] = useState(null);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(() => pendingSimilarityReview(workspaceKey, side));
@@ -41,11 +43,12 @@ export function SimilarityAuditPanel({ side, workspaceKey, refreshVersion, onErr
   const selectedSet = new Set(selectedNames);
   const activeConfirmation = confirmation?.key === queryKey ? confirmation : null;
   const unresolved = uncertain?.workspaceKey === workspaceKey && uncertain.side === side ? uncertain : null;
+  const locked=busy || checking || !!unresolved || selectedNames.length>0;
 
-  useEffect(() => {
-    onBusyChange?.(busy);
+  useLayoutEffect(() => {
+    onBusyChange?.(locked);
     return () => onBusyChange?.(false);
-  }, [busy, onBusyChange]);
+  }, [locked, onBusyChange]);
 
   useEffect(() => {
     setMode("batch");
@@ -113,11 +116,11 @@ export function SimilarityAuditPanel({ side, workspaceKey, refreshVersion, onErr
     }
   };
   const toggle = name => {
-    if (!review || busy || !reviewedSimilarityNames(data, [name]).length) return;
+    if (!review || busy || unresolved || !reviewedSimilarityNames(data, [name]).length) return;
     setSelected(current => current.includes(name) ? current.filter(value => value !== name) : [...current, name]);
   };
   const selectGroupDuplicates = group => {
-    if (!review || busy) return;
+    if (!review || busy || unresolved) return;
     setSelected(current => reviewedSimilarityNames(data, [...current, ...group.members.map(member => member.name)]));
   };
   const confirmQuarantine = async () => {
@@ -131,6 +134,7 @@ export function SimilarityAuditPanel({ side, workspaceKey, refreshVersion, onErr
       const result = await runtimeApi.quarantineAlignedBatch(action.side, action.names, action.review);
       if (!similarityReceiptMatches(result, action)) throw new Error("隔离响应不完整，结果尚未确认，请先检查");
       clearSimilarityReview(action);
+      setReceipt({key:totalKey,count:result.count,token:result.token});
       onNotice(t("已隔离 {count} 张相似候选，可在数据集页恢复。", { count: result.count }));
     } catch (nextError) {
       if (!nextError.status || nextError.status >= 500) {
@@ -174,22 +178,49 @@ export function SimilarityAuditPanel({ side, workspaceKey, refreshVersion, onErr
     finally { setChecking(false); }
   };
 
+  const progress = useReviewMarks(review && total ? {
+    kind:"similarity",side,threshold,mode,total,version:data.fingerprint,
+  } : null);
+  const windows = progress.marks;
+  const currentWindow = mode === "paired" ? [offset,compareOffset].sort((a,b) => a-b).join("+") : String(offset);
+  const next=review && total ? nextSimilarityWindow(total,offset,scope.compareOffset,windows) : null;
   return <div className="similarity-workbench">
     {busy ? <LoadingProgress compact label={t("正在隔离相似候选…")} detail={t("批次共用一个可恢复令牌")} /> : null}
     <header className="similarity-toolbar">
       <div><strong>{t("视觉相似候选")}</strong><span>{t("仅生成候选，需要人工复核")}</span></div>
-      <label><span>{t("相似阈值")}</span><input aria-label={t("相似阈值")} disabled={busy} type="range" min="0.72" max="0.98" step="0.01" value={threshold} onChange={event => setThreshold(Number(event.target.value))} /><strong>{threshold.toFixed(2)}</strong></label>
-      <button className="button secondary" disabled={busy} type="button" onClick={() => setRetry(value => value + 1)}><IconRefresh size={15} />{t("重新分析")}</button>
+      <label><span>{t("相似阈值")}</span><input aria-label={t("相似阈值")} disabled={locked} type="range" min="0.72" max="0.98" step="0.01" value={threshold} onChange={event => setThreshold(Number(event.target.value))} /><strong>{threshold.toFixed(2)}</strong></label>
+      <button className="button secondary" disabled={locked} type="button" onClick={() => setRetry(value => value + 1)}><IconRefresh size={15} />{t("重新分析")}</button>
     </header>
+    {review && total > 0 && <div className="desk-line">
+      <strong>{progress.disabled ? t("复核进度未确认") : t(windows.includes(currentWindow) ? "本批已检查" : "本批未检查")}</strong>
+      <button disabled={locked || progress.disabled} onClick={()=>progress.toggle(currentWindow)}>{t(windows.includes(currentWindow) ? "撤销本批复核标记" : "标记本批已复核")}</button>
+      <button disabled={locked || progress.disabled || !next} onClick={()=>{
+        setOffset(next[0]); if (mode==="paired") setCompareOffset(next[1]);
+      }}>{t("下一未复核批")}</button>
+      <select aria-label={t("返回已复核范围")} value="" disabled={locked || progress.disabled} onChange={e => {
+        const [left,right] = e.target.value.split("+").map(Number);
+        setOffset(left); if (mode==="paired") setCompareOffset(right);
+      }}>
+        <option value="" disabled>{t(mode==="paired" ? "已复核 {count} 对批次 · 跳转" : "已复核 {count} 批 · 跳转",{count:windows.length})}</option>
+        {windows.map(k => <option key={k} value={k}>{k.split("+").map(Number).map(n => (n+1)+"–"+Math.min(n+windowSize,total)).join(" ↔ ")}</option>)}
+      </select>
+      {selectedNames.length>0 ? <><button disabled={busy} onClick={()=>setSelected([])}>{t("清空待处理选择")}</button>
+        <small>{t("先处理或清空选择，再更改批次或阈值。")}</small></> :
+        <small>{t("进度保存在项目中，仅限当前素材、阈值和模式。")}</small>}
+      {receipt?.key===totalKey && <button onClick={()=>onNavigateDataset(side,{recovery:true})}
+        title={receipt.token}>{t("上次已隔离 {count} 张 · 查看恢复区",{count:receipt.count})}</button>}
+      {progress.error && <span role="alert">{t(progress.error.message)}
+        <button disabled={locked} onClick={()=>setRetry(v=>v+1)}>{t("重新读取")}</button></span>}
+    </div>}
     <section className="similarity-batches" aria-label={t("相似分析范围")}>
-      <label><span>{t("分析模式")}</span><select value={mode} disabled={busy} onChange={event => changeMode(event.target.value)}><option value="batch">{t("单批检查")}</option><option value="paired" disabled={total === null || total <= 250}>{t("两批比较")}</option></select></label>
+      <label><span>{t("分析模式")}</span><select value={mode} disabled={locked} onChange={event => changeMode(event.target.value)}><option value="batch">{t("单批检查")}</option><option value="paired" disabled={total === null || total <= 250}>{t("两批比较")}</option></select></label>
       <div className="similarity-page-picker">
-        <button className="icon-button quiet" disabled={busy || page <= 1} type="button" aria-label={t("上一批")} onClick={() => changePage(page - 1)}><IconChevronLeft size={16} /></button>
-        <label><span>{mode === "paired" ? t("批次 A") : t("批次")}</span><input aria-label={mode === "paired" ? t("批次 A") : t("批次")} type="number" min="1" max={pageCount ?? undefined} value={page} disabled={busy} onChange={event => changePage(event.target.value)} /></label>
+        <button className="icon-button quiet" disabled={locked || page <= 1} type="button" aria-label={t("上一批")} onClick={() => changePage(page - 1)}><IconChevronLeft size={16} /></button>
+        <label><span>{mode === "paired" ? t("批次 A") : t("批次")}</span><input aria-label={mode === "paired" ? t("批次 A") : t("批次")} type="number" min="1" max={pageCount ?? undefined} value={page} disabled={locked} onChange={event => changePage(event.target.value)} /></label>
         <span>{pageCount === null ? "…" : `/ ${pageCount}`}</span>
-        <button className="icon-button quiet" disabled={busy || pageCount === null || page >= pageCount} type="button" aria-label={t("下一批")} onClick={() => changePage(page + 1)}><IconChevronRight size={16} /></button>
+        <button className="icon-button quiet" disabled={locked || pageCount === null || page >= pageCount} type="button" aria-label={t("下一批")} onClick={() => changePage(page + 1)}><IconChevronRight size={16} /></button>
       </div>
-      {mode === "paired" ? <label><span>{t("批次 B")}</span><input aria-label={t("批次 B")} type="number" min="1" max={pageCount ?? undefined} value={comparisonPage} disabled={busy || (pageCount !== null && pageCount < 2)} onChange={event => changePage(event.target.value, true)} /><span>{pageCount === null ? "…" : `/ ${pageCount}`}</span></label> : null}
+      {mode === "paired" ? <label><span>{t("批次 B")}</span><input aria-label={t("批次 B")} type="number" min="1" max={pageCount ?? undefined} value={comparisonPage} disabled={locked || (pageCount !== null && pageCount < 2)} onChange={event => changePage(event.target.value, true)} /><span>{pageCount === null ? "…" : `/ ${pageCount}`}</span></label> : null}
       <p>{mode === "paired" ? t("每批最多 250 张，仅比较选定两批；不代表全库查重。") : t("每批最多 500 张，可切换批次查看后续素材。")}</p>
       <small>{t("描述子召回后用 SSIM 逐对复核；每组内所有配对都须达到阈值。相似分数不代表身份识别。")}</small>
     </section>
@@ -202,9 +233,9 @@ export function SimilarityAuditPanel({ side, workspaceKey, refreshVersion, onErr
     {error ? <div className="tool-workbench-state" role="alert"><strong>{t("相似分析未完成")}</strong><span>{t(error.message)}</span><button type="button" className="button secondary" onClick={() => setRetry(value => value + 1)}>{t("重新分析")}</button></div>
       : !data ? <div className="tool-workbench-state is-loading"><LoadingProgress inline className="in-panel" label={t("正在建立视觉相似候选组…")} detail={t("仅处理选定范围；切换批次后旧选择会清空。")} /></div>
         : data.groups.length ? <div className="similarity-groups">{data.groups.map(group => <section key={group.id}>
-          <header><div><strong>{t("候选组 {id}", { id: group.id.replace("similar-", "") })}</strong><span>{t("{count} 张 · 最低 {score}", { count: group.memberCount, score: group.minimumScore.toFixed(3) })}{Number.isFinite(group.minimumSsim) ? ` · SSIM ${group.minimumSsim.toFixed(3)}` : ""}</span></div><button type="button" disabled={!review || busy} onClick={() => selectGroupDuplicates(group)}><IconCheck size={14} />{t("选中非代表图")}</button></header>
+          <header><div><strong>{t("候选组 {id}", { id: group.id.replace("similar-", "") })}</strong><span>{t("{count} 张 · 最低 {score}", { count: group.memberCount, score: group.minimumScore.toFixed(3) })}{Number.isFinite(group.minimumSsim) ? ` · SSIM ${group.minimumSsim.toFixed(3)}` : ""}</span></div><button type="button" disabled={!review || busy || !!unresolved} onClick={() => selectGroupDuplicates(group)}><IconCheck size={14} />{t("选中非代表图")}</button></header>
           <div className="similarity-members">{group.members.map(member => <article className={`${member.representative ? "is-representative" : ""} ${selectedSet.has(member.name) ? "is-selected" : ""}`} key={member.name}>
-            <button type="button" disabled={member.representative || !review || busy} onClick={() => toggle(member.name)} aria-label={t("选择候选 {name}", { name: member.name })} aria-pressed={selectedSet.has(member.name)}><img src={member.imageUrl} alt="" loading="lazy" decoding="async" /><span>{member.representative ? t("代表图") : selectedSet.has(member.name) ? t("待隔离") : t("候选")}{mode === "paired" ? ` · ${member.batch === 0 ? "A" : "B"}` : ""}</span></button>
+            <button type="button" disabled={member.representative || !review || !!unresolved || busy} onClick={() => toggle(member.name)} aria-label={t("选择候选 {name}", { name: member.name })} aria-pressed={selectedSet.has(member.name)}><img src={member.imageUrl} alt="" loading="lazy" decoding="async" /><span>{member.representative ? t("代表图") : selectedSet.has(member.name) ? t("待隔离") : t("候选")}{mode === "paired" ? ` · ${member.batch === 0 ? "A" : "B"}` : ""}</span></button>
             <div><strong title={member.name}>{member.name}</strong><small>{member.score.toFixed(3)}{Number.isFinite(member.ssim) ? ` · SSIM ${member.ssim.toFixed(3)}` : ""}</small></div>
             {member.qualityEvidence?.components ? <details><summary>{t("质量依据")}</summary><small>{t("仅作人工复核参考；缺失的分项不计入评分。")}</small><dl>{Object.entries(member.qualityEvidence.components).map(([key, part]) => <div key={key}><dt>{t({sharpness:"清晰度", exposure:"曝光", sourceResolution:"源人脸尺寸", alignmentConsistency:"对齐一致性"}[key] ?? key)}</dt><dd>{part.available && Number.isFinite(part.score) ? part.score.toFixed(3) : t("缺少可靠数据")}</dd></div>)}</dl></details> : null}
             <button type="button" disabled={busy} onClick={() => onNavigateDataset(side, member)}>{t("查看")}</button>

@@ -1,100 +1,83 @@
-import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, lstat, rename } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { sourceFileHash } from "../release/source-integrity.mjs";
+import { buildInputs, verifyDistribution } from "../release/build-integrity.mjs";
 
 const toolsRoot = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(toolsRoot, "..");
 const webuiRoot = path.join(repositoryRoot, "webui");
 const dist = path.join(webuiRoot, "dist");
-const provenancePath = path.join(dist, ".build-provenance.json");
 const mode = process.argv[2] ?? "check";
 
-const inputs = [
-  path.join(webuiRoot, "index.html"),
-  path.join(webuiRoot, "package.json"),
-  path.join(webuiRoot, "pnpm-lock.yaml"),
-  path.join(webuiRoot, "vite.config.mjs"),
-  path.join(webuiRoot, "worker", "index.js"),
-  path.join(webuiRoot, "scripts", "prepare-sites-build.mjs"),
-  path.join(webuiRoot, "src"),
-  path.join(webuiRoot, "shared"),
-  path.join(webuiRoot, "public"),
-  path.join(repositoryRoot, "release", "version.json"),
-  path.join(repositoryRoot, "release", "version.mjs"),
-  path.join(repositoryRoot, "release", "source-integrity.mjs"),
-  path.join(toolsRoot, "dist-provenance.mjs"),
-];
-
-async function filesUnder(target) {
-  const info = await lstat(target);
-  if (info.isFile()) return [target];
-  if (!info.isDirectory()) throw new Error(`Unsupported link or special build file: ${target}`);
-  const entries = await readdir(target);
-  const nested = await Promise.all(entries
-    // The local Sites binding is deliberately outside both portable packages and this receipt.
-    .filter(name => target !== dist || ![".build-provenance.json", ".openai"].includes(name))
-    .map(name => filesUnder(path.join(target, name))));
-  return nested.flat();
+async function existingDirectory(directory) {
+  const info = await lstat(directory).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (info && !info.isDirectory()) throw new Error("Expected an ordinary directory: " + directory);
+  return Boolean(info);
 }
 
-async function fingerprint(roots, source) {
-  const files = (await Promise.all(roots.map(filesUnder))).flat()
-    .map(file => path.relative(repositoryRoot, file).replaceAll("\\", "/")).sort();
-  const hash = createHash("sha256");
-  for (const relative of files) {
-    const bytes = await readFile(path.join(repositoryRoot, relative));
-    // Text sources may be restored by Git with different line endings. Built
-    // assets must remain byte-for-byte identical, including bundled binaries.
-    const digest = source ? sourceFileHash(relative, bytes) : createHash("sha256").update(bytes).digest("hex");
-    hash.update(relative).update("\0").update(digest).update("\0");
+// Windows may still be closing handles on a freshly verified build. Keep the
+// existing rollback path, and never retry into an occupied destination.
+async function moveBuild(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await rename(from, to); }
+    catch (error) {
+      if (attempt >= 5 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+      await delay(25 * 2 ** attempt);
+      if (await existingDirectory(to) || !await existingDirectory(from)) throw error;
+    }
   }
-  return { sha256: hash.digest("hex"), fileCount: files.length, files };
 }
 
-if (!["write", "check"].includes(mode)) throw new Error("usage: node tools/dist-provenance.mjs <write|check>");
-const source = await fingerprint(inputs, true);
-const output = await fingerprint([dist], false);
-for (const relative of ["client/index.html", "server/index.js"]) {
-  const info = await lstat(path.join(dist, relative)).catch(() => null);
-  if (!info?.isFile() || info.size === 0) throw new Error(`missing build output: webui/dist/${relative}`);
+async function ensureDistribution(source) {
+  const exists = await existingDirectory(dist);
+  if (exists) {
+    try { return await verifyDistribution(repositoryRoot, dist, source, false); }
+    catch (error) {
+      // Rebuild only a stale or incomplete tree. Never follow redirected output.
+      if (error.code && error.code !== "ENOENT") throw error;
+      if (!(error instanceof SyntaxError) && error.code !== "ENOENT"
+          && !/^(webui\/dist is stale|missing build output)/.test(error.message)) throw error;
+      console.warn("[WebUI] " + error.message);
+    }
+  }
+  const runtime = path.join(webuiRoot, ".runtime");
+  if (!await existingDirectory(runtime)) await mkdir(runtime);
+  const session = await mkdtemp(path.join(runtime, "rebuild-"));
+  const staged = path.join(session, "staged");
+  const ready = path.join(session, "dist");
+  const previous = path.join(session, "previous");
+  console.log("[WebUI] Building and checking the interface in " + session);
+  const result = spawnSync(process.execPath, [
+    path.join(webuiRoot, "node_modules/vite/bin/vite.js"), "build", "--configLoader", "runner",
+    "--outDir", path.join(staged, "client"),
+  ], { cwd: webuiRoot, stdio: "inherit", windowsHide: true });
+  if (result.status !== 0) throw result.error ?? new Error("WebUI build failed. Previous files unchanged.");
+  // Same local (non-Sites) worker as prepare-sites-build. Never copy a local
+  // hosting binding into a production build or modify the previous tree.
+  await mkdir(path.join(staged, "server"));
+  await copyFile(path.join(webuiRoot, "worker/index.js"), path.join(staged, "server/index.js"));
+  await verifyDistribution(repositoryRoot, staged, source, true);
+  await verifyDistribution(repositoryRoot, staged, await buildInputs(repositoryRoot), false);
+  // Probe the whole tree before moving the last known UI. A recursive watcher
+  // on the staging directory can otherwise block activation AND rollback.
+  await moveBuild(staged, ready);
+  if (exists) await moveBuild(dist, previous);
+  try {
+    await moveBuild(ready, dist);
+  } catch (error) {
+    if (exists && !await existingDirectory(dist)) await moveBuild(previous, dist);
+    throw error;
+  }
+  if (exists) console.log("[WebUI] Previous interface retained at " + previous);
+  await verifyDistribution(repositoryRoot, dist, await buildInputs(repositoryRoot), false);
 }
 
-const receipt = await lstat(provenancePath).catch(error => {
-  if (error.code !== "ENOENT") throw error;
-});
-if (receipt && !receipt.isFile()) throw new Error("Invalid WebUI build receipt path");
-if (mode === "write") {
-  // A truncated Vite build must not become the new baseline. Resolve only
-  // generated local asset names against the inventory, never against the host.
-  const index = await readFile(path.join(dist, "client/index.html"), "utf8");
-  const built = new Set(output.files);
-  for (const [, asset] of index.matchAll(/\b(?:src|href)\s*=\s*["'](?:\.?\/)?(assets\/[^"'?#]+)/gi)) {
-    if (!built.has("webui/dist/client/" + asset)) throw new Error(`Missing built client asset: ${asset}`);
-  }
-  const worker = await readFile(path.join(webuiRoot, "worker", "index.js"));
-  if (!worker.equals(await readFile(path.join(dist, "server", "index.js")))) {
-    throw new Error("Built worker differs from webui/worker/index.js");
-  }
-  const payload = {
-    schemaVersion: 2,
-    sourceSha256: source.sha256,
-    sourceFileCount: source.fileCount,
-    outputSha256: output.sha256,
-    outputFileCount: output.fileCount,
-    nodeMajor: Number(process.versions.node.split(".")[0]),
-  };
-  const temporary = `${provenancePath}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
-  await rename(temporary, provenancePath);
-  console.log(`build provenance written: ${payload.sourceSha256}`);
-} else {
-  const payload = JSON.parse(await readFile(provenancePath, "utf8"));
-  if (payload.schemaVersion !== 2
-      || payload.sourceSha256 !== source.sha256 || payload.sourceFileCount !== source.fileCount
-      || payload.outputSha256 !== output.sha256 || payload.outputFileCount !== output.fileCount) {
-    throw new Error("webui/dist is stale; run the pinned production build before packaging");
-  }
-  console.log(`dist freshness check passed: source ${source.sha256}, outputs ${output.sha256}`);
-}
+if (!["write", "check", "ensure"].includes(mode)) throw new Error("usage: node tools/dist-provenance.mjs <write|check|ensure>");
+const source = await buildInputs(repositoryRoot);
+if (mode === "ensure") await ensureDistribution(source);
+else await verifyDistribution(repositoryRoot, dist, source, mode === "write");
+if (mode === "check") console.log("dist freshness check passed: source " + source.sha256);

@@ -4,8 +4,10 @@ import "./first-use-guide.css";
 
 export function FirstUseGuide({ readiness, workspace, project, nextStep, onNext, onProjects, onMaterialsPage }) {
   const { t } = useI18n();
-  if (workspace?.readiness?.me || workspace?.readiness?.tae) return null;
-  const importingHere = onMaterialsPage && nextStep.target === "workspace" && nextStep.task === "extract";
+  const experienced = workspace?.readiness?.me || workspace?.readiness?.tae || workspace?.readiness?.encoded;
+  const here = onMaterialsPage && nextStep.target === "workspace";
+  const importingHere = here && nextStep.needsImport;
+  const showNext = (!here || nextStep.task === "me" || nextStep.cleaning) && !(onMaterialsPage && nextStep.target === "export");
   const managed = project?.managed ?? (project?.id && project.id !== "default");
   const statuses = [
     ["WebUI", readiness.webReady ? "本地服务已连接" : "等待本地服务", readiness.webReady],
@@ -16,14 +18,22 @@ export function FirstUseGuide({ readiness, workspace, project, nextStep, onNext,
     <div className="first-use-actions">
       <div>
         <strong>{t("下一步：{step}", { step: t(nextStep.label) })}</strong>
-        {importingHere && <p>{t("SRC 提供人脸；DST 是需要替换人物的视频。")}</p>}
+        {!experienced && importingHere && <p>{t("SRC 提供人脸；DST 是需要替换人物的视频。")}</p>}
       </div>
       <div>
-        <button type="button" className="button secondary" aria-haspopup="dialog" onClick={onProjects}>{t(managed ? "管理项目" : "创建 / 选择项目")}</button>
-        {!importingHere && <button type="button" className="button primary" onClick={onNext} disabled={!readiness.webReady || nextStep.pending}>{t(nextStep.label)}<IconArrowRight size={15} /></button>}
+        {!experienced && <button type="button" className="button secondary" aria-haspopup="dialog" onClick={onProjects}>{t(managed ? "管理项目" : "创建 / 选择项目")}</button>}
+        {showNext && <button type="button" className="button primary" onClick={onNext} disabled={!readiness.webReady || nextStep.pending}>{t(nextStep.label)}<IconArrowRight size={15} /></button>}
       </div>
     </div>
-    <details>
+    {project?.practice && <details className="practice-examples">
+      <summary>{t("查看教程成片和遮罩")}</summary>
+      <p>{t("来自仓库 ME 教程的示例，含测试音，默认静音。练习项目单独保存你的输出。")}</p>
+      <div>{["result","result_mask"].map(key=><figure key={key}>
+        <figcaption>{t(key==="result" ? "教程成片" : "教程遮罩")}</figcaption>
+        <video muted controls preload="none" src={"/api/practice/"+key+".mp4"}/>
+      </figure>)}</div>
+    </details>}
+    {(!experienced || readiness.toolsReady === false) && <details>
       <summary>{t(readiness.toolsReady === false ? "工具资源未就绪，查看环境检查" : "查看环境检查与项目说明")}</summary>
       <div className="first-use-statuses">
         {statuses.map(([title, detail, ready]) => <div key={title} className={ready ? "is-ready" : ""}>
@@ -31,7 +41,8 @@ export function FirstUseGuide({ readiness, workspace, project, nextStep, onNext,
         </div>)}
       </div>
       <p>{managed ? t("当前项目独立保存素材与模型。导入只发生在你选择本机文件后。") : t("可先创建独立项目，也可使用默认工作区导入 SRC / DST。导入后按步骤提帧、提脸与选择人物。")}</p>
+      {!project?.practice && <button type="button" className="text-button" onClick={onProjects}>{t("打开项目菜单，用教程样片练习")}</button>}
       <small className="first-use-note">{t("打开训练配置后仍需检查环境与参数，并由你明确启动训练。")}</small>
-    </details>
+    </details>}
   </section>;
 }

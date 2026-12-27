@@ -2,25 +2,26 @@ import { useRef, useState } from "react";
 import { IconCopy, IconDownload, IconFolderOpen, IconMovie } from "@tabler/icons-react";
 import { useI18n } from "../i18n.jsx";
 import { runtimeApi } from "../runtime/api.js";
-import { canSharePosition, isMask, matchingOutput, selectOutput } from "../domain/output-review.js";
+import { canSharePosition, isMask, matchingOutput, selectOutput, outputFormats, outputStatusLabels } from "../domain/output-review.js";
 
-const fileVersion = file => JSON.stringify([file.name, file.modifiedAt, file.bytes]);
+const fileVersion = file => JSON.stringify([file.name, file.modifiedAt, file.bytes, file.revision]);
 
-function OutputPlayer({ outputs, onError, onNotice }) {
+function OutputPlayer({ outputs, lineage, onError, onNotice }) {
   const { t, language } = useI18n();
   const [selectedName, setSelectedName] = useState(null);
   const [failedVersion, setFailedVersion] = useState(null);
   const [revealing, setRevealing] = useState(false);
   const videoRef = useRef(null);
   const pendingSeek = useRef(null);
-  const selected = selectOutput(outputs, selectedName);
+  const selected = selectOutput(outputs, selectedName, lineage);
   const version = fileVersion(selected);
   const other = matchingOutput(outputs, selected);
   const mask = isMask(selected);
   const master = selected.extension === ".nut";
   const preserveTime = canSharePosition(selected, other);
   const label = t(mask ? "遮罩视频" : "合成视频");
-  const formats = [...new Set(outputs.map(file => file.extension))];
+  const formats = outputFormats(outputs, lineage);
+  const status = formats.find(row => row.files.includes(selected))?.status ?? "unknown";
   const choose = target => {
     if (!target || target === selected) return;
     const player = videoRef.current;
@@ -73,10 +74,12 @@ function OutputPlayer({ outputs, onError, onNotice }) {
           const files = outputs.filter(file => file.extension === event.target.value);
           choose(files.find(file => isMask(file) === mask) ?? files[0]);
         }}>
-          {formats.map(ext => <option key={ext} value={ext}>{ext === ".nut" ? t("NUT 母版") : ext.slice(1).toUpperCase()}</option>)}
+          {formats.map(row => <option key={row.extension} value={"." + row.extension}>{row.extension === "nut" ? t("NUT 母版") : row.extension.toUpperCase()} · {t(outputStatusLabels[row.status])}</option>)}
         </select>}
       </div>
       <strong>{selected.name}</strong>
+      <span className={status === "current" ? "" : "output-warning"}> · {t(outputStatusLabels[status])}</span>
+      {status === "stale" && <p className="output-warning" role="status">{t("素材或成片已变动，请核对来源后再使用。")}</p>}
       <p>{t(mask ? "黑白遮罩，用于检查替换范围。" : master ? "FFV1 RGB 母版，可下载并查看校验记录。" : "合成后的视频，可直接播放检查。")}</p>
       {!other ? <p className="output-warning">{t(mask ? "此格式缺少合成视频。" : "此格式缺少遮罩视频。")}</p>
         : !master && <p>{t(preserveTime ? "切换合成与遮罩时会暂停，并保留播放位置。" : "未确认时长和尺寸一致，切换时将从头播放。")}</p>}
@@ -96,7 +99,7 @@ function OutputPlayer({ outputs, onError, onNotice }) {
   </div>;
 }
 
-export function OutputGallery({ workspace, jobs = [], exportJob, onError, onNotice, onOpenJob }) {
+export function OutputGallery({ workspace, jobs = [], exportJob, onError, onNotice, onOpenJob, children }) {
   const { t, language } = useI18n();
   const outputs = workspace?.videoDeliveryPending ? [] : workspace?.outputs ?? [];
   const date = value => value ? new Date(value).toLocaleString(language === "zh" ? "zh-CN" : "en-US") : "—";
@@ -111,8 +114,9 @@ export function OutputGallery({ workspace, jobs = [], exportJob, onError, onNoti
     </header>
     {workspace?.videoDeliveryPending ? <p role="status" className="output-warning">{t(exportJob?.exitUnconfirmed
       ? "请先在任务日志中确认导出任务已结束。" : exportJob ? "导出任务正在运行" : "发布尚未完成，请前往视频导出检查恢复方式。")}</p>
-      : outputs.length ? <OutputPlayer key={workspace.root} outputs={outputs} onError={onError} onNotice={onNotice} />
-      : <p className="output-empty">{t("还没有成片。完成合成后，选择推荐的 MP4 导出。")}</p>}
+      : outputs.length ? <OutputPlayer key={JSON.stringify([workspace.root, outputs.map(fileVersion), workspace.lineage])}
+        outputs={outputs} lineage={workspace.lineage} onError={onError} onNotice={onNotice} />
+      : <><p className="output-empty">{t("还没有成片。完成合成后，可按所选格式导出。")}</p>{children}</>}
     <details className="export-history"><summary>{t("生成记录")} · {history.length}</summary>
       <p>{t("记录保留任务和参数；历史视频可能已被后续导出更新。")}</p>
       {history.map(record => <article key={record.id}>

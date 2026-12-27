@@ -33,13 +33,14 @@ test("file-changing commands show actual targets and the terminal deletion defau
     const pack = lookup(side + ".faces_pack");
     const fetch = lookup("xseg." + side + "_fetch_labels");
     for (const command of [pack, fetch]) {
-      assert.match(command.description, /回车.*删除.*n.*保留/);
+      assert.match(command.description, /默认保留原图.*删除原图需单独确认/);
+      assert.doesNotMatch(command.description, /回车会删除/);
       assert.equal(taskOutputLocations(command).note, "file-change");
     }
     assert.deepEqual(taskOutputLocations(pack, {}, { archiveType: "zip" }).paths, ["data_" + side + "/aligned/faceset.zip"]);
     assert.deepEqual(taskOutputLocations(lookup(side + ".metadata_save")).paths,
       ["data_" + side + "/aligned/meta.dat", "data_" + side + "/aligned/meta.dat.manifest.json"]);
-    assert.match(lookup(side + ".faces_unpack").description, /成功后会删除归档/);
+    assert.match(lookup(side + ".faces_unpack").description, /确认后解包.*归档原包.*回执恢复/);
   }
 });
 

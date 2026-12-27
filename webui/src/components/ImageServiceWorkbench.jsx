@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { IconAlertTriangle, IconArrowDown, IconArrowUp, IconDownload, IconExternalLink, IconPhoto, IconPlayerPlay, IconRefresh, IconX } from "@tabler/icons-react";
 import { useI18n } from "../i18n.jsx";
-import { runtimeApi } from "../runtime/api.js";
+import { imageSubmission, runtimeApi } from "../runtime/api.js";
 import { withRequestDeadline } from "../runtime/request-deadline.js";
 import { useDialogFocus } from "./Overlays.jsx";
 import { IMAGE_SERVICE, IMAGE_SIZES, IMAGE_RESOLUTIONS } from "../../shared/image-service-contract.mjs";
 import { ImageResultComparison } from "./ImageResultComparison.jsx";
 import { imageResultVersions } from "../domain/image-result-review.js";
+import { formatBytes as byteLabel } from "../domain/format-bytes.js";
 
 const PROVIDER_URL = IMAGE_SERVICE.baseUrl;
 const REGISTRATION_URL = IMAGE_SERVICE.registrationUrl;
@@ -32,10 +33,6 @@ export const IMAGE_TOOL_MODES = [
   { id: "single-frame", label: "参考图合成", description: "按参考图顺序与提示词生成单张合成图；此功能不调用 ME 换脸模型。", prompt: "根据输入参考图生成一张自然的合成图片，保留主要主体特征、合理光照和一致构图。" },
   { id: "ai-edit", label: "AI 图像编辑", description: "用提示词编辑图片，支持多图参考；当前接口不提供遮罩局部重绘。", prompt: "保留图片主体和构图，按我的要求编辑：" },
 ];
-
-function byteLabel(bytes) {
-  return `${(Number(bytes || 0) / 1024 / 1024).toFixed(1)} MB`;
-}
 
 function safeLocalUrl(value) {
   if (typeof value !== "string" || !value.startsWith("/api/")) return undefined;
@@ -108,7 +105,7 @@ function ImageServiceSession({ activeTool, onToolChange, side, toolFocus, worksp
   const [confirmation, setConfirmation] = useState(null);
   const [busy, setBusy] = useState(null);
   const [actionError, setActionError] = useState(null);
-  const [uncertainRequest, setUncertainRequest] = useState(initialDraft.current.uncertainRequest ?? null);
+  const [uncertainRequest, setUncertainRequest] = useState(() => imageSubmission.pending());
   const [refreshVersion, setRefreshVersion] = useState(0);
   const actionRef = useRef(null);
   const generationRef = useRef(0);
@@ -117,6 +114,12 @@ function ImageServiceSession({ activeTool, onToolChange, side, toolFocus, worksp
   callbacksRef.current = { onError, onNotice, t };
   const uncertainRequestRef = useRef(null);
   uncertainRequestRef.current = uncertainRequest;
+  const resolveRequest = id => {
+    if (uncertainRequestRef.current !== id) return;
+    imageSubmission.clear(id);
+    uncertainRequestRef.current = null;
+    setUncertainRequest(null);
+  };
   const observedTasksRef = useRef(new Map());
   const prompt = prompts[tool.id] ?? t(tool.prompt);
   const sample = toolFocus?.sample;
@@ -139,8 +142,8 @@ function ImageServiceSession({ activeTool, onToolChange, side, toolFocus, worksp
   }, [selectedTaskId, selectedResult?.index, comparisonInput?.inputId]);
 
   useEffect(() => {
-    rememberProjectDraft(workspaceKey, { inputs, imageUrls, prompts, size, resolution, nsfwCheck, selectedInputId, selectedTaskId, uncertainRequest });
-  }, [workspaceKey, inputs, imageUrls, prompts, size, resolution, nsfwCheck, selectedInputId, selectedTaskId, uncertainRequest]);
+    rememberProjectDraft(workspaceKey, { inputs, imageUrls, prompts, size, resolution, nsfwCheck, selectedInputId, selectedTaskId });
+  }, [workspaceKey, inputs, imageUrls, prompts, size, resolution, nsfwCheck, selectedInputId, selectedTaskId]);
 
   useEffect(() => {
     const epoch = ++generationRef.current;
@@ -160,13 +163,12 @@ function ImageServiceSession({ activeTool, onToolChange, side, toolFocus, worksp
         if (previous) observedTasksRef.current.set(task.id, task.status);
       }
       const pendingRequest = uncertainRequestRef.current;
-      const matchingTask = pendingRequest ? next.find(item => item.requestId === pendingRequest) : null;
+      const matchingTask = pendingRequest ? next.find(item => item.id && item.requestId === pendingRequest) : null;
       if (matchingTask) {
         const task = matchingTask;
         setSelectedTaskId(task.id);
         observedTasksRef.current.set(task.id, task.status);
-        uncertainRequestRef.current = null;
-        setUncertainRequest(null);
+        resolveRequest(pendingRequest);
       }
     };
     const poll = async () => {
@@ -303,26 +305,23 @@ function ImageServiceSession({ activeTool, onToolChange, side, toolFocus, worksp
   };
 
   const submit = async () => {
-    if (!confirmation || actionRef.current) return;
+    if (!confirmation || actionRef.current || uncertainRequestRef.current) return;
     const draft = confirmation;
     const inputIds = draft.inputs.map(input => input.inputId);
     // Preserve submission identity synchronously before any network work or navigation.
+    imageSubmission.remember(draft.requestId);
     uncertainRequestRef.current = draft.requestId;
     setUncertainRequest(draft.requestId);
-    rememberProjectDraft(workspaceKey, { inputs, imageUrls, prompts, size, resolution, nsfwCheck, selectedInputId, selectedTaskId, uncertainRequest: draft.requestId });
-    let accepted = false;
     try {
       await runAction("submitting", options => runtimeApi.createImageServiceTask({
         requestId: draft.requestId, mode: draft.mode, model: draft.model, prompt: draft.prompt, size: draft.size, resolution: draft.resolution,
         nsfwCheck: draft.nsfwCheck, inputs: inputIds, imageUrls: draft.imageUrls,
         consent: { provider: "qizhi", inputIds, imageUrls: draft.imageUrls },
       }, options), task => {
-        accepted = true;
+        if (!task?.id || task.requestId !== draft.requestId) throw new Error(t("图像任务回执不匹配，请核对提交结果。"));
         setTasks(current => orderedTasks([task, ...(current ?? []).filter(item => item.id !== task.id)]));
         setSelectedTaskId(task.id); setSelectedResultIndex(0);
-        uncertainRequestRef.current = null;
-        setUncertainRequest(null);
-        rememberProjectDraft(workspaceKey, { inputs, imageUrls, prompts, size, resolution, nsfwCheck, selectedInputId, selectedTaskId: task.id, uncertainRequest: null });
+        resolveRequest(draft.requestId);
         observedTasksRef.current.set(task.id, task.status);
         setConfirmation(null);
       });
@@ -330,14 +329,7 @@ function ImageServiceSession({ activeTool, onToolChange, side, toolFocus, worksp
       if (error?.name === "AbortError") return;
       setConfirmation(null);
       // Any ambiguous submission is checked by request ID; never automatically submit again.
-      if (!accepted && (!error?.status || error.status >= 500 || error.status === 408)) {
-        uncertainRequestRef.current = draft.requestId;
-        setUncertainRequest(draft.requestId);
-      } else {
-        uncertainRequestRef.current = null;
-        setUncertainRequest(null);
-        rememberProjectDraft(workspaceKey, { inputs, imageUrls, prompts, size, resolution, nsfwCheck, selectedInputId, selectedTaskId, uncertainRequest: null });
-      }
+      if (error?.status >= 400 && error.status < 500 && ![408, 425].includes(error.status)) resolveRequest(draft.requestId);
     }
   };
 
@@ -396,7 +388,17 @@ function ImageServiceSession({ activeTool, onToolChange, side, toolFocus, worksp
         <section className="image-service-credentials"><header><strong>{t("奇智 API")}</strong><code>{PROVIDER_URL}</code></header><label><span>{t("模型 ID")}</span><input type="text" value={model} maxLength={200} disabled={Boolean(busy)} onChange={event => setModel(event.target.value)} /></label><label><span>{t("本机 API Key")}</span><input type="password" value={apiKey} autoComplete="new-password" spellCheck={false} disabled={Boolean(busy)} placeholder={t(settings?.hasKey ? "已设置；留空保持原 Key" : "填写你的 API Key")} onChange={event => setApiKey(event.target.value)} /></label><p className="image-service-muted">{settings?.keyPersistence === "session-only" ? t("当前 Key 仅保存在服务内存，重启后需要重新填写。") : t("Key 由本机服务加密保存，不在浏览器中保存或回显。")}</p><div className="image-service-config-actions"><button className="button secondary" type="button" disabled={Boolean(busy) || !model.trim()} onClick={() => void saveSettings()}>{t("保存本机配置")}</button><button className="button secondary" type="button" disabled={Boolean(busy) || !settings?.hasKey} onClick={() => void saveSettings(true)}>{t("删除 Key")}</button></div>{settings?.keyError ? <p className="workspace-read-error" role="alert">{t(taskErrorMessage(settings.keyError) ?? "本机 Key 无法解密，请重新填写。")}</p> : null}{settingsError ? <div className="workspace-read-error" role="alert"><p>{t(settingsError.message)}</p><button className="button secondary" type="button" disabled={Boolean(busy)} onClick={() => setRefreshVersion(version => version + 1)}>{t("重新读取配置")}</button></div> : settings === null ? <p className="image-service-muted">{t("正在读取本机配置…")}</p> : null}</section>
         <section className="image-service-generation"><label className="image-tools-prompt"><span>{t("提示词")} <small>{prompt.length} / 5000</small></span><textarea rows={6} maxLength={5000} value={prompt} disabled={Boolean(busy)} onChange={event => setPrompts(current => ({ ...current, [tool.id]: event.target.value }))} /></label><div className="image-service-output-options"><label><span>{t("宽高比")}</span><select value={size} disabled={Boolean(busy)} onChange={event => setSize(event.target.value)}>{RATIOS.map(ratio => <option key={ratio} value={ratio}>{ratio === "auto" ? t("自动") : ratio}</option>)}</select></label><label><span>{t("输出分辨率")}</span><select value={resolution} disabled={Boolean(busy)} onChange={event => setResolution(event.target.value)}>{IMAGE_RESOLUTIONS.map(value => <option key={value} value={value}>{value}</option>)}</select></label></div><label className="image-service-checkbox"><input type="checkbox" checked={nsfwCheck} disabled={Boolean(busy)} onChange={event => setNsfwCheck(event.target.checked)} /><span>{t("生成前执行内容安全检查")}</span></label><p className="image-service-muted">{t("每次生成 1 张，结果保存在当前项目。平台结果链接约 24 小时失效，本地已保存结果可继续使用。")}</p><div className="image-service-note"><IconAlertTriangle size={16} /><p>{t("图片编辑结果由提示词与参考图决定。接口不支持遮罩局部重绘，也不保证人物特征或细节完全不变。")}</p></div>
           {actionError ? <p className="workspace-read-error" role="alert">{t(actionError.message)}</p> : null}
-          {uncertainRequest ? <div className="workspace-read-error" role="alert"><p>{t("提交响应丢失，可能已经开始生成。保留请求标识，正在查询本机记录，不会重复提交。")}</p><code>{uncertainRequest}</code><button className="button secondary" type="button" disabled={Boolean(busy)} onClick={() => setRefreshVersion(version => version + 1)}>{t("只检查提交结果")}</button></div> : null}
+          {uncertainRequest && busy !== "submitting" ? <div className="workspace-read-error" role="alert">
+            <p>{t("提交响应丢失，可能已经开始生成。保留请求标识，正在查询本机记录，不会重复提交。")}</p>
+            <code>{uncertainRequest}</code>
+            <button className="button secondary" type="button" disabled={Boolean(busy)} onClick={() => setRefreshVersion(version => version + 1)}>{t("只检查提交结果")}</button>
+            {tasks && !historyError && <details>
+              <summary>{t("一直查不到记录？")}</summary>
+              <p>{t("请先自行核对奇智平台记录。解除限制不会取消或重发原请求，再次生成可能重复计费。")}</p>
+              <button className="button secondary" type="button" disabled={Boolean(busy)}
+                onClick={() => resolveRequest(uncertainRequest)}>{t("我已核对平台记录，允许新请求")}</button>
+            </details>}
+          </div> : null}
           {!settings?.hasKey ? <p className="image-service-muted">{t("请先填写并保存本机 API Key。")}</p> : tool.id !== "generate" && !imageCount ? <p className="image-service-muted">{t("当前模式至少需要 1 张参考图。")}</p> : null}
           <button className="button primary image-tools-submit" type="button" disabled={!ready} onClick={review}><IconPlayerPlay size={16} />{t("核对素材并生成")}</button>
         </section>

@@ -26,7 +26,6 @@ $cache = Join-Path $root '.launcher-install\source'
 $session = Join-Path $cache ('installing-' + [Guid]::NewGuid().ToString('N'))
 $lock = $null
 $createdModules = $false
-$createdDist = $false
 $succeeded = $false
 $savedEnvironment = @{}
 $savedSecurityProtocol = [Net.ServicePointManager]::SecurityProtocol
@@ -319,18 +318,9 @@ try {
         & $node -e "for (const name of ['react','vite','ws']) require.resolve(name); require('node-pty'); console.log('WebUI dependencies / node-pty native module ready');"
         Assert-Exit 'WebUI dependency / native module validation'
         $createdModules = $false
-        if (-not $SkipWebuiBuild -and -not (Test-Path -LiteralPath (Join-Path $dist 'client\index.html') -PathType Leaf)) {
-            if (Test-Path -LiteralPath $dist) { throw 'Existing webui/dist is incomplete and will not be replaced. Move it aside before explicitly rebuilding.' }
-            New-Item -ItemType Directory -Path $dist | Out-Null
-            $createdDist = $true
-            # Run the locked build with local Node; no Corepack download is needed
-            # when reusing an offline node_modules installation.
-            & $node (Join-Path $modules 'vite\bin\vite.js') build --configLoader runner
-            Assert-Exit 'WebUI production build'
-            & $node (Join-Path $webui 'scripts\prepare-sites-build.mjs')
-            Assert-Exit 'WebUI build preparation'
-            & $node (Join-Path $root 'tools\dist-provenance.mjs') write
-            Assert-Exit 'WebUI build provenance'
+        if (-not $SkipWebuiBuild) {
+            & $node (Join-Path $root 'tools\dist-provenance.mjs') ensure
+            Assert-Exit 'WebUI verified production build'
         }
     } finally { Pop-Location }
     } else {
@@ -346,7 +336,6 @@ try {
     $cleanup = @($session)
     if (-not $succeeded) {
         if ($createdModules) { $cleanup += $modules }
-        if ($createdDist) { $cleanup += $dist }
     }
     foreach ($path in $cleanup) {
         if (Test-Path -LiteralPath $path) {

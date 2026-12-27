@@ -30,6 +30,7 @@ test("frame archive recovery moves its source timing manifest with the images", 
     await assert.rejects(restoreFrameArchive("dst", brokenToken), (error) => error.code === "FRAME_ARCHIVE_EMPTY");
     assert.equal(await readFile(path.join(frameRoot, "current.png"), "utf8"), "current-image");
     const result = await restoreFrameArchive("dst", token);
+    assert.equal(result.originVerified,false);
     undo = path.join(PATHS.archiveRoot, "frames", "dst", result.undoToken);
     assert.equal(result.restoredFrameCount, 1);
     assert.equal(await readFile(path.join(frameRoot, "original.png"), "utf8"), "original-image");

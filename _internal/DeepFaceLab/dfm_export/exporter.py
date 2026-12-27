@@ -66,7 +66,8 @@ def load_network(directory, family, weights=None):
         return engine.network.eval(), engine.config, engine.iteration, checkpoint
     from me_backend.config import MEConfig
     from me_backend.network import MENetwork
-    payload = torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True)
+    from me_backend.checkpoint_publication import read_model_checkpoint
+    payload = read_model_checkpoint(checkpoint, mmap=True)
     if payload.get('format') != 'me-pytorch' or payload.get('version') != 1:
         raise ValueError('Unsupported ME checkpoint')
     config = MEConfig.from_dict(payload['config'])

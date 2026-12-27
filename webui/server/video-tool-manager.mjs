@@ -1,16 +1,19 @@
 import { runHelperProcess } from "./helper-process.mjs";
+import { checkRoleWrites, withAlignedMutation } from "./media-mutation.mjs";
+import { frameOrigin, verifyFrameSet, projectStamp, rememberLegacy, readState } from "./lineage.mjs";
+import { checkedDirectory, checksum, conflict, optionalStat, readRecord } from "./video-transaction.mjs";
+import { IMAGE_NAME, ARCHIVE_TOKEN, FRAME_TIMELINE, archiveOrigin, archiveReady, frameFiles, listFrameArchives, publishFrames, frameReceipt } from "./frame-transaction.mjs";
+export { listFrameArchives } from "./frame-transaction.mjs";
 import { randomBytes } from "node:crypto";
 import { sha256File } from "./hash-file.mjs";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { PATHS, assertWithin, pathExists, readJson, writeJsonAtomic } from "./paths.mjs";
-import { inspectWorkspace, resolveWorkspaceMaterial } from "./workspace-manager.mjs";
+import { requireStepSpace } from "./workflow-storage.mjs";
+import { findMaterial, resolveWorkspaceMaterial } from "./workspace-manager.mjs";
 
-const IMAGE_NAME = /^[^<>:"/\\|?*\u0000-\u001f]{1,220}\.(?:jpe?g|png)$/i;
 const SEGMENT_ID = /^seg-[a-f0-9]{10}$/;
-const ARCHIVE_TOKEN = /^\d{14}-[a-f0-9]{10}$/;
 const MAX_SEGMENTS = 100;
-const FRAME_TIMELINE = "frames.timeline.json";
 
 export class VideoToolError extends Error {
   constructor(message, code = "VIDEO_TOOL_ERROR", status = 400, details) {
@@ -157,32 +160,48 @@ async function readManifest(side, kind) {
   }
 }
 
-export async function listFrameArchives(side) {
-  assertSide(side);
-  const root = path.join(PATHS.archiveRoot, "frames", side);
-  if (!(await pathExists(root))) return [];
-  const entries = await readdir(root, { withFileTypes: true });
-  const archives = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !ARCHIVE_TOKEN.test(entry.name)) continue;
-    const files = (await readdir(path.join(root, entry.name), { withFileTypes: true }))
-      .filter((file) => file.isFile() && IMAGE_NAME.test(file.name));
-    if (files.length) archives.push({ side, token: entry.name, frameCount: files.length });
-  }
-  return archives.sort((left, right) => right.token.localeCompare(left.token));
+function segmentConflict() {
+  throw new VideoToolError("原片或分段清单已变化，已保留当前草稿。请核对后重新载入。","SEGMENT_VERSION_CHANGED",409);
+}
+async function segmentManifestFor(side) {
+  if (!await checkedDirectory(videoRoot())) return null;
+  const file = manifestPath(side,"segments");
+  const row = await readRecord(file);
+  if (row === null && !await optionalStat(file)) return null;
+  if (!row || row.schemaVersion!==1 || row.side!==side || !Array.isArray(row.segments) || !row.material?.sha256) segmentConflict();
+  return row;
+}
+function versions(material,manifest) {
+  return {sourceSha256:material.sha256,segmentVersion:checksum(manifest)};
+}
+async function checkVersion(side,options) {
+  const video = await findMaterial(side);
+  if (!video) segmentConflict();
+  const fingerprint = await fingerprintMaterial(video.path);
+  const manifest = await segmentManifestFor(side);
+  if (options.sourceSha256!==fingerprint.sha256 || options.segmentVersion!==checksum(manifest) ||
+      (Array.isArray(options.segments) && options.segments.some(row=>row?.sourceFrameRange && row.sourceFrameRange.sourceSha256!==fingerprint.sha256))) segmentConflict();
+  return {video,fingerprint,manifest};
+}
+function frameId() {
+  return new Date().toISOString().replace(/\D/g, "").slice(0,14)+"-"+randomBytes(5).toString("hex");
+}
+function replay(result,requestHash) {
+  if (result.status === "unknown") return false;
+  if (result.status!=="committed" || result.requestHash!==requestHash) conflict();
+  return true;
 }
 
 export async function inspectVideoTimeline(side) {
   assertSide(side);
-  const workspace = await inspectWorkspace();
-  const material = workspace.materials?.[side] ?? null;
+  const material = await findMaterial(side);
   if (!material) {
     return { side, material: null, scenes: [], segments: [], archives: await listFrameArchives(side), sceneThreshold: 0.32, sceneAlgorithm: "ffmpeg" };
   }
   const fingerprint = await fingerprintMaterial(material.path);
   const [sceneManifest, segmentManifest, archives, capabilities] = await Promise.all([
     readManifest(side, "scenes"),
-    readManifest(side, "segments"),
+    segmentManifestFor(side),
     listFrameArchives(side),
     sceneCapabilities(),
   ]);
@@ -194,6 +213,7 @@ export async function inspectVideoTimeline(side) {
       path: undefined,
       url: `/api/workspace/materials/${side}`,
     },
+    ...versions(fingerprint,segmentManifest),
     scenes: currentScenes?.scenes ?? [],
     sceneThreshold: currentScenes?.threshold ?? 0.32,
     sceneAlgorithm: currentScenes?.algorithm ?? "ffmpeg",
@@ -241,47 +261,43 @@ export async function detectVideoScenes(side, { algorithm = "ffmpeg", threshold,
       sourceFrameCount: detection.sourceFrameCount, cutCount: detection.cuts.length, sourceSha256: detection.source.sha256 } };
 }
 
-export async function saveVideoSegments(side, { segments } = {}) {
+export async function saveVideoSegments(side, options = {}) {
   assertSide(side);
-  const [material, workspace] = await Promise.all([resolveWorkspaceMaterial(side), inspectWorkspace()]);
-  const duration = Number(workspace.materials?.[side]?.durationSeconds) || 0;
-  const normalized = normalizeSegments(segments, duration);
-  const manifest = {
-    schemaVersion: 1,
-    side,
-    material: await fingerprintMaterial(material),
-    updatedAt: new Date().toISOString(),
-    segments: normalized,
-  };
-  await mkdir(videoRoot(), { recursive: true });
-  await writeJsonAtomic(manifestPath(side, "segments"), manifest);
-  return { side, segments: normalized };
+  return withAlignedMutation(side,async()=>{
+    const {video,fingerprint} = await checkVersion(side,options);
+    const segments = normalizeSegments(options.segments,Number(video.durationSeconds)||0);
+    const manifest = {schemaVersion:1,side,material:fingerprint,updatedAt:new Date().toISOString(),
+      revision:randomBytes(16).toString("hex"),segments};
+    await checkedDirectory(videoRoot(),true);
+    if (checksum(await segmentManifestFor(side))!==options.segmentVersion ||
+        (await findMaterial(side))?.revision!==video.revision) segmentConflict();
+    await writeJsonAtomic(manifestPath(side,"segments"),manifest);
+    return {side,segments,...versions(fingerprint,manifest)};
+  });
 }
 
-export async function extractVideoSegments(side, { segments, fps = 0 } = {}) {
+export async function extractVideoSegments(side, options = {}) {
   assertSide(side);
-  if (!(await pathExists(PATHS.ffmpeg))) {
-    throw new VideoToolError("内置 ffmpeg 不存在", "FFMPEG_MISSING", 503);
-  }
-  const [material, workspace] = await Promise.all([resolveWorkspaceMaterial(side), inspectWorkspace()]);
-  const duration = Number(workspace.materials?.[side]?.durationSeconds) || 0;
-  const sourceFingerprint = await fingerprintMaterial(material);
-  const savedSegments = await readManifest(side, "segments");
+  const {segments,fps=0,requestId:token=frameId()} = options;
+  const requestHash = checksum([side,segments,fps,options.sourceSha256,options.segmentVersion]);
+  const receipt = await frameReceipt(side,token);
+  if (replay(receipt,requestHash)) return {...receipt,token};
+  await checkRoleWrites(side);
+  const {video,fingerprint:sourceFingerprint,manifest:savedSegments} = await checkVersion(side,options);
+  if (!(await pathExists(PATHS.ffmpeg))) throw new VideoToolError("内置 ffmpeg 不存在","FFMPEG_MISSING",503);
+  const material = video.path, duration = Number(video.durationSeconds) || 0;
   if (segments == null && !sameMaterial(savedSegments, sourceFingerprint)) {
     throw new VideoToolError("分段清单属于其他素材，请重新保存", "VIDEO_SOURCE_CHANGED", 409);
   }
+  await requireStepSpace(side+".extract_frames");
   const requested = segments ?? savedSegments.segments;
   const selected = normalizeSegments(requested, duration).filter((segment) => segment.selected);
   if (!selected.length) throw new VideoToolError("至少选择一个分段", "SEGMENTS_EMPTY");
   const safeFps = Number(fps) === 0 ? 0 : Math.min(Math.max(Number(fps) || 0, 1), 60);
-  const token = `${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}-${randomBytes(5).toString("hex")}`;
   const root = videoRoot();
   const staging = assertWithin(root, path.join(root, "staging", `${side}-${token}`), "提帧暂存目录");
-  const frameRoot = path.join(PATHS.workspaceRoot, `data_${side}`);
-  const archive = assertWithin(PATHS.archiveRoot, path.join(PATHS.archiveRoot, "frames", side, token), "帧归档目录");
-  await mkdir(staging, { recursive: true });
-  const movedExisting = [];
-  const installed = [];
+  await checkedDirectory(path.dirname(staging),true);
+  await mkdir(staging);
   try {
     // The native extractor records the decoded integer PTS and real source
     // frame index. Drop-only sampling does not manufacture CFR duplicates.
@@ -295,90 +311,67 @@ export async function extractVideoSegments(side, { segments, fps = 0 } = {}) {
         || (await fingerprintMaterial(material)).sha256 !== sourceFingerprint.sha256) {
       throw new VideoToolError("提帧期间素材发生变化", "VIDEO_SOURCE_CHANGED", 409);
     }
+    if (side === "dst") {
+      for (let i = 1; i < timing.frames.length; i++) {
+        const a = timing.frames[i-1], b = timing.frames[i];
+        if (a.sourceFrameIndex >= b.sourceFrameIndex || a.pts >= b.pts)
+          throw new VideoToolError(`DST 第 ${a.segmentIndex+1}、${b.segmentIndex+1} 段的原帧或时间戳冲突，请调整分段`,
+            "SEGMENT_TIMELINE_CONFLICT",409,{segments:[a.segmentIndex+1,b.segmentIndex+1],sourceFrameIndex:b.sourceFrameIndex,pts:b.pts});
+      }
+    }
     const detection = await readManifest(side, "scenes");
     const annotatedTiming = bindSceneCuts(timing, sameMaterial(detection, sourceFingerprint) ? detection : null);
     await writeJsonAtomic(path.join(staging, FRAME_TIMELINE), annotatedTiming);
-    const stagedFiles = (await readdir(staging, { withFileTypes: true }))
-      .filter((entry) => entry.isFile() && (IMAGE_NAME.test(entry.name) || entry.name === FRAME_TIMELINE));
-    if (!stagedFiles.some((entry) => IMAGE_NAME.test(entry.name))) throw new VideoToolError("选定分段没有生成任何帧", "NO_FRAMES_EXTRACTED", 422);
-    await Promise.all([mkdir(frameRoot, { recursive: true }), mkdir(archive, { recursive: true })]);
-    const existing = (await readdir(frameRoot, { withFileTypes: true }))
-      .filter((entry) => entry.isFile() && (IMAGE_NAME.test(entry.name) || entry.name === FRAME_TIMELINE));
-    for (const entry of existing) {
-      await rename(path.join(frameRoot, entry.name), path.join(archive, entry.name));
-      movedExisting.push(entry.name);
-    }
-    for (const entry of stagedFiles) {
-      await rename(path.join(staging, entry.name), path.join(frameRoot, entry.name));
-      installed.push(entry.name);
-    }
-    await rm(staging, { recursive: true, force: true });
-    return {
-      side,
-      token,
-      segmentCount: selected.length,
-      frameCount: installed.filter((name) => IMAGE_NAME.test(name)).length,
-      archivedFrameCount: movedExisting.filter((name) => IMAGE_NAME.test(name)).length,
-      recoverableArchive: archive,
-      fps: safeFps,
-      timingManifest: FRAME_TIMELINE,
-      imageFormat: "png",
-      sceneDetectionApplied: annotatedTiming.sceneDetectionApplied,
-    };
+    await requireStepSpace(side+".extract_frames");
+    const result = await installFrames(side,staging,token,true,requestHash,()=>checkVersion(side,options));
+    return {side,token,segmentCount:selected.length,...result,fps:safeFps,timingManifest:FRAME_TIMELINE,
+      imageFormat:"png",sceneDetectionApplied:annotatedTiming.sceneDetectionApplied};
   } catch (error) {
-    if (error.code === "HELPER_STOP_UNCONFIRMED") {
+    if (["HELPER_STOP_UNCONFIRMED","FRAME_RECOVERY_REQUIRED"].includes(error.code))
       error.details = { ...error.details, retainedStaging: staging };
-      throw error;
-    }
-    for (const name of installed) {
-      const target = path.join(frameRoot, name);
-      if (await pathExists(target)) await rename(target, path.join(staging, name));
-    }
-    for (const name of movedExisting) {
-      const source = path.join(archive, name);
-      if (await pathExists(source)) await rename(source, path.join(frameRoot, name));
-    }
-    await rm(staging, { recursive: true, force: true });
+    else await rm(staging,{recursive:true,force:true}).catch(()=>{});
     throw error;
   }
 }
 
-export async function restoreFrameArchive(side, token) {
+async function installFrames(side,source,token,extract,requestHash,verify) {
+  return withAlignedMutation(side,async()=>{
+    const incoming = await frameFiles(source);
+    const count = names => names.filter(name=>IMAGE_NAME.test(name)).length;
+    if (!count(incoming)) throw new VideoToolError("帧归档为空","FRAME_ARCHIVE_EMPTY",409);
+    const record = path.join(source,archiveOrigin);
+    const prior = await readRecord(record);
+    if (extract ? Boolean(prior) : !await archiveReady(side,path.basename(source),prior,incoming)) conflict();
+    const timing = incoming.includes(FRAME_TIMELINE) && await readJson(path.join(source,FRAME_TIMELINE));
+    // Older archives may have no original timing evidence. Restore them only
+    // as unverified, without assigning the current video's provenance.
+    const digest = timing && (extract || timing.kind || timing.schemaVersion)
+      ? await verifyFrameSet(side,source,(await findMaterial(side))?.path) : null;
+    if ((extract && !digest) || (prior?.timelineSha256 && prior.timelineSha256 !== digest))
+      throw new VideoToolError("帧时间清单与原帧或视频不一致，请重新提帧","FRAME_TIMELINE_INVALID",409);
+    const directory = path.join(PATHS.workspaceRoot,"data_"+side);
+    await checkedDirectory(directory,true);
+    const current = await frameFiles(directory);
+    const key = "origin-"+side+"Frames.json";
+    const stamp = await projectStamp();
+    await rememberLegacy(stamp);
+    const origin = await readState(key);
+    const oldTimeline = current.includes(FRAME_TIMELINE) && await readJson(path.join(directory,FRAME_TIMELINE));
+    const timelineSha256 = oldTimeline?.kind === "extracted-frames" ? await sha256File(path.join(directory,FRAME_TIMELINE)) : null;
+    const verified = digest && (extract || prior?.timelineSha256 === digest);
+    return publishFrames({side,id:token,sourceToken:extract ? null : path.basename(source),
+      origin,timelineSha256,digest:verified ? digest : null,prior,requestHash,verify});
+  });
+}
+
+export async function restoreFrameArchive(side, token, {requestId:undoToken=frameId()}={}) {
   assertSide(side);
-  if (!ARCHIVE_TOKEN.test(token)) throw new VideoToolError("帧归档令牌无效", "FRAME_ARCHIVE_INVALID");
-  const archiveRoot = path.join(PATHS.archiveRoot, "frames", side);
-  const source = assertWithin(archiveRoot, path.join(archiveRoot, token), "帧归档");
-  if (!(await pathExists(source))) throw new VideoToolError("帧归档不存在", "FRAME_ARCHIVE_MISSING", 404);
-  const archived = (await readdir(source, { withFileTypes: true }))
-    .filter((entry) => entry.isFile() && (IMAGE_NAME.test(entry.name) || entry.name === FRAME_TIMELINE));
-  if (!archived.some((entry) => IMAGE_NAME.test(entry.name))) throw new VideoToolError("帧归档为空", "FRAME_ARCHIVE_EMPTY", 409);
-  const frameRoot = path.join(PATHS.workspaceRoot, `data_${side}`);
-  const undoToken = `${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}-${randomBytes(5).toString("hex")}`;
-  const undo = assertWithin(archiveRoot, path.join(archiveRoot, undoToken), "当前帧撤销归档");
-  await Promise.all([mkdir(frameRoot, { recursive: true }), mkdir(undo, { recursive: true })]);
-  const current = (await readdir(frameRoot, { withFileTypes: true }))
-    .filter((entry) => entry.isFile() && (IMAGE_NAME.test(entry.name) || entry.name === FRAME_TIMELINE));
-  const movedCurrent = [];
-  const restored = [];
-  try {
-    for (const entry of current) {
-      await rename(path.join(frameRoot, entry.name), path.join(undo, entry.name));
-      movedCurrent.push(entry.name);
-    }
-    for (const entry of archived) {
-      await rename(path.join(source, entry.name), path.join(frameRoot, entry.name));
-      restored.push(entry.name);
-    }
-    return { side, token, restoredFrameCount: restored.filter((name) => IMAGE_NAME.test(name)).length, undoToken, recoverable: true };
-  } catch (error) {
-    for (const name of restored) {
-      const target = path.join(frameRoot, name);
-      if (await pathExists(target)) await rename(target, path.join(source, name));
-    }
-    for (const name of movedCurrent) {
-      const backup = path.join(undo, name);
-      if (await pathExists(backup)) await rename(backup, path.join(frameRoot, name));
-    }
-    throw error;
-  }
+  if (typeof token!=="string" || !ARCHIVE_TOKEN.test(token)) throw new VideoToolError("帧归档令牌无效", "FRAME_ARCHIVE_INVALID");
+  const source = path.join(PATHS.archiveRoot,"frames",side,token);
+  const requestHash = checksum([side,token]);
+  const receipt = await frameReceipt(side,undoToken);
+  if (!await checkedDirectory(source)) throw new VideoToolError("帧归档不存在", "FRAME_ARCHIVE_MISSING",404);
+  const {frameCount,originVerified} = replay(receipt,requestHash) ? receipt :
+    await installFrames(side,source,undoToken,false,requestHash);
+  return {side,token,restoredFrameCount:frameCount,undoToken,recoverable:true,originVerified};
 }

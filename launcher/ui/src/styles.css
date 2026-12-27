@@ -70,6 +70,19 @@ p { margin: 0; }
   grid-template-rows: 46px minmax(0, 1fr) auto;
 }
 
+.launcher-loading {
+  display: grid;
+  padding: 24px;
+  gap: 16px;
+  align-content: center;
+  justify-items: center;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.launcher-loading .primary-action { margin: 0; }
+.launcher-refresh { padding: 8px 16px; color: var(--amber); font-size: 12px; }
+.install-setting--mirror select { color-scheme: dark; }
+
 .titlebar {
   display: flex;
   align-items: center;
@@ -253,6 +266,11 @@ p { margin: 0; }
 }
 
 .install-main__intro { padding: 0 4px 3px; }
+.install-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; justify-content: space-between; }
+.package-features { display: grid; gap: 8px; margin: 0; }
+.package-features > div { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 10px; }
+.package-features dt { color: var(--text); font-weight: 600; }
+.package-features dd { margin: 0; }
 .eyebrow { display: none; }
 
 .install-main__intro h1 {
@@ -713,7 +731,7 @@ p { margin: 0; }
   .step-rail__item { padding-inline: 8px; }
   .brand-mark--large { left: 18px; width: 150px; height: 150px; }
   .runtime-row { grid-template-columns: minmax(150px, 1.05fr) minmax(112px, 0.8fr) minmax(110px, 0.7fr) minmax(150px, 1fr); gap: 8px; }
-  .install-setting--mirror { display: none; }
+  .install-setting--network { display: none; }
 }
 
 @media (max-height: 670px) {

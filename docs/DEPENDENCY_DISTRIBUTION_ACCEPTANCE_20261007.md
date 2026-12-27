@@ -1,5 +1,7 @@
 # 依赖、项目环境、Qt 与本地发行验收
 
+> 此页保留 2026-10-07 的验收数据与当时的依赖数量。当前安装请参照[运行环境说明](../launcher/runtime-README.md)。以下命令中的尖括号内容需换成自己的实际路径。
+
 本次实现生产依赖分层、完整传递依赖哈希锁、模型资源安装与独立离线验收。原项目 `.venv` 没有安装、卸载或升级包；原素材、训练 checkpoint、活动项目注册表及正在运行的服务没有被本项工作修改。维护工具、受控资源和独立测试环境的写入均在项目目录内。
 
 ## 固定依赖
@@ -19,9 +21,9 @@
 便携包只含 production 的 61 个包；其中没有 BasicSR，不能直接运行 Mamba/Real 修复。现有工作站环境和独立 optional 环境的通过记录，不等于便携 production 已包含 optional 配置。若要在新的源码/便携树启用可选修复和场景算法，先关闭该树的服务和任务，指定已验证轮子目录，依次显式安装 restoration、scene，再安装同一资源包的三组配置（这些命令只作用于所选新树）：
 
 ```powershell
-.\.venv\Scripts\python.exe tools/runtime-dependencies.py install --directory <verified-wheelhouse> --profile restoration
-.\.venv\Scripts\python.exe tools/runtime-dependencies.py install --directory <verified-wheelhouse> --profile scene
-.\.venv\Scripts\python.exe tools/prepare-production-vision.py install-pack --profiles production restoration scene --output <verified-resource-pack.zip>
+.\.venv\Scripts\python.exe tools/runtime-dependencies.py install --directory '<verified-wheelhouse>' --profile restoration
+.\.venv\Scripts\python.exe tools/runtime-dependencies.py install --directory '<verified-wheelhouse>' --profile scene
+.\.venv\Scripts\python.exe tools/prepare-production-vision.py install-pack --profiles production restoration scene --output '<verified-resource-pack.zip>'
 ```
 
 上述两个依赖配置的联集为 80 包。独立新 optional venv 实测两个模型完整上下文 FP32 严格加载、16×16 功能推理及三算法真实媒体检测；这是固定模型的离线可用性验收，视觉评分另见人脸修复/Scene 盲评报告。
@@ -45,7 +47,7 @@ SwinIR 只保留现有源帧链；aligned/ME 合成的人脸增强按本轮用�
 完整本地资源包 `.launcher-install/locked-runtime-20261007/vision-all-upgrades-local-review-v2.zip` 含九组、85 个文件，SHA256 `1289f50828845aacef5d8052d25a192d423de99b6638cd925dc115f5f2d3daa3`，`publicDistribution=false`。同一份包可在新项目树内显式离线安装：
 
 ```powershell
-python tools/prepare-production-vision.py install-pack --profiles production restoration scene --output <verified-resource-pack.zip>
+python tools/prepare-production-vision.py install-pack --profiles production restoration scene --output '<verified-resource-pack.zip>'
 ```
 
 generic XSeg 仍采用 `release/generic-xseg.json` 的原始发行权重、元数据、许可证和来源摘要；源码及便携包都会逐项锁定、验证并包含，不使用随机或 QA checkpoint 替代。

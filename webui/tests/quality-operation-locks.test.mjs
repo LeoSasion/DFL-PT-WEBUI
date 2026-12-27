@@ -180,3 +180,28 @@ test("an unconfirmed Best Faceset helper stop retains the exclusive reservation"
     await assert.rejects(server.startOperation({ kind: "best-faceset-publish", side: "src" }), error => error.code === "HELPER_STOP_UNCONFIRMED");
   } finally { server.qualityOperationReservation = null; }
 });
+
+test("mask publication crosses a non-cancellable commit point and shutdown waits for its receipt", {skip:!isolated,timeout:12000}, async t=>{
+  const publishing=deferred(), finish=deferred();
+  const {server,operationManager}=await harness(t,{cleanup:finish.resolve,
+    runner: async ({signal,beginCommit})=>{
+      beginCommit();
+      publishing.resolve();
+      await finish.promise;
+      assert.equal(signal.aborted,false);
+      return {published:true};
+    }});
+  const op=await server.startOperation({kind:"mask-publish",side:"dst"});
+  await publishing.promise;
+  const late=await operationManager.cancel(op.id);
+  assert.equal(late.cancellable,false);
+  let stopped=false;
+  const closing=server.stop().then(()=>{stopped=true;});
+  await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal(stopped,false);
+  finish.resolve();
+  await closing;
+  const final=await operationManager.wait(op.id);
+  assert.equal(final.status,"succeeded");
+  assert.deepEqual(final.result,{published:true});
+});

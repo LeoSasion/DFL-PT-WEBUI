@@ -11,7 +11,6 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from tempfile import mkdtemp
 
 import cv2
 import numpy as np
@@ -20,6 +19,7 @@ import torch
 from .config import MEConfig
 from .batch_timing import training_telemetry
 from .checkpoint_backup import create_backup
+from .checkpoint_publication import generation, publish_checkpoint, read_metadata
 from .data import AlignedDataset, read_aligned, require_distinct_facesets
 from .engine import MEEngine
 from .loss_console import LossConsole
@@ -29,38 +29,6 @@ from .loss_history import HISTORY_FILE, reconcile_history
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
-
-
-def _publish_tae(checkpoint, write, metadata):
-    """A failed metadata replace must leave the previous checkpoint usable."""
-    rollback = Path(mkdtemp(prefix='.previous-', dir=checkpoint.parent))
-    previous = rollback / checkpoint.name
-    retain = False
-    try:
-        if checkpoint.exists():
-            try:
-                os.link(checkpoint, previous)
-            except OSError:
-                from .checkpoint_backup import _durable_copy
-                _durable_copy(checkpoint, previous)
-        write()
-        try:
-            atomic_json(checkpoint.parent / 'metadata.json', metadata)
-        except BaseException:
-            if previous.exists():
-                try:
-                    os.replace(previous, checkpoint)
-                except OSError as error:
-                    # Leave an independently accessible recovery copy.
-                    retain = True
-                    raise RuntimeError(f'Could not restore prior checkpoint at {previous}') from error
-            else:
-                checkpoint.unlink(missing_ok=True)
-            raise
-    finally:
-        if not retain:
-            previous.unlink(missing_ok=True)
-            rollback.rmdir()
 
 
 def atomic_json(path, value):
@@ -412,6 +380,7 @@ def _train_web(args):
     directory = Path(args.model).resolve()
     if (directory / 'tae.pt').exists():
         raise ValueError('Select a separate ME model directory; this directory contains a TAE checkpoint')
+    initial_generation = generation(directory / 'me.pt')
     engine = load_training_engine(args)
     if not getattr(args, 'debug_samples', False):
         # Validate the final resume configuration before touching history or saving.
@@ -442,7 +411,7 @@ def _train_web(args):
             from .replay import HardSampleReplay
             engine.replay = HardSampleReplay(engine.config.retraining_capacity)
         pair = PairDataLoader(source_data, destination_data)
-        _run_training(args, engine, name, directory, pair, heartbeat)
+        _run_training(args, engine, name, directory, pair, heartbeat, initial_generation=initial_generation)
         completed = True
     finally:
         try:
@@ -457,10 +426,13 @@ def _train_web(args):
 
 
 def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc=None,
-                  save_interval_seconds=None, save_on_start=True, on_prepared=None):
+                  save_interval_seconds=None, save_on_start=True, on_prepared=None, initial_generation=None):
     model_class = getattr(engine, 'model_class', 'ME')
-    checkpoint_name = getattr(engine, 'checkpoint_name', 'me.pt')
+    checkpoint_name = getattr(engine, 'checkpoint_name', model_class.lower() + '.pt')
     checkpoint = directory / checkpoint_name
+    previous = generation(checkpoint)
+    if initial_generation is not None and previous != initial_generation:
+        raise ValueError('Checkpoint changed while preparing training')
     max_minutes = getattr(args, 'max_minutes', 0)
     now = time.monotonic()
     deadline = now + max_minutes * 60 if max_minutes else None
@@ -499,8 +471,9 @@ def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc
             metadata_path = directory / 'metadata.json'
             metadata = {}
             if metadata_path.is_file():
-                metadata = json.loads(metadata_path.read_text(encoding='utf-8-sig'))
-                if not isinstance(metadata, dict) or metadata.get('checkpoint', checkpoint_name) != checkpoint_name:
+                _, metadata = read_metadata(metadata_path)
+                if (not isinstance(metadata, dict) or metadata.get('checkpoint', checkpoint_name) != checkpoint_name
+                        or metadata.get('iteration', engine.iteration) != engine.iteration):
                     raise ValueError('Inconsistent checkpoint metadata')
                 history_start = metadata.get('historyFirstIteration', 1)
             if not history_path.exists() and engine.iteration:
@@ -542,15 +515,12 @@ def _run_training(args, engine, name, directory, pair, heartbeat, *, stop_at_utc
                 historyFirstIteration=history_start,
                 config=engine.config.to_dict(), checkpoint=checkpoint_name,
                 **(engine.metadata() if hasattr(engine, 'metadata') else {}))
-            write = engine.prepare_save(checkpoint, state) if background else lambda: engine.save(checkpoint, state)
+            write = engine.prepare_save(checkpoint, state) if background else lambda path: engine.save(path, state)
 
             def commit():
+                nonlocal previous
                 metadata['savedAt'] = utc_now()
-                if model_class == 'TAE' and hasattr(engine, 'prepare_save'):
-                    _publish_tae(checkpoint, write, metadata)
-                else:
-                    write()
-                    atomic_json(directory / 'metadata.json', metadata)
+                previous = publish_checkpoint(checkpoint, write, metadata, previous)
                 heartbeat.update(savedAt=metadata['savedAt'], savedIteration=iteration,
                                  lastSaveSeconds=time.perf_counter() - started)
                 print(f'[{model_class} saved] iteration={iteration} checkpoint={checkpoint}', flush=True)

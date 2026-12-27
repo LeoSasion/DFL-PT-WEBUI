@@ -25,7 +25,7 @@ async function fixture(t) {
 test("startup and project manager reject the same corrupt or unregistered identities without writing", async t => {
   const { root, registry, paths } = await fixture(t);
   const manager = new ProjectManager({ registryFile: registry });
-  const invalid = ["{broken", { activeId: "missing", projects: [{ id: "default" }] },
+  const invalid = ["{broken", { activeId: "nul", projects: [{ id: "nul" }] }, { activeId: "missing", projects: [{ id: "default" }] },
     { activeId: "../outside", projects: [{ id: "default" }] },
     { activeId: "default", projects: [{ id: "default" }, { id: "default" }] },
     { activeId: "default", projects: [{ id: "default" }, null] }];
@@ -42,8 +42,9 @@ test("startup and project manager reject the same corrupt or unregistered identi
 });
 
 test("first launch defaults only for a missing registry; valid BOM registries retain their registered identity", async t => {
-  const { registry, paths } = await fixture(t);
+  const { root, registry, paths } = await fixture(t);
   assert.equal((await import(`${paths}?missing`)).PATHS.activeProject.id, "default");
+  await mkdir(path.join(root, "workspaces/interview"), {recursive:true});
   await writeFile(registry, '\uFEFF' + JSON.stringify({ activeId: "interview", projects: [{ id: "interview", name: "访谈" }] }));
   const current = (await import(`${paths}?valid`)).PATHS;
   assert.equal(current.activeProject.id, "interview");
@@ -69,4 +70,18 @@ test("a redirected workspaces ancestor is rejected even when the selected projec
   await symlink(outside, path.join(root, "workspaces"), process.platform === "win32" ? "junction" : "dir");
   await writeFile(registry, JSON.stringify({ activeId: "interview", projects: [{ id: "interview" }] }));
   await assert.rejects(import(`${paths}?redirected`), { code: "PROJECT_WORKSPACE_UNSAFE" });
+});
+
+test("registered roots missing at startup fail closed in WebUI and BAT without silently initializing an empty project", async t => {
+  const { root, registry, paths } = await fixture(t);
+  const python = process.env.DFLSN_TEST_PYTHON ?? path.join(repository, ".venv/Scripts/python.exe");
+  for (const id of ["interview","default"]) {
+    const original = JSON.stringify({activeId:id, projects:[{id}]});
+    await writeFile(registry,original);
+    await assert.rejects(import(`${paths}?case=${id}`),{code:"PROJECT_WORKSPACE_MISSING"});
+    const resolved = spawnSync(python, ["-B",path.join(repository,"launcher/resolve-active-project.py"),"--root",root],{encoding:"utf8"});
+    assert.equal(resolved.status,2);
+    assert.match(resolved.stderr,/project directory missing/i);
+    assert.equal(await readFile(registry,"utf8"),original);
+  }
 });

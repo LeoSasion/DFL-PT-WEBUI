@@ -1,8 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { filterJobs, jobRecoveryHint, jobReviewTarget, jobSettings, matchingArchives, queueGroup, restoredOutput, reusableParameters, videoSelectionIssue } from "../src/domain/desk-review.js";
+import { createJobFilter, filterJobs, jobRecoveryHint, jobReviewTarget, jobSettings, matchingArchives, queueGroup, restoredOutput, reusableParameters, videoSelectionIssue } from "../src/domain/desk-review.js";
 import { buildCommand, getCommandDefinition, validateCommandParameters } from "../server/command-registry.mjs";
 import { createTaskConfiguration } from "../src/domain/task-configuration.js";
+
+test("queue search reuses immutable rows, invalidates changed records and isolates languages", () => {
+  let translated = 0;
+  const select = createJobFilter(() => { translated++; return "localized"; });
+  const jobs = [{ id: "1", state: "running" }, { id: "2", state: "failed" }];
+  assert.equal(select(jobs, "all", "").matched.length, 2);
+  assert.equal(translated, 0);
+  assert.equal(select(jobs, "all", "localized").matched.length, 2);
+  assert.equal(select(jobs, "attention", "failed").matched.length, 1);
+  assert.equal(translated, 2);
+  assert.equal(select([jobs[0], { ...jobs[1], state: "running" }], "all", "failed").matched.length, 0);
+  assert.equal(translated, 3);
+  select.release();
+  assert.equal(select(jobs, "all", "").matched, jobs);
+  assert.equal(select(jobs, "all", "localized").matched.length, 2);
+  assert.equal(translated, 5);
+  assert.equal(createJobFilter(() => "其他")(jobs, "all", "localized").matched.length, 0);
+});
 
 test("restored face jobs expose their own output and cannot open the original aligned dataset", () => {
   for (const side of ["src", "dst"]) {

@@ -1,3 +1,6 @@
+/* The workspace, review tools and delivery pages all render .desk-line. */
+@import "./project-desk.css";
+
 .project-switch-button { display:flex; max-width:100%; align-items:center; gap:8px; padding:0; border:0; background:transparent; color:inherit; font:inherit; cursor:pointer; text-align:left; }
 .project-switch-button span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .project-switch-button svg { flex:none; }
@@ -69,13 +72,20 @@
 .background-result-card span { font-size:12px; color:#a0b5aa; }
 .background-result-card .button { white-space:nowrap; font-size:12px; min-height:32px; }
 .main-surface:has(.background-results-inline) { --console-dock-height:100px; --console-dock-min-height:288px; }
-.console-dock-slot:has(.background-results-inline) { display:grid; grid-template-rows:36px minmax(0,1fr); gap:6px; }
+.console-dock-slot:has(.background-results-inline) { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:36px minmax(0,1fr); gap:6px; }
+.background-results-slot { min-width:0; }
 .background-results-slot:empty { display:none; }
 .background-results-inline { position:relative; display:flex; align-items:center; justify-content:flex-end; gap:12px; min-width:0; padding:4px 12px; border:1px solid #284638; border-radius:6px; background:#0a1911; color:#b8d1c2; font-size:12px; }
 .background-results-inline > strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-right:auto; }
 .background-results-inline > span, .background-results-inline > button { white-space:nowrap; flex-shrink:0; }
 .background-results-popover { position:absolute; z-index:41; bottom:42px; right:0; width:min(470px,calc(100vw - 32px)); display:grid; gap:8px; max-height:260px; overflow:auto; padding:8px; border:1px solid #345442; border-radius:8px; background:#07110d; box-shadow:0 12px 32px #0008; }
 @media (max-width:700px) { .background-results-inline { gap:8px; } .background-results-inline > span { display:none; } }
+@media (max-width:440px) {
+  .main-surface:has(.background-results-inline) { --console-dock-height:136px; }
+  .background-results-inline { flex-wrap:wrap; justify-content:space-between; gap:0 8px; }
+  .background-results-inline > strong { flex-basis:100%; }
+  .background-results-popover { bottom:calc(100% + 6px); }
+}
 .dataset-layout-controls { flex:0 0 auto; margin:8px 0; color:#a3baac; font-size:12px; }
 .dataset-layout-controls summary { cursor:pointer; }
 .dataset-layout-controls label { display:flex; align-items:center; gap:12px; padding:8px 0; }

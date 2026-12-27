@@ -21,16 +21,13 @@ namespace DflPtWebUi.Launcher
         {
             Dictionary<string, object> version = Read(Path.Combine(root, "release", "version.json"));
             if (version.Count == 0) version = Read(Path.Combine(LauncherPayload.GetPath("bootstrap"), "version.json"));
-            Dictionary<string, object> receipt = Read(Path.Combine(root, "release", "installation.json"));
-            string source = receipt.ContainsKey("sourceCommit") ? Convert.ToString(receipt["sourceCommit"]) : "";
-            bool verified = System.Text.RegularExpressions.Regex.IsMatch(source, "^[0-9a-f]{40}$") && receipt.ContainsKey("archiveSha256")
-                && System.Text.RegularExpressions.Regex.IsMatch(Convert.ToString(receipt["archiveSha256"]), "^[0-9a-f]{64}$");
+            // The fallback cannot verify provenance without the inventory check.
             return new Dictionary<string, object> {
                 {"applicationVersion", version.ContainsKey("version") ? version["version"] : "unknown"},
                 {"launcherVersion", LauncherVersion},
-                {"installationSource", verified && receipt.ContainsKey("installationSource") ? receipt["installationSource"] : "local-source / unverified"},
-                {"sourceCommit", verified ? source : "unverified"},
-                {"archiveSha256", verified ? receipt["archiveSha256"] : null}
+                {"installationSource", "未验证"},
+                {"sourceCommit", "未验证"},
+                {"archiveSha256", null}
             };
         }
         public static object UpgradeTarget()
@@ -39,6 +36,7 @@ namespace DflPtWebUi.Launcher
             return new Dictionary<string, object> {
                 {"applicationVersion", pin.ContainsKey("applicationVersion") ? pin["applicationVersion"] : "unknown"},
                 {"sourceCommit", pin.ContainsKey("sourceCommit") ? pin["sourceCommit"] : "unverified"},
+                {"upgradeFrom", pin.ContainsKey("upgradeFrom") ? pin["upgradeFrom"] : new object[0]},
                 {"archiveSha256", pin.ContainsKey("archiveSha256") ? pin["archiveSha256"] : "unverified"}
             };
         }

@@ -3,20 +3,19 @@ import {
   memo,
   Suspense,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { AppShell, ProjectHeader, WorkflowBar } from "./components/Chrome.jsx";
-import { TaskQueueDialog } from "./components/TaskQueue.jsx";
 import "./components/DeskReview.css";
-import { ToolFinder } from "./components/ToolFinder.jsx";
 import "./components/ToolNavigation.css";
 import { ConsoleDock } from "./components/ConsoleDock.jsx";
 import { DeferredDialog, StopConfirmDialog, Toast, useDialogFocus } from "./components/Overlays.jsx";
+import { TaskQueueDialog } from "./components/TaskQueue.jsx";
 import { BackgroundOperations } from "./components/BackgroundOperations.jsx";
-import { ProjectSwitchDialog } from "./components/ProjectSwitchDialog.jsx";
 import { WorkbenchGrid } from "./components/TrainingView.jsx";
 import { selectTrainingJob, resolveSavedTrainingModel, modelNavigation, isReadyFaceModel, faceCommandFamily, evaluationContext,
   resolveModelAction, resumeModelParameters } from "./domain/training-context.js";
@@ -33,11 +32,14 @@ import { useWorkspaceRead } from "./runtime/useWorkspaceRead.js";
 import { blockingExport } from "./domain/output-review.js";
 import { useTrainingHistory } from "./runtime/useTrainingHistory.js";
 import { activeJobStates as activeStates, isFailedJob } from "./domain/job-presentation.js";
-import { currentTrainingIteration, getNextWorkflowStep, getUsageReadiness, getWorkflowArtifactState, getTrainingSaveStatus } from "./domain/workflow-readiness.js";
+import { RecoveryAction } from "./components/RecoveryAction.jsx";
+import { jobHoldsWorkspace } from "../shared/task-states.mjs";
+import { currentTrainingIteration, getNextWorkflowStep, getMergeInputIssue, getUsageReadiness, getWorkflowArtifactState, getTrainingSaveStatus, hasCurrentJobOutput, workflowAttention } from "./domain/workflow-readiness.js";
 import { latestWorkflowJob } from "./domain/workflow-job-state.js";
 import { createLocalizedJobSelector } from "./domain/localized-jobs.js";
 import { FirstUseGuide } from "./components/FirstUseGuide.jsx";
 import { ReleaseStrip, useReleaseInfo } from "./components/ReleaseFeedbackPanel.jsx";
+import { usableArtifact } from "../shared/workflow-steps.mjs";
 import { nativeToolDestination } from "./domain/native-tool-links.js";
 
 const pipelineCommandMap = {
@@ -73,16 +75,34 @@ const MergePreviewPanel = lazyNamed(() => import("./components/MergePreviewPanel
 const RoleSelectionView = lazyNamed(() => import("./components/RoleGroupingPanel.jsx"), "RoleSelectionView");
 const NewTaskDialog = lazyNamed(() => import("./components/NewTaskDialog.jsx"), "NewTaskDialog");
 const ProjectPickerDialog = lazyNamed(() => import("./components/ProjectPickerDialog.jsx"), "ProjectPickerDialog");
+const ToolFinder = lazyNamed(() => import("./components/ToolFinder.jsx"), "ToolFinder");
+const ProjectSwitchDialog = lazyNamed(() => import("./components/ProjectSwitchDialog.jsx"), "ProjectSwitchDialog");
 const MemoWorkbenchGrid = memo(WorkbenchGrid);
+
+function RouteContent({ page, children }) {
+  const { t } = useI18n();
+  // Retire the previous tools immediately. Load the next chunk in a transition
+  // so React can commit it as soon as it arrives. Never defer live page props.
+  const readyPage = useDeferredValue(page);
+  const loading = <div className="route-loading-state">
+    <LoadingProgress inline label={t("正在打开工作区…")}
+      detail={t("正在按需加载当前功能，终端任务不会中断")} operationKey={`route:${page}`}/>
+  </div>;
+  return <div className="route-content"><Suspense fallback={loading}>
+    {readyPage === page ? children : loading}
+  </Suspense></div>;
+}
 
 function workspaceTaskReady(taskId, workspace) {
   if (!workspace) return false;
   const readiness = workspace.readiness ?? {};
   const datasets = workspace.datasets ?? {};
   if (taskId === "extract") return Boolean(readiness.frames);
-  if (taskId === "src") return (datasets.srcFaces?.count ?? 0) > 0;
-  if (taskId === "dst") return (datasets.dstFaces?.count ?? 0) > 0;
-  if (taskId === "sort") return Boolean(workspace.roles?.src?.current && workspace.roles?.dst?.current);
+  if (taskId === "src" || taskId === "dst") {
+    const key = taskId + "Faces";
+    return usableArtifact(workspace.lineage, key) && (datasets[key]?.count ?? 0) > 0;
+  }
+  if (taskId === "sort") return Boolean(readiness.faces && workspace.roles?.src?.current && workspace.roles?.dst?.current);
   if (taskId === "xseg") return Boolean(readiness.xseg);
   if (taskId === "me") return workspace.models?.some(isReadyFaceModel) ?? Boolean(readiness.me || readiness.tae);
   if (taskId === "merge") return Boolean(readiness.merged);
@@ -100,6 +120,7 @@ function ModelChoiceDialog({ models, action, state, onPick, onCancel, onRecovery
   return <div className="modal-backdrop" role="presentation">
     <section className="modal-card stop-dialog" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="model-choice-title">
       <h2 id="model-choice-title">{t("请选择要使用的模型")}</h2>
+      {action==="train" && !models.some(isReadyFaceModel) && <p>{t("ME 使用独立的模型权重。TAEQI2.1 需要 tae.pt 基础权重。下一步仅打开配置，不会启动任务。")}</p>}
       {state === "missing" && <p>{t("原模型未找到，请重新选择模型")}</p>}
       {state === "recovery" && <p>{t("上次恢复未完成，请先在工作区重试恢复。")}</p>}
       {choices.length ? <label className="wizard-field"><span>{t("使用模型")}</span>
@@ -164,19 +185,29 @@ export function App() {
   const [modelChoice, setModelChoice] = useState(null);
   const [modelSelection, setModelSelection] = useState(null);
   const [recoveryRequest, setRecoveryRequest] = useState(null);
+  const [deskRequest, setDeskRequest] = useState(null);
+  const [reviewPending, setReviewPending] = useState(false);
+  const [pendingFlow, setPendingFlow] = useState(null);
+  const pendingGeneration = useRef(0);
+  const reportReview = useCallback(value => {
+    pendingGeneration.current++;
+    setReviewPending(value);
+  }, []);
   const [roleSide, setRoleSide] = useState("src");
   const [xsegSide, setXsegSide] = useState("dst");
   const [xsegDirty, setXsegDirty] = useState(false);
   const workspaceScope = runtime.health?.runtime?.current?.workspace;
-  const workspaceRefreshKey = useMemo(
-    () => runtime.jobs.map((job) => `${job.id}:${job.state}:${job.endedAt ?? ""}:${Boolean(job.exitUnconfirmed)}`).join("|"),
-    [runtime.jobs],
-  );
+  const workspaceRefreshKey = runtime.workspaceRevision;
   const inventoryRevision = useMemo(() => ({ workspaceScope, workspaceRefreshKey, service: runtime.serviceState }),
     [workspaceScope, workspaceRefreshKey, runtime.serviceState]);
   const { data: loadedWorkspace, loading: workspaceRefreshing, error: workspaceError, current: inventoryCurrent,
     refresh: refreshWorkspace, accept: setWorkspaceSnapshot } = useWorkspaceRead(runtimeApi.workspace, inventoryRevision);
   const workspaceSnapshot = loadedWorkspace?.root === workspaceScope ? loadedWorkspace : null;
+  const [deliveryChoice,setDeliveryChoice]=useState(null);
+  const deliveryFormat={
+    value:deliveryChoice && deliveryChoice.root===workspaceScope ? deliveryChoice.value : "encode.mp4",
+    select:value=>setDeliveryChoice({root:workspaceScope,value}),
+  };
   const [datasetFocus, setDatasetFocus] = useState(null);
   const [queueReview, setQueueReview] = useState(null);
   const [xsegFocus, setXsegFocus] = useState(null);
@@ -208,7 +239,7 @@ export function App() {
   );
   const selectLocalizedJobs = useMemo(createLocalizedJobSelector, []);
   const jobs = useMemo(() => selectLocalizedJobs(runtime.jobs, commandById), [commandById, runtime.jobs, selectLocalizedJobs]);
-  const exportJob = blockingExport(jobs);
+  const exportJob = useMemo(() => blockingExport(jobs), [jobs]);
   const selectedJob = useMemo(
     () => jobs.find((job) => job.id === runtime.selectedJobId) ?? null,
     [jobs, runtime.selectedJobId],
@@ -308,13 +339,15 @@ export function App() {
       return { ...task, state: "waiting", time: t("发布待恢复") };
     }
     const commandIds = pipelineCommandMap[task.id] ?? [];
-    const matchingJobs = jobs.filter((candidate) => commandIds.includes(candidate.commandId));
     const latestJobs = task.id === "me" ? [trainingJob].filter(Boolean)
       : task.id === "merge" || task.id === "export" ? [latestWorkflowJob(jobs, commandIds)].filter(Boolean) : commandIds
-      .map((commandId) => matchingJobs.find((candidate) => candidate.commandId === commandId))
+      .map((commandId) => jobs.find((candidate) => candidate.commandId === commandId))
       .filter(Boolean);
     const latestStates = latestJobs.map((candidate) => candidate.state);
     const job = latestJobs.find((candidate) => activeStates.has(candidate.state)) ?? latestJobs[0];
+    if (task.id === "me" && workspaceSnapshot?.pendingSaves?.length && !activeStates.has(job?.state)) {
+      return { ...task, state: "unconfirmed", time: t("核对未完成的模型保存") };
+    }
     const artifactReady = task.id === "me" && navigation.state !== "ambiguous"
       ? Boolean(savedTrainingModel) : workspaceTaskReady(task.id, workspaceSnapshot);
     if (!job) {
@@ -324,28 +357,30 @@ export function App() {
         : task.id === "xseg" ? { ...task, time:t("可选") }
         : task;
     }
-    const requiredStates = commandIds.map((commandId) => (
-      latestJobs.find((candidate) => candidate.commandId === commandId)?.state
-    ));
     const isActive = latestStates.some((state) => activeStates.has(state));
+    const needsReview = latestJobs.some(candidate => candidate.state === "succeeded"
+      && !hasCurrentJobOutput(candidate, workspaceSnapshot));
     const isAlternativeGroup = task.id === "export" || task.id === "merge";
-    const isComplete = task.id !== "me" && (task.id !== "sort" && (isAlternativeGroup
-      ? latestStates.some((state) => state === "succeeded")
-      : requiredStates.every((state) => state === "succeeded")));
-    const hasPartialSuccess = latestStates.some((state) => state === "succeeded");
+    const isComplete = !["me", "sort"].includes(task.id)
+      && (isAlternativeGroup || latestJobs.length === commandIds.length)
+      && latestJobs.every(candidate => hasCurrentJobOutput(candidate, workspaceSnapshot));
+    const hasPartialSuccess = latestStates.includes("succeeded");
     const failedJob = latestJobs.find(isFailedJob);
     const saveStatus = task.id === "me" ? getTrainingSaveStatus(job, resolveSavedTrainingModel(workspaceSnapshot?.models, job)) : null;
     const saveUnconfirmed = saveStatus?.saveState === "unconfirmed";
+    const exitUnconfirmed = latestJobs.some(candidate => candidate.exitUnconfirmed);
     const currentComplete = isComplete || saveStatus?.saveState === "confirmed";
     return {
       ...task,
-      state: isActive ? "active" : saveUnconfirmed ? "unconfirmed" : failedJob ? "failed" : currentComplete ? "done" : artifactReady ? "available" : "waiting",
+      state: isActive ? "active" : exitUnconfirmed || saveUnconfirmed ? "unconfirmed" : failedJob ? "failed" : currentComplete ? "done" : artifactReady ? "available" : "waiting",
       time: isActive
         ? job.state === "waiting_input" ? t("等待输入") : t("运行中")
+        : exitUnconfirmed ? t("退出未确认")
         : saveUnconfirmed ? t("已有历史检查点；最近保存未确认")
         : failedJob ? t("最近任务失败；已有产物另行检查")
         : currentComplete
           ? t(task.id === "me" ? "本次保存与退出已确认" : "最近任务已完成")
+        : needsReview ? t("历史任务已完成，请核对当前产物")
         : artifactReady ? t("检测到已有产物；最近任务未确认完成")
           : failedJob?.state === "orphaned"
             ? t("连接已丢失")
@@ -361,6 +396,8 @@ export function App() {
     const stateFor = (commandId, artifactReady = false) => {
       const job = pipelineCommandMap.me.includes(commandId) ? trainingJob : jobs.find((candidate) => candidate.commandId === commandId);
       if (!job) return artifactReady ? "available" : "waiting";
+      if (job.exitUnconfirmed) return "unconfirmed";
+      if (job.state === "waiting_input") return "input";
       if (activeStates.has(job.state)) return "active";
       if (["train.me", "train.tae"].includes(commandId)) {
         const save = getTrainingSaveStatus(job, resolveSavedTrainingModel(workspaceSnapshot?.models, job));
@@ -368,33 +405,39 @@ export function App() {
         if (save.saveState === "confirmed") return "done";
       }
       if (isFailedJob(job)) return "failed";
-      if (!["train.me", "train.tae"].includes(commandId) && job.state === "succeeded") return "done";
+      if (!["train.me", "train.tae"].includes(commandId) && hasCurrentJobOutput(job, workspaceSnapshot)) return "done";
       if (artifactReady) return "available";
       return "waiting";
     };
     const combinedStateFor = (commandIds, artifactReady = false, requiresReview = false) => {
       const states = commandIds.map((commandId) => stateFor(commandId));
-      if (states.includes("active")) return "active";
-      if (states.includes("failed")) return "failed";
-      if (states.includes("unconfirmed")) return "unconfirmed";
+      const attention = workflowAttention(states);
+      if (attention) return attention;
       if (!requiresReview && states.every((state) => state === "done")) return "done";
       if (artifactReady) return requiresReview ? "done" : "available";
       return "waiting";
     };
     const readiness = workspaceSnapshot?.readiness ?? {};
     const artifacts = getWorkflowArtifactState(workspaceSnapshot);
+    const mergeState = stateFor(latestWorkflowJob(jobs, pipelineCommandMap.merge)?.commandId ?? "merge.me", artifacts.exportConfiguredReady);
     const latestEncoding = latestWorkflowJob(jobs, pipelineCommandMap.export);
+    const changed = key => ["stale", "incomplete"].includes(workspaceSnapshot?.lineage?.[key]?.status);
+    const pair = (name, ids) => {
+      const state = combinedStateFor(ids, readiness[name.toLowerCase()]);
+      return state === "waiting" && ["src","dst"].some(side => changed(side + name)) ? "review" : state;
+    };
     const cleanState = combinedStateFor(["src.sort_faces", "dst.sort_faces"], workspaceTaskReady("sort", workspaceSnapshot), true);
     return {
       material: readiness.materials ? "done" : "waiting",
-      frames: combinedStateFor(["src.extract_frames", "dst.extract_frames"], readiness.frames),
-      faces: combinedStateFor(["src.extract_faces", "dst.extract_faces"], readiness.faces),
-      clean: cleanState === "waiting" && readiness.faces ? "review" : cleanState,
+      frames: pair("Frames", ["src.extract_frames", "dst.extract_frames"]),
+      faces: pair("Faces", ["src.extract_faces", "dst.extract_faces"]),
+      clean: cleanState === "waiting" && (readiness.faces || changed("srcFaces") || changed("dstFaces")) ? "review" : cleanState,
       mask: combinedStateFor(["xseg.train", "xseg.apply_src", "xseg.apply_dst"], readiness.xseg),
-      train: stateFor(trainingJob?.commandId ?? "train.me", Boolean(savedTrainingModel) || navigation.state === "ambiguous"),
+      train: workspaceSnapshot?.pendingSaves?.length && !activeStates.has(trainingJob?.state)
+        ? "unconfirmed" : stateFor(trainingJob?.commandId ?? "train.me", Boolean(savedTrainingModel) || navigation.state === "ambiguous"),
       diagnose: diagnosticSnapshotCount >= 2 ? "done" : "waiting",
-      merge: stateFor(latestWorkflowJob(jobs, pipelineCommandMap.merge)?.commandId ?? "merge.me", artifacts.exportConfiguredReady),
-      encode: exportJob ? (exportJob.exitUnconfirmed ? "unconfirmed" : "active")
+      merge: mergeState === "waiting" && artifacts.partialMerge ? "review" : mergeState,
+      encode: exportJob ? (exportJob.exitUnconfirmed ? "unconfirmed" : exportJob.state === "waiting_input" ? "input" : "active")
         : workspaceSnapshot?.videoDeliveryPending ? "delivery"
         : latestEncoding ? stateFor(latestEncoding.commandId, artifacts.encodedAvailable) : artifacts.encodedAvailable ? "available" : "waiting",
     };
@@ -403,7 +446,16 @@ export function App() {
   const nextWorkflowStep = useMemo(
     () => {
       if (workspaceError) return { label: "重新读取", target: "refresh" };
+      if (!inventoryCurrent) return { label: "读取项目与素材状态", pending: true };
+      const attention = jobs.find(job => job.exitUnconfirmed) ?? jobs.find(job => job.state === "waiting_input");
+      if (attention) return { label: attention.exitUnconfirmed ? "核对任务退出状态" : "查看终端问题", target: "job", id: attention.id };
+      if (pendingFlow) return { label:pendingFlow.id ? "核对原流程" : "流程状态未知，请重新读取", target:"workflow", id:pendingFlow.id };
       if (exportJob) return { label: "查看导出任务", target: "export" };
+      if (reviewPending) return { label: reviewPending === "unknown" ? "待核对事项读取失败，重新检查" : "待核对事项", target: "pending-review" };
+      const processing = jobs.find(job => activeStates.has(job.state) && !pipelineCommandMap.me.includes(job.commandId));
+      if (processing) return { label: "查看任务与终端", target: "job", id: processing.id };
+      if (workspaceSnapshot?.pendingSaves?.length && activeStates.has(trainingJob?.state))
+        return { label: "查看任务与终端", target: "job", id: trainingJob.id };
       return getNextWorkflowStep(
         workspaceSnapshot,
         diagnosticSnapshotCount,
@@ -414,9 +466,10 @@ export function App() {
         ),
         usageReadiness,
         navigation,
+        deliveryFormat.value,
       );
     },
-    [diagnosticSnapshotCount, evaluationJob, usageReadiness, workspaceSnapshot, navigation, workspaceError, exportJob],
+    [deliveryFormat.value, diagnosticSnapshotCount, evaluationJob, usageReadiness, workspaceSnapshot, navigation, workspaceError, exportJob, inventoryCurrent, jobs, reviewPending, pendingFlow, trainingJob],
   );
 
   useEffect(() => {
@@ -429,14 +482,44 @@ export function App() {
     setToolFocus(null);
     setQueueReview(null);
     setDatasetFocus(null);
+    setXsegFocus(null);
+    setNewTaskOpen(false);
+    setTaskDefaults(null);
+    setStopTargetJobId(null);
+    setRevealJob(null);
     setModelSelection(null);
     setModelChoice(null);
     setRecoveryRequest(null);
+    setDeskRequest(null);
+    setReviewPending(false);
+    setPendingFlow(null);
   }, [runtime.health?.runtime?.current?.workspace]);
+
+  // Reconnects and inventory changes can expose an interrupted write from
+  // another client. Leave the first workspace paint independent of this read.
+  const onHome = activeNav === "overview";
+  useEffect(() => {
+    const projectId = runtime.health?.project?.id;
+    if (!workspaceScope || !projectId || !inventoryCurrent || runtime.serviceState !== "online") return;
+    const generation = ++pendingGeneration.current;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await runtimeApi.pendingReview();
+        if (generation !== pendingGeneration.current) return;
+        const keys = ["roles","edits","media","jobs","deliveries","issues",...["materials","frames"].filter(key=>data?.[key]!==undefined)];
+        if (data?.projectId !== projectId || !keys.every(key=>Array.isArray(data[key]))) throw new Error();
+        setPendingFlow(data.workflow ?? null);
+        const rows = keys.flatMap(key=>data[key]);
+        const sides = [...new Set(rows.map(row=>row?.side).filter(side=>side==="src" || side==="dst"))];
+        setReviewPending(rows.length > 0 && {count:rows.length,sides:sides.join(" / ").toUpperCase()});
+      } catch { if (generation === pendingGeneration.current) setReviewPending("unknown"); }
+    }, 200);
+    return () => { pendingGeneration.current++; clearTimeout(timer); };
+  }, [workspaceScope, runtime.health?.project?.id, runtime.serviceState, inventoryCurrent, inventoryRevision, onHome]);
 
   const confirmDiscardXSeg = useCallback(() => {
     if (!xsegDirty) return true;
-    const confirmed = window.confirm(t("当前 XSeg 标注尚未保存，确定放弃修改并继续吗？"));
+    const confirmed = window.confirm(t("当前 XSeg 标注尚未写入 JPG。已暂存的草稿仅限本标签页，确定离开吗？"));
     if (confirmed) setXsegDirty(false);
     return confirmed;
   }, [t, xsegDirty]);
@@ -511,7 +594,12 @@ export function App() {
     }
     if (task.id === "me") setSelectedStage("train");
     if (task.id === "xseg") setSelectedStage("mask");
-    if (task.id === "merge") setSelectedStage("merge");
+    if (task.id === "merge") {
+      setSelectedStage("merge");
+      setActiveNav("merge");
+      setConsoleCollapsed(true);
+      return;
+    }
     if (task.id === "export") setSelectedStage("encode");
     const commandIds = pipelineCommandMap[task.id] ?? [];
     const existing = task.id === "me" ? trainingJob : jobs.find(
@@ -522,7 +610,7 @@ export function App() {
       setConsoleCollapsed(false);
       showToast(t("已切换到任务：{label}", { label: existing.label }));
     } else if (commandIds.length) {
-      openCommand(task.id === "me" ? "train" : task.id === "merge" ? "merge" : commandIds[0]);
+      openCommand(task.id === "me" ? "train" : commandIds[0]);
       showToast(t("「{label}」尚未启动，可从“新建任务”运行", { label: task.label }));
     } else {
       showToast(t("「{label}」将在后续外部窗口整合阶段接入", { label: task.label }), "warning");
@@ -547,48 +635,96 @@ export function App() {
       setTrainingInputs(updated); openCommand("train");
     } catch (error) { showError(error); }
   }, [workspaceScope, openCommand, showError]);
-  const openMergeReview = useCallback(() => { setToolFocus({ tab: "merge", nonce: Date.now() }); setActiveNav("tools"); }, []);
+  const openMergeReview = useCallback(() => {
+    if (!handleNavigate("tools")) return false;
+    setToolFocus({ tab: "merge", nonce: Date.now() });
+    return true;
+  }, [handleNavigate]);
+  const currentRoute = useRef(null);
+  currentRoute.current = { workspaceScope, handleNavigate };
   const openOperationResult = useCallback(async operation => {
-    if (!confirmDiscardXSeg()) return;
     try {
       const current = await runtimeApi.operation(operation.id);
-      if (current.resultTarget?.projectKey !== workspaceScope) throw new Error("项目已切换，请在原项目查看此结果。");
+      if (!workspaceScope || currentRoute.current.workspaceScope !== workspaceScope || current.resultTarget?.projectKey !== workspaceScope)
+        throw new Error("项目已切换，请在原项目查看此结果。");
+      // Ask about the current draft only after the result is available.
+      if (current.kind === "verify-cleaning") {
+        const { side, cleaningId } = current.resultTarget;
+        if (!["src", "dst"].includes(side) || !cleaningId) throw new Error("请重新读取流程状态");
+        if (currentRoute.current.handleNavigate("video")) {
+          setDeskRequest({ root:workspaceScope, cleaning:{ side, cleaningId }, nonce:Date.now() });
+          void refreshWorkspace();
+        }
+        return;
+      }
+      if (["delivery-check", "delivery-preserve"].includes(current.kind)) {
+        if (currentRoute.current.handleNavigate("video"))
+          setDeskRequest({ root:workspaceScope, id:current.id, nonce:Date.now() });
+        return;
+      }
+      if (!currentRoute.current.handleNavigate("tools")) return;
       const tabs = { "asset-audit": "audit", "pose-atlas": "atlas", similarity: "audit", roles: "audit", pack: "metadata", coverage: "extract", "detect-scenes": "video" };
       const tab = tabs[current.kind] ?? "quality";
       setToolFocus({ tab, mode: current.kind === "similarity" ? "similarity" : current.kind === "roles" ? "roles" : current.kind.startsWith("mask-") ? "masks" : "best", side: current.resultTarget.side,
         planId: current.result?.planId ?? current.resultTarget.planId, draftId: current.result?.draftId ?? (current.kind.startsWith("mask-") ? current.result?.id : null), nonce: Date.now() });
-      setActiveNav("tools");
-      navigationTouchedRef.current = true;
-      setConsoleCollapsed(true);
     } catch (error) { showError(error); }
-  }, [workspaceScope, showError, confirmDiscardXSeg]);
+  }, [workspaceScope, showError, refreshWorkspace]);
 
   const openRecovery = useCallback(() => {
     if (!handleNavigate("video")) return;
     setRecoveryRequest({ root: workspaceScope, family: navigation.family,
       name: trainingJob?.parameters?.forceModelName || selection?.name });
   }, [handleNavigate, navigation.family, selection, trainingJob, workspaceScope]);
-  const activateRecommendedAction = useCallback(() => {
-    if (nextWorkflowStep.pending) return;
-    if (nextWorkflowStep.target === "refresh") return void refreshWorkspace();
-    if (nextWorkflowStep.target === "choose-merge") return openCommand("merge");
-    if (nextWorkflowStep.target === "choose-training") return openCommand("train");
-    if (nextWorkflowStep.target === "settings") { setSettingsFocus({ target: "environment", request: Date.now() }); handleNavigate("settings", t("运行时与恢复")); return; }
-    if (nextWorkflowStep.commandId) {
-      openCommand(nextWorkflowStep.commandId);
-      return;
+  const openPendingReview = useCallback(() => {
+    if (workspaceScope && handleNavigate("video"))
+      setDeskRequest({ root: workspaceScope, pending: true, nonce: Date.now() });
+  }, [workspaceScope, handleNavigate]);
+  const openWorkflow = useCallback(id => {
+    if (workspaceScope && handleNavigate("video"))
+      setDeskRequest({ root:workspaceScope, workflow:true, flowId:id, nonce:Date.now() });
+  }, [workspaceScope,handleNavigate]);
+  const activateStep = useCallback(step => {
+    if (step.pending) return;
+    switch (step.target) {
+      case "refresh": return void refreshWorkspace();
+      case "job":
+        selectJob(step.id);
+        setRevealJob({ id: step.id });
+        setConsoleCollapsed(false);
+        return;
+      case "pending-save":
+        if (handleNavigate("video")) setRecoveryRequest({ root: workspaceScope, pendingSave:true });
+        return;
+      case "pending-review": return openPendingReview();
+      case "workflow": return openWorkflow(step.id);
+      case "preview":
+      case "choose-merge": return handleNavigate("merge");
+      case "merge-review": return openMergeReview();
+      case "choose-training": return openCommand("train");
+      case "settings":
+        if (handleNavigate("settings")) setSettingsFocus({ target: "environment", request: Date.now() });
+        return;
+      case "diagnostics":
+      case "export": return handleNavigate(step.target);
+      case "roles":
+        if (handleNavigate("workflow.roles")) { setRoleSide(step.side); setSelectedStage("clean"); }
+        return;
+      default:
+        if (step.commandId) return openCommand(step.commandId);
+        if (navigation.state === "recovery" && step.task === "me") return openRecovery();
+        if (handleNavigate("video") && step.cleaning)
+          setDeskRequest({ root: workspaceScope, cleaning: step.cleaning, nonce: Date.now() });
     }
-    if (nextWorkflowStep.target === "diagnostics") {
-      handleNavigate("diagnostics", t("质量诊断"));
-      return;
-    }
-    if (nextWorkflowStep.target === "export") { handleNavigate("export",t("视频导出")); return; }
-    if (nextWorkflowStep.target === "roles") { handleNavigate("workflow.roles",t("选择人物")); setSelectedStage("clean"); return; }
-    if (navigation.state === "recovery") return openRecovery();
-    handleNavigate("video", t("工作区"));
-  }, [handleNavigate, navigation.state, nextWorkflowStep, openCommand, openRecovery, refreshWorkspace, t]);
+  }, [handleNavigate, navigation.state, openCommand, openMergeReview, openPendingReview, openWorkflow, openRecovery, refreshWorkspace, selectJob, workspaceScope]);
+  const activateRecommendedAction = useCallback(() => activateStep(nextWorkflowStep), [activateStep, nextWorkflowStep]);
+  const mergeIssue = useMemo(() => workspaceError || !inventoryCurrent || reviewPending || nextWorkflowStep.target === "job"
+    ? nextWorkflowStep : getMergeInputIssue(workspaceSnapshot, usageReadiness),
+    [workspaceError, inventoryCurrent, workspaceSnapshot, usageReadiness, nextWorkflowStep, reviewPending]);
+  const openPreview = useCallback(() => mergeIssue ? activateStep(mergeIssue) : handleNavigate("merge"),
+    [activateStep, handleNavigate, mergeIssue]);
   const consoleRecommendedAction = useMemo(() => ({
     label: t(nextWorkflowStep.label),
+    pending: nextWorkflowStep.pending,
     commandId: nextWorkflowStep.commandId,
     modelFamily: navigation.family,
     onActivate: activateRecommendedAction,
@@ -596,6 +732,7 @@ export function App() {
 
   const handleResolvePreflight = useCallback((target) => {
     if (target === "parameters") return;
+    if (target !== "xseg" && !confirmDiscardXSeg()) return;
     setNewTaskOpen(false);
     if (target === "settings") {
       setActiveNav("settings");
@@ -627,17 +764,14 @@ export function App() {
     setSelectedStage(stage);
     setActiveTask(task);
     setConsoleCollapsed(nav !== "overview");
-  }, [showToast, t]);
+  }, [confirmDiscardXSeg, showToast, t]);
 
   const openDatasetSample = useCallback((side, sample) => {
     setDatasetFocus(sample ? { side, sample, nonce: Date.now() } : null);
     setActiveNav(side);
     setConsoleCollapsed(true);
     setSelectedStage("faces");
-    showToast(sample?.name
-      ? t("已在 {side} 数据集中定位 {name}", { side: side.toUpperCase(), name: sample.name })
-      : t("已打开 {side} 数据集", { side: side.toUpperCase() }));
-  }, [showToast, t]);
+  }, []);
   const consumeDatasetFocus = useCallback(() => setDatasetFocus(null), []);
   const openRoles = useCallback((side) => {
     setRoleSide(side); setActiveNav("workflow.roles"); setSelectedStage("clean"); setConsoleCollapsed(true);
@@ -653,6 +787,8 @@ export function App() {
   }, [activeNav, queueReview]);
   const activeReview = queueReview?.nav === activeNav ? queueReview : null;
   const queueProps = {
+    onTerminate: (id, retryId) => control("force-kill", id, retryId),
+    total:runtime.jobTotal, onLoadHistory:runtime.loadHistory,
     jobs, commands, models: inventoryCurrent ? workspaceSnapshot?.models : undefined,
     inventoryLoading: workspaceRefreshing || (!inventoryCurrent && !workspaceError), online: runtime.serviceState === "online",
     onRefresh: () => Promise.all([refreshRuntime({ quiet: true }), refreshWorkspace()]), onLog: openJobLog,
@@ -818,8 +954,8 @@ export function App() {
   }, [openCommand, savedTrainingModel, trainingJob]);
   const modelSummaryAside = useMemo(
     () => <ModelSummaryAside workspace={workspaceSnapshot} trainingJob={trainingJob}
-      savedModel={savedTrainingModel} onSelectModel={selectModel} />,
-    [workspaceSnapshot, trainingJob, savedTrainingModel, selectModel],
+      savedModel={savedTrainingModel} onSelectModel={selectModel} nextStep={nextWorkflowStep} onNext={activateRecommendedAction} />,
+    [workspaceSnapshot, trainingJob, savedTrainingModel, selectModel, nextWorkflowStep, activateRecommendedAction],
   );
   const overviewPipeline = useMemo(() => ({
     activeTask,
@@ -836,7 +972,8 @@ export function App() {
     savedModelState,
     selectedFamily: navigation.family,
     onResume: resumeTraining,
-    onMerge: () => openCommand("merge"),
+    onMerge: openPreview,
+    mergeIssue,
     previewVersion: trainingJob?.previewVersion ?? null,
     manualPreviewRefresh: previewRefresh,
     etaSeconds: trainingMetric?.etaSeconds,
@@ -856,7 +993,7 @@ export function App() {
     latestEvaluationSnapshotId: evaluationJob?.latestEvaluationSnapshotId,
     pendingAction: pendingAction || runtime.serviceState !== "online",
     onSafeStop: () => trainingJob?.id && setStopTargetJobId(trainingJob.id),
-  }), [controlTraining, evaluateTraining, evaluationJob, navigation.family, openCommand, openQualityDiagnostics, pendingAction, previewRefresh, resumeTraining, runtime.serviceState, savedModelState, savedTrainingModel, t, trainingJob, trainingMetric]);
+  }), [controlTraining, evaluateTraining, evaluationJob, navigation.family, openPreview, mergeIssue, openQualityDiagnostics, pendingAction, previewRefresh, resumeTraining, runtime.serviceState, savedModelState, savedTrainingModel, t, trainingJob, trainingMetric]);
   const openModelDirectory = useCallback(() => handleCopyText(`${workspacePath}\\model`, t("模型目录已复制")), [handleCopyText, t, workspacePath]);
   const overviewStatus = useMemo(() => ({
     trainingJob,
@@ -870,14 +1007,19 @@ export function App() {
   const firstUseGuide = <FirstUseGuide readiness={usageReadiness} workspace={workspaceSnapshot}
     project={runtime.health?.project} nextStep={nextWorkflowStep} onNext={activateRecommendedAction}
     onMaterialsPage={activeNav === "video"} onProjects={() => setProjectPickerOpen(true)} />;
+  const roleGuidance = { nextStep: nextWorkflowStep, onNext: activateRecommendedAction, onPendingReview: openPendingReview, reportPending: reportReview };
   let mainContent;
   if (activeNav === "video") {
     mainContent = (
       <WorkspaceView
+        deliveryFormat={deliveryFormat}
         key={runtime.health?.runtime?.current?.workspace}
         guide={firstUseGuide}
         onOpenCommand={openCommand}
         onOpenDataset={openDatasetSample}
+        onRecoveryTool={(tab,side) => {
+          setToolFocus({ tab, side, nonce:Date.now() }); setActiveNav("tools"); setConsoleCollapsed(true);
+        }}
         onOpenOutputs={() => handleNavigate("export")}
         serviceOnline={runtime.serviceState === "online"}
         onError={showError}
@@ -891,6 +1033,9 @@ export function App() {
         selectedModel={savedTrainingModel}
         onSelectModel={selectModel}
         recoveryRequest={recoveryRequest}
+        reportPending={reportReview}
+        deskRequest={deskRequest}
+        onDeskHandled={setDeskRequest}
         onRecoveryHandled={setRecoveryRequest}
       />
     );
@@ -916,7 +1061,7 @@ export function App() {
     );
   } else if (activeNav === "workflow.clean" || activeNav === "workflow.roles") {
     mainContent = (
-      <RoleSelectionView side={roleSide} onSideChange={setRoleSide} workspace={workspaceSnapshot}
+      <RoleSelectionView {...roleGuidance} side={roleSide} onSideChange={setRoleSide} workspace={workspaceSnapshot}
         onOpenCommand={openCommand} onError={showError} onNotice={showToast}
         onNavigateDataset={openDatasetSample} onWorkspaceChange={setWorkspaceSnapshot}/>
     );
@@ -945,7 +1090,10 @@ export function App() {
   } else if (activeNav === "xseg") {
     mainContent = (
       <DatasetView
+        key={JSON.stringify([workspaceScope, "xseg"])}
         side={xsegSide}
+        projectId={runtime.health?.project?.id}
+        onInventoryChange={refreshWorkspace}
         commands={commands}
         jobs={jobs}
         workspace={runtime.serviceState === "online" && !workspaceError ? workspaceSnapshot : null}
@@ -966,7 +1114,7 @@ export function App() {
       <CommandCenterView
         title={t("模型训练")}
         description={t("选择已准备的 PAK / aligned 人脸集，使用 ME 或 TAEQI2.1。TAEQI2.1 始终冻结 Encoder，Decoder 训练范围可选。")}
-        actions={<div className="training-page-actions"><button type="button" className="button secondary" onClick={() => handleNavigate("overview",t("总览"))}>{t("训练预览与曲线")}</button><button type="button" className="button primary" disabled={trainingJob && activeStates.has(trainingJob.state)} onClick={resumeTraining}>{savedTrainingModel ? t("继续训练") : savedModelState === "empty" ? t("新建训练") : t("选择训练模型")}</button></div>}
+        actions={<div className="training-page-actions"><button type="button" className="button secondary" onClick={() => handleNavigate("overview",t("总览"))}>{t("训练预览与曲线")}</button><button type="button" className="button primary" disabled={jobHoldsWorkspace(trainingJob)} onClick={resumeTraining}>{savedTrainingModel ? t("继续训练") : savedModelState === "empty" ? t("新建训练") : t("选择训练模型")}</button></div>}
         commands={commands}
         filter={trainingCommandFilter}
         onOpenCommand={openCommand}
@@ -980,7 +1128,7 @@ export function App() {
         selectedModel={savedTrainingModel}
         onOpenCommand={openCommand}
         workspace={workspaceSnapshot}
-        onOpenMerge={() => openCommand("merge")}
+        onOpenMerge={openPreview} mergeIssue={mergeIssue}
         evaluationJob={evaluationJob}
         refreshKey={evaluationJob?.latestEvaluationSnapshotId}
         onEvaluate={evaluateTraining}
@@ -996,6 +1144,7 @@ export function App() {
       <div className="merge-workflow-page">
       <MergePreviewPanel key={JSON.stringify([workspaceScope, activeReview?.nonce])} initialJobId={activeReview?.previewId}
         workspace={workspaceSnapshot} jobs={jobs} modelFamily={navigation.family}
+        issue={mergeIssue} onResolveIssue={openPreview}
         selectedModel={savedTrainingModel} onOpenCommand={openCommand} onOpenJob={openJobLog} onError={showError}/>
       <CommandCenterView
         title={t("模型应用")}
@@ -1010,6 +1159,7 @@ export function App() {
   } else if (activeNav === "export") {
     mainContent = (
       <ExportView workspace={workspaceSnapshot} commands={commands} jobs={jobs} onOpenCommand={openCommand}
+        deliveryFormat={deliveryFormat}
         online={runtime.serviceState === "online"} refreshing={workspaceRefreshing} workspaceError={workspaceError}
         onRefresh={refreshWorkspace} onOpenMedia={() => handleNavigate("video")} exportJob={exportJob}
         onOpenJob={openJobLog} onError={showError} onNotice={showToast}/>
@@ -1017,6 +1167,7 @@ export function App() {
   } else if (activeNav === "tools") {
     mainContent = (
       <ToolLabView
+        roleGuidance={roleGuidance}
         workspaceKey={workspaceScope}
         onWorkspaceChange={setWorkspaceSnapshot}
         commands={commands}
@@ -1068,7 +1219,14 @@ export function App() {
           onProjectMenu={() => setProjectPickerOpen(true)}
           onMenu={() => handleNavigate("video",t("工作区"))}
         />
-        <ReleaseStrip release={releaseState.release} onOpen={() => { setSettingsFocus({ target: "release", request: Date.now() }); handleNavigate("settings", t("版本与反馈")); }} />
+        <ReleaseStrip release={releaseState.release}
+          datasetStatus={(activeNav === "src" || activeNav === "dst") && runtime.serviceState === "online"
+            ? workflowAttention(Object.values(workflowStates)) ?? "idle" : null}
+          workflow={onHome && pendingFlow} onWorkflow={openWorkflow}
+          attention={activeNav === "overview" && reviewPending}
+          onReview={openPendingReview} onOpen={() => { setSettingsFocus({ target: "release", request: Date.now() }); handleNavigate("settings", t("版本与反馈")); }} />
+        {runtime.lastError?.code === "PROJECT_CHANGED" &&
+          <div className="workspace-read-error" role="alert">{t("项目或服务已变化，请保留草稿并刷新页面核对")}</div>}
         {runtime.serviceState === "loading" ? (
           <LoadingProgress
             className="global-loading-progress"
@@ -1094,20 +1252,8 @@ export function App() {
             onSelectStage={handleStageSelect}
           />
         )}
-        {["workflow.frames", "workflow.faces", "workflow.roles"].includes(activeNav) && firstUseGuide}
-        <div className="route-content"><Suspense
-          fallback={(
-            <div className="route-loading-state">
-              <LoadingProgress
-                label={t("正在打开工作区…")}
-                detail={t("正在按需加载当前功能，终端任务不会中断")}
-                operationKey={`route:${activeNav}`}
-              />
-            </div>
-          )}
-        >
-          {mainContent}
-        </Suspense></div>
+        {["workflow.frames", "workflow.faces", "workflow.roles", "workflow.clean"].includes(activeNav) && firstUseGuide}
+        <RouteContent page={activeNav}>{mainContent}</RouteContent>
         <div className="console-dock-slot">
           <div className="background-results-slot" ref={backgroundResultsTarget} />
           <div className="global-feedback-anchor">
@@ -1130,6 +1276,8 @@ export function App() {
             </div>
           </div>
           <ConsoleDock
+            key={runtime.health?.project?.id}
+            projectId={runtime.health?.project?.id}
             collapsed={consoleCollapsed}
             inlineProgressJobId={activeNav === "overview" ? trainingJob?.id : null}
             onToggle={toggleConsole}
@@ -1137,8 +1285,13 @@ export function App() {
             socketState={runtime.socketState}
             commands={commands}
             jobs={jobs}
+            jobTotal={runtime.jobTotal}
             selectedJob={selectedJob}
             eventStore={runtime.terminalStore}
+            recoveryAction={<RecoveryAction job={selectedJob} store={runtime.terminalStore} onOpen={receiptIds => {
+              if (workspaceScope && handleNavigate("video"))
+                setDeskRequest({ root:workspaceScope, receiptIds, nonce:Date.now() });
+            }} />}
             onSelectJob={selectJob}
             onChooseSession={rememberJobModel}
             onStart={handleStartJob}
@@ -1158,8 +1311,11 @@ export function App() {
           />
         </div>
       </main>
-      {queueOpen && <TaskQueueDialog key={workspaceScope} {...queueProps} onClose={() => setQueueOpen(false)}/>}
-      {finderScope && <ToolFinder commands={commands} online={runtime.serviceState === "online"}
+      {queueOpen && <DeferredDialog label={t("任务队列与恢复")} onClose={() => setQueueOpen(false)}>
+        <TaskQueueDialog key={workspaceScope} {...queueProps} onClose={() => setQueueOpen(false)}/>
+      </DeferredDialog>}
+      {finderScope && <DeferredDialog label={t("搜索工具")} onClose={() => setFinderScope(null)}>
+        <ToolFinder commands={commands} online={runtime.serviceState === "online"}
         datasetSide={finderScope === "all" ? null : finderScope}
         onClose={() => setFinderScope(null)}
         onSelect={item => {
@@ -1173,7 +1329,7 @@ export function App() {
           } else if (handleNavigate("tools")) {
             setToolFocus({ ...item.focus, nonce: Date.now() });
           }
-        }}/>}
+        }}/></DeferredDialog>}
       {modelChoice && <ModelChoiceDialog models={workspaceSnapshot?.models ?? []} action={modelChoice.id} state={navigation.state}
         onCancel={() => setModelChoice(null)}
         onRecovery={() => { setModelChoice(null); openRecovery(); }}
@@ -1202,6 +1358,7 @@ export function App() {
         onPreflight={preflight}
         onResolvePreflight={handleResolvePreflight}
         onClose={() => setNewTaskOpen(false)}
+        onRecovered={jobId => { setNewTaskOpen(false); void refreshRuntime({ quiet:true }).then(() => openJobLog(jobId)); }}
         onCreate={handleCreateTask}
       /></DeferredDialog>}
       <StopConfirmDialog
@@ -1209,8 +1366,10 @@ export function App() {
         onCancel={() => setStopTargetJobId(null)}
         onConfirm={() => void handleStopConfirm()}
       />
-      <ProjectSwitchDialog project={switchProject} onClose={() => setSwitchProject(null)} onReady={() => window.location.reload()}/>
-      {projectPickerOpen && <DeferredDialog label={t("项目与工作区")} onClose={() => setProjectPickerOpen(false)}><ProjectPickerDialog open health={runtime.health} activeJobCount={jobs.filter(job => activeStates.has(job.state)).length} blockedReason={xsegDirty ? t("当前遮罩修改尚未保存，请先保存或放弃修改再切换项目。") : null} onClose={() => setProjectPickerOpen(false)} onSwitchProject={setSwitchProject} onNotice={showToast}/></DeferredDialog>}
+      {switchProject && <DeferredDialog label={t("切换项目")} onClose={() => setSwitchProject(null)}>
+        <ProjectSwitchDialog project={switchProject} workspaceKey={workspaceScope} onClose={() => setSwitchProject(null)} onReady={() => window.location.reload()}/>
+      </DeferredDialog>}
+      {projectPickerOpen && <DeferredDialog label={t("项目与工作区")} onClose={() => setProjectPickerOpen(false)}><ProjectPickerDialog open health={runtime.health} activeJobCount={jobs.filter(jobHoldsWorkspace).length} blockedReason={xsegDirty ? t("当前遮罩修改尚未保存，请先保存或放弃修改再切换项目。") : null} onClose={() => setProjectPickerOpen(false)} onSwitchProject={setSwitchProject} onNotice={showToast}/></DeferredDialog>}
     </AppShell>
   );
 }

@@ -1,3 +1,4 @@
+import { inspectBuild } from "../server/build-identity.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -7,6 +8,59 @@ import path from "node:path";
 import { prepareFeedback } from "../../release/feedback.mjs";
 import { inspectInstallation } from "../../release/installation.mjs";
 import { inspectToolResources } from "../server/system-readiness.mjs";
+
+test("inventory matches, installation receipt and upgrade target stay distinct", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pt-receipt-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, "release"));
+  const base = { schemaVersion: 1, product: "DFL-PT-WEBUI" };
+  const write = (name, value) => writeFile(path.join(root, "release", name + ".json"), JSON.stringify(value));
+  const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const version = { ...base, version: "1.2.3-preview", launcherVersion: "1.2.4-preview" };
+  const manifest = { ...base, files: [{ path: "release/version.json", sha256: digest(version) }] };
+  const receipt = { ...base, applicationVersion: version.version, installationSource: "portable",
+    sourceCommit: "a".repeat(40), sourceTree: "b".repeat(40), manifestSha256: digest(manifest) };
+  await write("version", version);
+  await write("source-files", manifest);
+  await write("source-pin", { ...receipt, sourceCommit: "c".repeat(40) });
+  async function expectStatus(status, localVerified = true) {
+    const release = await inspectInstallation(root);
+    assert.equal(release.source.localVerified, localVerified);
+    assert.equal(release.source.receiptStatus, status);
+    assert.equal(release.source.verified, status === "matched");
+    assert.equal(release.source.revision, status === "matched" ? receipt.sourceCommit : null);
+    const preview = prepareFeedback({ release, failureStep: "upgrade" }).preview;
+    assert.ok(preview.includes(status));
+    assert.ok(!preview.includes("c".repeat(40)));
+    return release;
+  }
+  assert.equal((await expectStatus("missing")).portable, null);
+  const local = await inspectBuild(root, [{id:"merge.preview_tae"}]);
+  assert.equal(local.build.channel, "local");
+  assert.equal(local.build.taePreview, true);
+  assert.equal(local.build.clientSha256, null);
+  assert.equal(local.build.pinnedRevision, "c".repeat(40));
+  assert.equal(local.source.revision, null);
+  await write("installation", { ...receipt, manifestSha256: undefined });
+  await expectStatus("unbound");
+  await write("installation", { ...receipt, applicationVersion: "1.2.2-preview" });
+  await expectStatus("mismatch");
+  await write("installation", receipt);
+  assert.equal((await expectStatus("matched")).portable.version, version.version);
+  assert.equal((await inspectBuild(root, [])).build.channel, "installed");
+  await write("source-pin", receipt);
+  const fixed = await inspectBuild(root, []);
+  assert.equal(fixed.build.channel, "fixed");
+  assert.equal(fixed.build.taePreview, false);
+  await write("installation", { ...receipt, installationSource: "official-source", archiveSha256: "d".repeat(64) });
+  assert.equal((await expectStatus("matched")).portable, null);
+  const changed = { ...version, launcherVersion: "1.2.5-preview" };
+  await write("version", changed);
+  await expectStatus("mismatch", false);
+  manifest.files[0].sha256 = digest(changed);
+  await write("source-files", manifest);
+  await expectStatus("mismatch");
+});
 
 test("feedback uses allowlisted diagnostics without private paths, project identity, raw errors or credentials", () => {
   const feedback = prepareFeedback({
@@ -54,13 +108,13 @@ test("installation verifies source bytes and marks changed or missing source unv
   await writeFile(path.join(root, "_internal", "DeepFaceLab", "LICENSE"), "license\r\ntext\r\n");
   await writeFile(path.join(root, "release", "version.json"), JSON.stringify({ version: "0.1.2-preview", launcherVersion: "0.1.3-preview" }));
   await writeFile(path.join(root, "release", "source-files.json"), JSON.stringify({ product: "DFL-PT-WEBUI", files: [{ path: "webui/src/App.jsx", sha256: createHash("sha256").update("approved").digest("hex") }, { path: "webui/python/vision_assets.py", sha256: createHash("sha256").update("# approved helper\n").digest("hex") }, { path: "_internal/DeepFaceLab/LICENSE", sha256: createHash("sha256").update("license\ntext\n").digest("hex") }] }));
-  assert.equal((await inspectInstallation(root)).source.verified, true);
+  assert.equal((await inspectInstallation(root)).source.localVerified, true);
   await writeFile(python, "changed helper");
-  assert.equal((await inspectInstallation(root)).source.verified, false);
+  assert.equal((await inspectInstallation(root)).source.localVerified, false);
   await writeFile(python, "# approved helper\n");
-  assert.equal((await inspectInstallation(root)).source.verified, true);
+  assert.equal((await inspectInstallation(root)).source.localVerified, true);
   await writeFile(source, "changed");
   assert.equal((await inspectInstallation(root)).source.status, "modified-or-incomplete");
   await writeFile(path.join(root, "release", "source-files.json"), JSON.stringify({ product: "DFL-PT-WEBUI", files: [{ path: "../private", sha256: "a".repeat(64) }] }));
-  assert.equal((await inspectInstallation(root)).source.verified, false);
+  assert.equal((await inspectInstallation(root)).source.localVerified, false);
 });

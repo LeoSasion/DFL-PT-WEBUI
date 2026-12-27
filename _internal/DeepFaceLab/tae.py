@@ -67,11 +67,17 @@ def parser():
     evaluate.add_argument("--result-file", help="New JSON job receipt outside the model, inputs and evaluation directory")
     evaluate.add_argument("--device", default="cpu")
     evaluate.add_argument("--timeout-seconds", type=int, default=120)
-    for command in ("list-backups", "restore-backup"):
+    for command in ("list-backups", "restore-backup", "recover-save"):
         backup = sub.add_parser(command)
         backup.add_argument("--model", "--model-dir", required=True)
+        if command == "recover-save":
+            backup.add_argument("--expected-journal")
         if command == "restore-backup":
             backup.add_argument("--backup-id", required=True)
+    retain = sub.add_parser("retain-evaluation")
+    retain.add_argument("--model", required=True)
+    retain.add_argument("--snapshot-id", required=True)
+    retain.add_argument("--checkpoint-sha256", required=True)
     validate = sub.add_parser("validate-data")
     validate.add_argument("--src", required=True)
     validate.add_argument("--dst", required=True)
@@ -106,6 +112,12 @@ def main(argv=None):
     elif args.command == "evaluate":
         from tae.evaluation import run_evaluation
         print(json.dumps(run_evaluation(args), ensure_ascii=False), flush=True)
+    elif args.command == "retain-evaluation":
+        from me_backend.checkpoint_backup import retain_evaluation
+        print(json.dumps(retain_evaluation(args.model, args.snapshot_id, args.checkpoint_sha256)), flush=True)
+    elif args.command == "recover-save":
+        from me_backend.checkpoint_publication import recover_save
+        print(json.dumps(recover_save(args.model, "TAE", expected_journal=args.expected_journal)), flush=True)
     elif args.command in {"list-backups", "restore-backup"}:
         from me_backend.checkpoint_backup import list_backups, restore_backup
         if args.command == "list-backups":

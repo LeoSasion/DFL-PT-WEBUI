@@ -16,6 +16,7 @@ function Show-Menu {
     Write-Host '传统兼容工具；质量方案、批次预览与可恢复操作优先使用 WebUI。'
     for ($index=0; $index -lt $categories.Count; $index++) { Write-Host ("[{0}] {1}" -f ($index+1), $categories[$index]) }
     Write-Host '[W] WebUI 管理器    [Q] 退出'
+    return $active.id
 }
 foreach ($command in $commands) {
     if ([IO.Path]::GetFileName([string]$command.file) -ne [string]$command.file -or
@@ -27,9 +28,9 @@ if ($Check) {
     Write-Host "[OK] DFL-PT-WEBUI: $($commands.Count) fixed tool routes, 8 categories."
     exit 0
 }
-if ($Preview) { Show-Menu; exit 0 }
+if ($Preview) { $null = Show-Menu; exit 0 }
 while ($true) {
-    Show-Menu
+    $shownProject = Show-Menu
     $selection = Read-Host '请选择'
     if ($selection -match '^[Qq]$') { break }
     if ($selection -match '^[Ww]$') {
@@ -44,6 +45,12 @@ while ($true) {
     $toolIndex = 0
     if (-not [int]::TryParse($toolSelection,[ref]$toolIndex) -or $toolIndex -lt 1 -or $toolIndex -gt $items.Count) { continue }
     $target = Join-Path $PSScriptRoot $items[$toolIndex-1].file
-    & $env:ComSpec '/d' '/c' ('call "' + $target + '"')
+    $previous = $env:DFL_MENU_PROJECT_ID
+    try {
+        $env:DFL_MENU_PROJECT_ID = $shownProject
+        & $env:ComSpec '/d' '/c' ('call "' + $target + '"')
+    } finally {
+        $env:DFL_MENU_PROJECT_ID = $previous
+    }
     if ($LASTEXITCODE -ne 0) { Write-Host "工具退出码：$LASTEXITCODE" -ForegroundColor Yellow }
 }

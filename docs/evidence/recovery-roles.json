@@ -1,0 +1,275 @@
+{
+  "scenario": "roles",
+  "command": "_internal/node/bin/node.exe webui/tests/run-isolated.mjs --recovery-bench roles",
+  "method": "10,000 synthetic DFL JPEGs per side. Five approved 2000-file windows. 25ms Node RSS sampling. Fresh temporary repository per run. File verification and setup outside measured stages.",
+  "median": {
+    "before": {
+      "preview": {
+        "ms": 754.54,
+        "rssPeakMiB": 92.3
+      },
+      "apply": {
+        "ms": 22722.28,
+        "rssPeakMiB": 184.61
+      },
+      "undo": {
+        "ms": 2179.32,
+        "rssPeakMiB": 232.57
+      }
+    },
+    "after": {
+      "preview": {
+        "ms": 485.4,
+        "rssPeakMiB": 92.25
+      },
+      "apply": {
+        "ms": 21793.13,
+        "rssPeakMiB": 112.24
+      },
+      "undoPreview": {
+        "ms": 1122.16,
+        "rssPeakMiB": 127.87
+      },
+      "undo": {
+        "ms": 2548.89,
+        "rssPeakMiB": 126.65
+      }
+    }
+  },
+  "rounds": [
+    {
+      "before": true,
+      "total": 10000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "started": "2026-12-26T10:24:20.530Z",
+      "sampleMs": 25,
+      "preview": {
+        "ms": 1319.33,
+        "rssStartMiB": 81.28,
+        "rssPeakMiB": 91.5,
+        "rssEndMiB": 84.9
+      },
+      "target": {
+        "files": 10010,
+        "bytes": 136134750
+      },
+      "apply": {
+        "ms": 27807.74,
+        "rssStartMiB": 84.54,
+        "rssPeakMiB": 212.44,
+        "rssEndMiB": 176.17
+      },
+      "undo": {
+        "ms": 2548.06,
+        "rssStartMiB": 234.63,
+        "rssPeakMiB": 234.63,
+        "rssEndMiB": 217.14
+      },
+      "verified": {
+        "copied": 10000,
+        "restored": 10000,
+        "preserved": 10000,
+        "retry": true
+      }
+    },
+    {
+      "before": true,
+      "total": 10000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "started": "2026-12-26T10:25:21.952Z",
+      "sampleMs": 25,
+      "preview": {
+        "ms": 414.53,
+        "rssStartMiB": 82.91,
+        "rssPeakMiB": 93.97,
+        "rssEndMiB": 93.97
+      },
+      "target": {
+        "files": 10010,
+        "bytes": 136134750
+      },
+      "apply": {
+        "ms": 18124.82,
+        "rssStartMiB": 92.8,
+        "rssPeakMiB": 180.89,
+        "rssEndMiB": 177.48
+      },
+      "undo": {
+        "ms": 2100.34,
+        "rssStartMiB": 232.57,
+        "rssPeakMiB": 232.57,
+        "rssEndMiB": 216.41
+      },
+      "verified": {
+        "copied": 10000,
+        "restored": 10000,
+        "preserved": 10000,
+        "retry": true
+      }
+    },
+    {
+      "before": true,
+      "total": 10000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "started": "2026-12-26T10:26:01.298Z",
+      "sampleMs": 25,
+      "preview": {
+        "ms": 754.54,
+        "rssStartMiB": 82.2,
+        "rssPeakMiB": 92.3,
+        "rssEndMiB": 85.86
+      },
+      "target": {
+        "files": 10010,
+        "bytes": 136134750
+      },
+      "apply": {
+        "ms": 22722.28,
+        "rssStartMiB": 83.93,
+        "rssPeakMiB": 184.61,
+        "rssEndMiB": 173.98
+      },
+      "undo": {
+        "ms": 2179.32,
+        "rssStartMiB": 230.83,
+        "rssPeakMiB": 230.83,
+        "rssEndMiB": 215.94
+      },
+      "verified": {
+        "copied": 10000,
+        "restored": 10000,
+        "preserved": 10000,
+        "retry": true
+      }
+    },
+    {
+      "before": false,
+      "total": 10000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "started": "2026-12-26T10:27:18.522Z",
+      "sampleMs": 25,
+      "preview": {
+        "ms": 336.71,
+        "rssStartMiB": 89.56,
+        "rssPeakMiB": 91.7,
+        "rssEndMiB": 91.7
+      },
+      "target": {
+        "files": 10010,
+        "bytes": 136134750
+      },
+      "apply": {
+        "ms": 18456.62,
+        "rssStartMiB": 91.8,
+        "rssPeakMiB": 112.24,
+        "rssEndMiB": 112.24
+      },
+      "undoPreview": {
+        "ms": 998.83,
+        "rssStartMiB": 123.55,
+        "rssPeakMiB": 127.87,
+        "rssEndMiB": 127
+      },
+      "undo": {
+        "ms": 2350.17,
+        "rssStartMiB": 127.01,
+        "rssPeakMiB": 128.91,
+        "rssEndMiB": 128.9
+      },
+      "verified": {
+        "copied": 10000,
+        "restored": 10000,
+        "preserved": 10000,
+        "retry": true
+      }
+    },
+    {
+      "before": false,
+      "total": 10000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "started": "2026-12-26T10:28:01.022Z",
+      "sampleMs": 25,
+      "preview": {
+        "ms": 567.9,
+        "rssStartMiB": 90.25,
+        "rssPeakMiB": 92.27,
+        "rssEndMiB": 92.27
+      },
+      "target": {
+        "files": 10010,
+        "bytes": 136134750
+      },
+      "apply": {
+        "ms": 21793.13,
+        "rssStartMiB": 92.27,
+        "rssPeakMiB": 99.5,
+        "rssEndMiB": 99.5
+      },
+      "undoPreview": {
+        "ms": 1122.16,
+        "rssStartMiB": 125.57,
+        "rssPeakMiB": 125.91,
+        "rssEndMiB": 122.62
+      },
+      "undo": {
+        "ms": 2548.89,
+        "rssStartMiB": 122.7,
+        "rssPeakMiB": 126.4,
+        "rssEndMiB": 126.38
+      },
+      "verified": {
+        "copied": 10000,
+        "restored": 10000,
+        "preserved": 10000,
+        "retry": true
+      }
+    },
+    {
+      "before": false,
+      "total": 10000,
+      "node": "v24.19.0",
+      "platform": "win32",
+      "started": "2026-12-26T10:28:52.795Z",
+      "sampleMs": 25,
+      "preview": {
+        "ms": 485.4,
+        "rssStartMiB": 90.44,
+        "rssPeakMiB": 92.25,
+        "rssEndMiB": 92.25
+      },
+      "target": {
+        "files": 10010,
+        "bytes": 136134750
+      },
+      "apply": {
+        "ms": 28080.51,
+        "rssStartMiB": 92.28,
+        "rssPeakMiB": 123.32,
+        "rssEndMiB": 123.32
+      },
+      "undoPreview": {
+        "ms": 5707.35,
+        "rssStartMiB": 129.15,
+        "rssPeakMiB": 129.15,
+        "rssEndMiB": 126.54
+      },
+      "undo": {
+        "ms": 3358.38,
+        "rssStartMiB": 122.32,
+        "rssPeakMiB": 126.65,
+        "rssEndMiB": 126.64
+      },
+      "verified": {
+        "copied": 10000,
+        "restored": 10000,
+        "preserved": 10000,
+        "retry": true
+      }
+    }
+  ]
+}

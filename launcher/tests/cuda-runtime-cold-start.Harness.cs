@@ -14,6 +14,9 @@ namespace DflPtWebUi.Launcher
         {
             value.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic).SetValue(value,content);
         }
+        public static bool NeedsRelocation(string root) { return LocalReadiness.NeedsRelocation(root); }
+        public static string ExtractionIssue(string root) { return LocalReadiness.ExtractionIssue(root); }
+
         public static bool Run(string root,string interpreter,string status,bool canRecover,bool verifyProjectChoice=false,string lifecycleScenario=null)
         {
             Directory.CreateDirectory(root);
@@ -53,8 +56,15 @@ namespace DflPtWebUi.Launcher
                 }
                 if(lifecycleScenario!=null && lifecycleScenario.StartsWith("webui-")) {
                     string node=Path.Combine(root,"_internal/node/bin/node.exe");Directory.CreateDirectory(Path.GetDirectoryName(node));File.Copy(interpreter,node);
-                    string[] files={"_internal/node/bin/node_modules/corepack/dist/corepack.js","webui/node_modules/vite/bin/vite.js","webui/node_modules/node-pty/package.json","webui/node_modules/old.txt","webui/dist/client/index.html","webui/scripts/prepare-sites-build.mjs","webui/package.json","webui/pnpm-lock.yaml","tools/dist-provenance.mjs"};
+                    string[] files={"_internal/node/bin/node_modules/corepack/dist/corepack.js","webui/node_modules/vite/bin/vite.js","webui/node_modules/node-pty/package.json","webui/node_modules/old.txt","webui/dist/client/index.html","webui/scripts/prepare-sites-build.mjs","webui/package.json","webui/pnpm-lock.yaml","tools/dist-provenance.mjs","payload/bootstrap/build-integrity.mjs"};
                     foreach(string rel in files){string path=Path.Combine(root,rel);Directory.CreateDirectory(Path.GetDirectoryName(path));File.WriteAllText(path,"old fixture");}
+                    File.WriteAllText(Path.Combine(root,"webui/pnpm-workspace.yaml"),"packages: []");
+                    bool repair = lifecycleScenario=="webui-missing-ws" || lifecycleScenario=="webui-echo-failure";
+                    if(lifecycleScenario!="webui-missing-ws"){
+                        Directory.CreateDirectory(Path.Combine(root,"webui/node_modules/ws"));
+                        File.WriteAllText(Path.Combine(root,"webui/node_modules/ws/package.json"),"{}");
+                    }
+                    if(lifecycleScenario=="webui-echo-failure")File.WriteAllText(Path.Combine(root,"webui/node_modules/fail-echo"),"fixture");
                     File.WriteAllText(Path.Combine(root,"_internal/setenv.bat"),"@echo off\r\nset DFL_ACTIVE_PROJECT_ID=default\r\nset WORKSPACE="+Path.Combine(root,"workspace")+"\r\n");
                     if(lifecycleScenario!="webui-install-failure")WebUiDependencies.RecordDependencyInputs(root);
                     if(lifecycleScenario=="webui-install-failure")File.WriteAllText(Path.Combine(root,"fail-install"),"fixture");
@@ -63,11 +73,12 @@ namespace DflPtWebUi.Launcher
                     bool failed=false;
                     try{((System.Threading.Tasks.Task)typeof(HostController).GetMethod("BuildWebUiIfPossibleAsync",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(host,new object[]{root,lifecycleScenario!="webui-stale-build"})).GetAwaiter().GetResult();}
                     catch(InvalidOperationException){failed=true;}
-                    if(failed!=(lifecycleScenario!="webui-healthy" && lifecycleScenario!="webui-stale-build"))throw new InvalidOperationException("Unexpected preparation failure result");
-                    if(File.ReadAllText(Path.Combine(root,"webui/node_modules/old.txt"))!="old fixture")throw new InvalidOperationException("Old dependency tree was not preserved/restored");
+                    if(failed!=(!repair && lifecycleScenario!="webui-healthy" && lifecycleScenario!="webui-stale-build"))throw new InvalidOperationException("Unexpected preparation failure result");
+                    if(!repair && File.ReadAllText(Path.Combine(root,"webui/node_modules/old.txt"))!="old fixture")throw new InvalidOperationException("Old dependency tree was not preserved/restored");
                     if(failed && File.ReadAllText(Path.Combine(root,"webui/dist/client/index.html"))!="old fixture")throw new InvalidOperationException("Failed build did not restore old distribution");
                     string calls=File.ReadAllText(Path.Combine(root,"node-calls.txt"));
-                    if(lifecycleScenario!="webui-install-failure" && calls.Contains("install"))throw new InvalidOperationException("Healthy dependency tree was unnecessarily reinstalled");
+                    if(repair && (!calls.Contains("install\nprobe") || !WebUiDependencies.DependencyInputsMatch(root)))throw new InvalidOperationException("Repair did not reinstall, verify and record dependencies");
+                    if(!repair && lifecycleScenario!="webui-install-failure" && calls.Contains("install"))throw new InvalidOperationException("Healthy dependency tree was unnecessarily reinstalled");
                     if(!failed && !calls.Contains("build"))throw new InvalidOperationException("Explicit rebuild was skipped");
                     if(!failed && !calls.Contains("provenance write"))throw new InvalidOperationException("Build provenance was not verified before publication");
                     return true;
@@ -101,7 +112,7 @@ namespace DflPtWebUi.Launcher
                     SemaphoreSlim operation=(SemaphoreSlim)typeof(HostController).GetField("operationGate",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(host);
                     operation.Wait();
                     try {
-                        System.Threading.Tasks.Task<object> action=host.RunBootstrapAsync(true);
+                        System.Threading.Tasks.Task<object> action=host.RunBootstrapAsync(true,root);
                         try { if(!action.Wait(1000))throw new InvalidOperationException("A duplicate repair was queued instead of rejected"); }
                         catch(AggregateException error) { if(!(error.InnerException is InvalidOperationException))throw; }
                         if(!action.IsFaulted)throw new InvalidOperationException("Duplicate repair did not fail before side effects");
@@ -128,7 +139,12 @@ namespace DflPtWebUi.Launcher
                     if(lifecycleScenario=="python-recovery" && !(bool)result["runtimeRepairPending"])throw new InvalidOperationException("Interrupted Python replacement has no recovery state");
                     if(lifecycleScenario=="upgrade-recovery" || lifecycleScenario=="upgrade-archived-recovery") {
                         if(!(bool)result["upgradePending"] || !(bool)result["upgradeCanRollback"])throw new InvalidOperationException("Corrupt source identity hid upgrade recovery");
-                        host.RollbackUpdateAsync().GetAwaiter().GetResult();
+                        try {
+                            host.RollbackUpdateAsync(Path.Combine(root,"other")).GetAwaiter().GetResult();
+                            throw new Exception("Rollback accepted a stale project");
+                        } catch(InvalidOperationException ex) { if(!ex.Message.Contains("项目已经变化")) throw; }
+                        if(File.Exists(Path.Combine(root,"rollback.called"))) throw new Exception("Stale rollback touched project");
+                        host.RollbackUpdateAsync(root).GetAwaiter().GetResult();
                         if(!File.Exists(Path.Combine(root,"rollback.called")))throw new InvalidOperationException("Rollback was blocked by damaged project identity");
                     }
                     if(File.Exists(Path.Combine(root,"unexpected-import.txt")))throw new InvalidOperationException("Maintenance or pending replacement imported Torch");

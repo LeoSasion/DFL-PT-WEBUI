@@ -170,7 +170,13 @@ test("reviewed mask publication builds an independent full dataset and rejects s
     }), error => { retainedStaging = error.details?.retainedStaging; return error.code === "HELPER_STOP_UNCONFIRMED" && Boolean(retainedStaging); });
     assert.equal((await lstat(retainedStaging)).isDirectory(), true, "An unconfirmed helper still owns its staging directory");
     await rm(retainedStaging, { recursive: true, force: true });
-    const receipt = await publishMaskAssistCopies("dst", id, { reviewed: true });
+    await assert.rejects(publishMaskAssistCopies("dst", id, { reviewed:true,
+      beginCommit(){ throw new DOMException("cancelled", "AbortError"); }
+    }), {name:"AbortError"});
+    assert.ok(!(await readMaskAssistDraft("dst", id)).publication);
+    let committing=false;
+    const receipt = await publishMaskAssistCopies("dst", id, { reviewed: true, beginCommit(){committing=true;} });
+    assert.ok(committing);
     assert.equal(receipt.copiedCount, 2);
     assert.equal(receipt.assistedCount, 1);
     assert.equal(receipt.subset, false);

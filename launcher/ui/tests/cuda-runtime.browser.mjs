@@ -10,6 +10,7 @@ import { createServer, build } from "vite";
 import config from "../vite.config.mjs";
 import { cudaPreview } from "../src/cuda-preview.js";
 import { applicationVersion, launcherVersion } from "../src/release-version.js";
+import sourcePin from "../../../release/source-pin.json" with { type: "json" };
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -17,7 +18,7 @@ const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const evidence = process.env.DFL_CUDA_UI_QA_ROOT;
 if (!evidence || !path.isAbsolute(evidence)) throw new Error("Set DFL_CUDA_UI_QA_ROOT to an absolute isolated evidence folder.");
 await mkdir(path.join(evidence, "screenshots"), { recursive: true });
-const common = { ...config, configFile: false, root, cacheDir: path.join(evidence, "vite-cache") };
+const common = { ...config, configFile: false, root, cacheDir: path.join(evidence, "node_modules", ".vite") };
 const report = { syntheticOnly: true, startedAt: new Date().toISOString(), tests: [], screenshots: [], errors: [], consoleErrors: [] };
 const server = await createServer({ ...common, server: { host: "127.0.0.1", port: 0, strictPort: false, allowedHosts: ["127.0.0.1"] } });
 await server.listen();
@@ -47,11 +48,21 @@ async function demo(query) {
 }
 async function nativeFixture(runtime, extra = {}, controls = {}) {
   const native = await context.newPage();
+  if (controls.terminal) {
+    native.terminalSizes = [];
+    await native.routeWebSocket("ws://127.0.0.1:39127/synthetic", socket => {
+      native.closeTerminal = () => socket.close();
+      socket.onMessage(data => {
+        const message = JSON.parse(data);
+        if (message.type === "resize") native.terminalSizes.push(message);
+      });
+    });
+  }
   await native.addInitScript(({ runtime, extra, controls }) => {
     const callbacks = [];
-    const state = { mode: "ready", projectReady: true, projectDir: "C:\\synthetic-project-a", installPath: "C:\\synthetic-project-a", webuiRunning: false, terminalRunning: false, cudaRuntime: runtime, ...extra };
+    const state = { mode: "ready", environmentStatus: extra.mode === "install" ? "incomplete" : "ready", projectReady: true, projectDir: "C:\\synthetic-project-a", installPath: "C:\\synthetic-project-a", webuiRunning: false, terminalRunning: false, cudaRuntime: runtime, ...extra };
     if (runtime) state.cudaRuntime = { ...runtime, projectDir: state.projectDir };
-    const api = { requests: [], held: [], mutations: [], selectedProject: state.projectDir,
+    const api = { requests: [], held: [], mutations: [], state, selectedProject: state.projectDir,
       emit(data) {
         if (data.event === "state") Object.assign(state, data.data);
         if (data.event === "cudaRuntime") data = { ...data, data: { projectDir: state.projectDir, ...data.data } };
@@ -64,11 +75,17 @@ async function nativeFixture(runtime, extra = {}, controls = {}) {
     window.chrome ??= {};
     window.chrome.webview = { addEventListener(type, callback) { if (type === "message") callbacks.push(callback); }, postMessage(request) {
       api.requests.push(request);
-      if (request.method === "getState") queueMicrotask(() => api.emit({ id: request.id, result: { state } }));
+      if (request.method === "getState" && controls.failInitial) queueMicrotask(() => api.answer(request, null, "合成读取失败"));
+      else if (["getState", "inspectEnvironment"].includes(request.method)) queueMicrotask(() => api.emit({ id: request.id, result: { state } }));
+      else if (request.method === "setMirror") queueMicrotask(() => api.answer(request, { mirror: state.mirror = request.params.mirror }));
+      else if (request.method === "chooseInstallPath" && controls.nextProject) {
+        Object.assign(state, { projectDir: controls.nextProject, installPath: controls.nextProject, runtimeRepairPending: false, resourcePreparation: null });
+        queueMicrotask(() => api.answer(request, { projectDir: state.projectDir, cancelled: false }));
+      }
       else if (request.method === "checkCudaRuntime") api.held.push(request);
       else if (request.method === "openExternal") queueMicrotask(() => api.answer(request, { opened: true }));
       else if ((controls.holdMutations && /^(prepare|keep|delete|recover)CudaRuntime$/.test(request.method))
-        || (controls.holdLifecycle && ["rollbackUpdate", "repairDependencies", "runBootstrap", "retryBootstrap"].includes(request.method))) {
+        || (controls.holdLifecycle && ["applyUpdate", "finishUpdate", "relocateRuntime", "rollbackUpdate", "repairDependencies", "runBootstrap", "retryBootstrap"].includes(request.method))) {
         api.mutations.push(request);
         if (request.method.endsWith("CudaRuntime") && request.params.expectedProjectDir !== api.selectedProject) queueMicrotask(() => api.answer(request, null, "项目目录已变化，请重新检测后操作。"));
       }
@@ -76,6 +93,7 @@ async function nativeFixture(runtime, extra = {}, controls = {}) {
     } };
   }, { runtime, extra, controls });
   await native.goto(origin + "/?demo=ready&cuda=cleanup-choice");
+  if (controls.failInitial) { await native.getByRole("alert").waitFor(); return native; }
   await native.locator(extra.mode === "install" ? ".install-main h1" : ".terminal-tabs h1").waitFor({ state: "attached" }); await pause();
   return native;
 }
@@ -104,6 +122,106 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), "取消");
     await page.keyboard.press("Escape"); await page.getByRole("dialog").waitFor({ state: "detached" });
     assert.equal(await upgrade.evaluate((element) => element === document.activeElement), true);
+  });
+  await check("installation and upgrade show snapshot-specific features and recovery without writing", async () => {
+    const native = await nativeFixture(null, { mode: "install", projectReady: false,
+      upgradeTarget: sourcePin }, { holdLifecycle: true });
+    await native.setViewportSize({ width: 1024, height: 680 });
+    const button = native.getByRole("button", { name: /查看版本与功能/ });
+    await button.click();
+    const dialog = native.getByRole("dialog");
+    assert.ok((await dialog.innerText()).includes(sourcePin.sourceCommit));
+    assert.match(await dialog.innerText(), /TAEQI2.1/);
+    if (sourcePin.workstationGuideCommit) {
+      assert.match(await dialog.innerText(), /docs\/WORKSTATION_GUIDE\.md/);
+      assert.doesNotMatch(await dialog.innerText(), /未包含在此快照/);
+    } else {
+      assert.match(await dialog.innerText(), /未包含在此快照/);
+    }
+    await native.screenshot({ path: path.join(evidence, "screenshots", "install-package.png") });
+    await native.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await button.evaluate(element => document.activeElement === element), true);
+    await native.evaluate(() => window.__native.emit({ event:"state", data:{ mode:"ready",
+      environmentStatus:"ready", projectReady:true } }));
+    await native.getByRole("button", { name: /^升级应用/ }).click();
+    assert.match(await dialog.innerText(), /升级影响/);
+    assert.match(await dialog.innerText(), /恢复未完成的升级/);
+    await native.evaluate(() => window.__native.emit({ event:"state", data:{ upgradeTarget:{
+      ...window.__native.state.upgradeTarget, sourceCommit:"e".repeat(40) } } }));
+    await dialog.getByText(/尚无核对过的功能清单/).waitFor();
+    assert.ok(await dialog.getByRole("button", { name:"备份并升级" }).isDisabled());
+    assert.deepEqual(await native.evaluate(() => window.__native.mutations), []);
+    await native.close();
+  });
+  await check("inspection only reads, maintenance requires confirmation and respects busy changes", async () => {
+    const native = await nativeFixture(null, { environmentStatus: "ready",
+      runtimeItems: [{ id: "node", label: "Node.js", ready: true, detail: "合成检查" }],
+      release: { applicationVersion: "1.2.2" },
+      upgradeTarget: { applicationVersion: "1.2.3", sourceCommit: "a".repeat(40), archiveSha256: "b".repeat(64) },
+    }, { holdLifecycle: true });
+    const dialog = native.getByRole("dialog");
+    await native.getByRole("button", { name: /^检查运行环境/ }).click();
+    await dialog.getByText(/合成检查/).waitFor();
+    await dialog.getByRole("button", { name: "关闭" }).click();
+    assert.equal(await native.evaluate(() => window.__native.requests.filter(r => r.method === "inspectEnvironment").length), 1);
+    await native.getByRole("button", { name: "修复依赖" }).click();
+    await dialog.getByText(/按需下载/).waitFor();
+    await native.keyboard.press("Escape");
+    await native.getByRole("button", { name: /^升级应用/ }).click();
+    const apply = dialog.getByRole("button", { name: "备份并升级" });
+    assert.equal(await apply.isEnabled(), true);
+    await native.evaluate(() => window.__native.emit({ event: "state", data: { terminalRunning: true } }));
+    await dialog.getByRole("alert").waitFor();
+    assert.equal(await apply.isDisabled(), true);
+    await native.keyboard.press("Escape");
+    assert.deepEqual(await native.evaluate(() => window.__native.mutations), []);
+    await native.evaluate(() => window.__native.emit({ event: "state", data: { terminalRunning: false } }));
+    await native.getByRole("button", { name: "修复依赖" }).click();
+    await dialog.getByRole("button", { name: "确认修复" }).click();
+    const [request] = await native.evaluate(() => window.__native.mutations);
+    assert.equal(request.method, "repairDependencies");
+    assert.equal(request.params.expectedProjectDir, "C:\\synthetic-project-a");
+    await native.evaluate(() => window.__native.answer(window.__native.mutations[0], null, "测试修复失败"));
+    await dialog.getByText("测试修复失败").waitFor();
+    await native.close();
+  });
+  await check("idle view skips the terminal bundle and a simulated session loads and releases it", async () => {
+    const native = await nativeFixture(null, { environmentStatus: "ready" }, { terminal: true });
+    const loaded = () => native.evaluate(() => performance.getEntriesByType("resource")
+      .some(entry => entry.name.includes("/InteractiveTerminal.jsx")));
+    assert.equal(await loaded(), false);
+    await native.evaluate(() => window.__native.emit({ event: "state", data: {
+      terminalUrl: "ws://127.0.0.1:39127/synthetic", terminalRunning: true,
+    } }));
+    await native.getByText("终端已连接", { exact: true }).waitFor({ timeout: 15000 }).catch(async error => {
+      await native.screenshot({ path: path.join(evidence, "screenshots", "terminal-failure.png") });
+      console.error("Terminal view:", await native.locator(".terminal-stage").innerText());
+      throw error;
+    });
+    assert.equal(await loaded(), true);
+    const waitForSize = async previous => {
+      for (let n = 0; n < 60 && native.terminalSizes.length <= previous; n++) await pause(50);
+      assert.ok(native.terminalSizes.length > previous, "No terminal size received");
+      const size = native.terminalSizes.at(-1);
+      assert.ok(size.cols >= 2 && size.cols <= 500 && size.rows >= 1 && size.rows <= 300);
+      return size;
+    };
+    const initial = await waitForSize(0);
+    const previous = native.terminalSizes.length;
+    await native.setViewportSize({ width: 1500, height: 1050 });
+    assert.notDeepEqual(await waitForSize(previous), initial);
+    assert.equal(await native.getByRole("button", { name: /^传统 BAT 模式/ }).count(), 0);
+    await native.closeTerminal();
+    await native.getByText(/终端连接已断开/).waitFor();
+    await native.evaluate(() => Object.assign(window.__native.state, { terminalUrl: "", terminalRunning: false }));
+    await native.getByRole("button", { name: /^刷新终端状态/ }).click();
+    await native.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
+    await native.getByRole("log", { name: "终端等待启动" }).waitFor();
+    assert.equal(await native.getByRole("button", { name: /^传统 BAT 模式/ }).count(), 1);
+    assert.equal(await native.evaluate(() => window.__native.requests.some(r => r.method === "openLegacy")), false);
+    assert.equal(await native.locator(".xterm-host").count(), 0);
+    await native.close();
   });
   await check("changed GPU offers a named download with FP32 guidance, never automatic", async () => {
     await demo("cuda=change-required");
@@ -210,6 +328,37 @@ try {
     assert.equal(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches), true);
     await page.setViewportSize({ width: 1280, height: 900 });
   });
+  await check("native startup failure never exposes a demo project or active mutations", async () => {
+    const native = await nativeFixture(null, {}, { failInitial: true });
+    assert.match(await native.getByRole("alert").innerText(), /合成读取失败/);
+    assert.equal(await native.locator(".ready-layout, .install-layout").count(), 0);
+    assert.doesNotMatch(await native.locator("body").innerText(), /环境就绪|C:\\DFL-PT-WEBUI/);
+    await native.getByRole("button", { name: "重新读取状态" }).click();
+    await native.getByRole("heading", { name: "交互终端" }).waitFor();
+    assert.equal((await native.evaluate(() => window.__native.mutations)).length, 0);
+    await native.close();
+  });
+  await check("installation rechecks a selected folder and routes interrupted preparation to recovery", async () => {
+    const projectDir = "C:\\synthetic-project-b";
+    const native = await nativeFixture(null, { mode: "install", projectReady: false }, { nextProject: projectDir, holdLifecycle: true });
+    const mirror = native.getByRole("combobox", { name: "运行包下载线路" });
+    await mirror.selectOption("official");
+    await native.getByRole("button", { name: "更改", exact: true }).click();
+    await native.getByText(projectDir, { exact: true }).waitFor();
+    assert.equal(await mirror.inputValue(), "official");
+    await native.getByRole("button", { name: "开始安装", exact: true }).click();
+    const [request] = await native.evaluate(() => window.__native.mutations);
+    assert.equal(request.params.expectedProjectDir, projectDir);
+    await native.evaluate(() => {
+      const api = window.__native;
+      Object.assign(api.state, { runtimeRepairPending: true, projectReady: true });
+      api.answer(api.mutations[0], null, "合成安装失败");
+    });
+    await native.getByRole("button", { name: "恢复运行环境", exact: true }).waitFor();
+    assert.match(await native.getByRole("alert").innerText(), /合成安装失败/);
+    assert.equal(await native.evaluate(() => window.__native.mutations.length), 1);
+    await native.close();
+  });
   await check("native missing state ignores synthetic URL and never invents cleanup", async () => {
     const native = await nativeFixture(null);
     assert.equal(await native.getByRole("dialog").count(), 0);
@@ -220,6 +369,7 @@ try {
   await check("stale hardware response cannot overwrite progress or another project", async () => {
     const native = await nativeFixture(cudaPreview("change-required"));
     await native.getByRole("button", { name: "重新检测", exact: true }).click();
+    assert.equal(await native.evaluate(() => window.__native.held.at(-1).params.force), true);
     await native.evaluate(() => window.__native.emit({ event: "cudaRuntime", data: { status: "downloading", canSwitch: false, message: "正在下载最新选择。" } }));
     await native.evaluate((runtime) => window.__native.answerChecks({ cudaRuntime: runtime }), cudaPreview("change-required"));
     await native.getByRole("progressbar", { name: "运行环境准备进度" }).waitFor();
@@ -367,6 +517,19 @@ try {
     await native.getByRole("heading", { name: "交互终端" }).waitFor();
     assert.equal((await native.evaluate(() => window.__native.requests)).filter((request) => ["runBootstrap", "retryBootstrap"].includes(request.method)).length, 0);
     await native.close();
+  });
+  await check("cold final pointer and portable relocation use only the matching offline action", async () => {
+    for (const [extra,label,method] of [
+      [{upgradePending:true,upgradeCanRollback:false,upgradeCanFinish:true,upgradeStatus:"completed"}, "核验并完成升级", "finishUpdate"],
+      [{relocationPending:true}, "离线修正 Python 路径", "relocateRuntime"],
+    ]) {
+      const native = await nativeFixture(null,{mode:"install",...extra},{holdLifecycle:true});
+      await native.getByRole("button",{name:label,exact:true}).click();
+      const [request] = await native.evaluate(() => window.__native.mutations);
+      assert.equal(request.method, method);
+      assert.ok(request.params.expectedProjectDir);
+      await native.close();
+    }
   });
   await check("unrecoverable or changing upgrade cannot start ordinary bootstrap", async () => {
     const native = await nativeFixture(null, { mode: "install", upgradePending: true, upgradeCanRollback: false, upgradeStatus: "invalid", upgradeMessage: "合成恢复记录不完整，请查看日志。" }, { holdLifecycle: true });

@@ -8,10 +8,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / '_internal' / 'DeepFaceLab'))
 from me_backend.loss_history import HISTORY_FILE, inspect_history, reconcile_history
-from me_backend.model_lock import model_write_lock, protect_pretrained_parent
+from me_backend.model_lock import model_write_lock, protect_pretrained_parent, require_save_complete
+from me_backend.checkpoint_publication import read_metadata, verify_receipt, verify_stages
+from core.file_hash import file_sha256
 
 
 def audit(directory):
+    require_save_complete(directory)
     from core.torch_runtime_switch import assert_runtime_available
     assert_runtime_available(ROOT)
     from core.torch_checkpoint import load_weights_checkpoint
@@ -26,15 +29,14 @@ def audit(directory):
             or data.get('version') != 1):
         raise ValueError('Unsupported checkpoint family or version')
     iteration = data.get('iteration')
-    del data
     metadata = directory / 'metadata.json'
     first = 1
     try:
-        with metadata.open('rb') as reader:
-            raw = reader.read(65537)
-            if len(raw) > 65536:
-                raise ValueError('Oversized metadata')
-            info = json.loads(raw)
+        raw, info = read_metadata(metadata)
+        if 'checkpointReceipt' in info or 'metadataSha256' in info:
+            verify_receipt(raw, info, file_sha256(checkpoint))
+        if 'stage_summary' in info:
+            verify_stages(info, data)
         matches = (isinstance(info, dict) and type(info.get('iteration')) is int
                    and info['iteration'] == iteration and info.get('checkpoint') == checkpoint.name
                    and info.get('format') == formats[checkpoint.name])
@@ -42,10 +44,12 @@ def audit(directory):
             first = info.get('historyFirstIteration', 1)
     except (FileNotFoundError, ValueError, RecursionError):
         matches = False
+    del data
     report = inspect_history(directory / HISTORY_FILE, iteration, first_iteration=first)
     after = checkpoint.stat()
     if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
         raise RuntimeError('Checkpoint changed during audit; inspect a stopped model')
+    require_save_complete(directory)
     return dict(asdict(report), checkpoint=checkpoint.name, metadata_matches=matches)
 
 

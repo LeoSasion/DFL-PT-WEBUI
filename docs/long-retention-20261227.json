@@ -1,0 +1,907 @@
+{
+  "date": "2026-12-27",
+  "beforeSha256": "ff26de07cb2776d81d390a37693c6025ed2e7da0382398cdf56af30562f90e66",
+  "afterSha256": "c4080fa22850ead1bf34345af2a14d5f06c48a0b0af5bb860ba94e99c09ebf8c",
+  "baselineManifestSha256": "709dcf54686d6bac24ba9878b7fe67c48a134d2cc550c6554d96e2472ae16ae9",
+  "clientSource": "bc7d9899f2999a134a2e7d8a6c4dee70d644c7c1ff2c5260fce0bd4092f5b084",
+  "platform": "Windows / Node 24.19.0",
+  "rounds": 4,
+  "order": [
+    "old/new",
+    "new/old",
+    "old/new",
+    "new/old"
+  ],
+  "nodeSamplingMs": 5,
+  "browserSamplingMs": 50,
+  "cases": {
+    "1080p": {
+      "fixture": {
+        "proof": {
+          "size": "1920x1080",
+          "fps": 24,
+          "seconds": 180,
+          "frames": 4320,
+          "reference": "27d24425ca3f1064062bef7b1d0e2b59354b7a35b75e4b1aa1e975de63ae623a",
+          "sequence": "16b5cd131e7ba6e96d37d848460256350d5bce326ce8fde9ac73f14dbba36e67",
+          "audioChannels": 2,
+          "sampleRate": 48000
+        },
+        "verification": {
+          "audio": {
+            "codec": "aac",
+            "channels": 2,
+            "rate": 48000,
+            "duration": 180.0,
+            "decodedSamples": 8640000,
+            "pcmSha256": "6401cfda999a365bf5652a51fcfb9f5162d6fa8036e2de729d264f67dd75a861"
+          },
+          "result.mp4": {
+            "rgbSamplesPassed": true,
+            "bytes": 364486434,
+            "duration": 180.0,
+            "frameCount": 4320,
+            "maxPtsError": 3.3333333333333335e-07,
+            "terminalError": 0.0,
+            "rgbSamplePsnrDb": [
+              42.967,
+              42.074,
+              42.896
+            ],
+            "sha256": "db9b687ed53b962d53872d078beb8b5eaf02018761f62171f30f6dc1c5336b0b"
+          },
+          "result_mask.mp4": {
+            "rgbSamplesPassed": true,
+            "bytes": 39744909,
+            "duration": 180.0,
+            "frameCount": 4320,
+            "maxPtsError": 3.3333333333333335e-07,
+            "terminalError": 0.0,
+            "rgbSamplePsnrDb": [
+              41.713,
+              41.699,
+              41.73
+            ],
+            "sha256": "c2da821a6a848913bae626d438c1b452977da2b90f4ec2401526e6e17eb86b74"
+          }
+        },
+        "sha": {
+          "result.mp4": "db9b687ed53b962d53872d078beb8b5eaf02018761f62171f30f6dc1c5336b0b",
+          "result.mp4.media.json": "9fc2c9c593c198d8f56e390c4049555af52c6c86ad79903b5132f87195fbc54f",
+          "result_mask.mp4": "c2da821a6a848913bae626d438c1b452977da2b90f4ec2401526e6e17eb86b74",
+          "result_mask.mp4.media.json": "8d1ef2089ca2f36b2f7243de5c5fa48766ef33b358dde4921558e6265b513b18"
+        }
+      },
+      "trials": {
+        "old": [
+          {
+            "size": "1080p",
+            "metrics": {
+              "uiMs": 1158,
+              "serviceMs": 953,
+              "bytes": 411241176,
+              "nodeBaseMiB": 155.523,
+              "nodePeakMiB": 246.574,
+              "nodeGrowthMiB": 91.051,
+              "buffersMiB": 90.329,
+              "jsStartMiB": 4.837,
+              "jsPeakMiB": 5.687
+            },
+            "version": "159.0.8154.113",
+            "before": true,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "1080p",
+            "metrics": {
+              "uiMs": 1143,
+              "serviceMs": 987,
+              "bytes": 411241176,
+              "nodeBaseMiB": 155.586,
+              "nodePeakMiB": 238.332,
+              "nodeGrowthMiB": 82.746,
+              "buffersMiB": 84.329,
+              "jsStartMiB": 4.836,
+              "jsPeakMiB": 5.368
+            },
+            "version": "159.0.8154.113",
+            "before": true,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "1080p",
+            "metrics": {
+              "uiMs": 1139,
+              "serviceMs": 1034,
+              "bytes": 411241176,
+              "nodeBaseMiB": 160.785,
+              "nodePeakMiB": 254.512,
+              "nodeGrowthMiB": 93.727,
+              "buffersMiB": 98.336,
+              "jsStartMiB": 4.836,
+              "jsPeakMiB": 5.438
+            },
+            "version": "159.0.8154.113",
+            "before": true,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "1080p",
+            "metrics": {
+              "uiMs": 1140,
+              "serviceMs": 878,
+              "bytes": 411241176,
+              "nodeBaseMiB": 161.688,
+              "nodePeakMiB": 252.832,
+              "nodeGrowthMiB": 91.145,
+              "buffersMiB": 96.87,
+              "jsStartMiB": 4.836,
+              "jsPeakMiB": 5.365
+            },
+            "version": "159.0.8154.113",
+            "before": true,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          }
+        ],
+        "new": [
+          {
+            "size": "1080p",
+            "metrics": {
+              "uiMs": 711,
+              "serviceMs": 691,
+              "bytes": 411241176,
+              "nodeBaseMiB": 152.934,
+              "nodePeakMiB": 182.426,
+              "nodeGrowthMiB": 29.492,
+              "buffersMiB": 9.847,
+              "jsStartMiB": 4.8,
+              "jsPeakMiB": 5.765
+            },
+            "version": "159.0.8154.113",
+            "before": false,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "1080p",
+            "metrics": {
+              "uiMs": 1141,
+              "serviceMs": 873,
+              "bytes": 411241176,
+              "nodeBaseMiB": 152.309,
+              "nodePeakMiB": 181.27,
+              "nodeGrowthMiB": 28.961,
+              "buffersMiB": 9.877,
+              "jsStartMiB": 4.811,
+              "jsPeakMiB": 5.688
+            },
+            "version": "159.0.8154.113",
+            "before": false,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "1080p",
+            "metrics": {
+              "uiMs": 633,
+              "serviceMs": 612,
+              "bytes": 411241176,
+              "nodeBaseMiB": 157.563,
+              "nodePeakMiB": 178.867,
+              "nodeGrowthMiB": 21.305,
+              "buffersMiB": 9.483,
+              "jsStartMiB": 4.795,
+              "jsPeakMiB": 5.822
+            },
+            "version": "159.0.8154.113",
+            "before": false,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "1080p",
+            "metrics": {
+              "uiMs": 668,
+              "serviceMs": 654,
+              "bytes": 411241176,
+              "nodeBaseMiB": 158.199,
+              "nodePeakMiB": 183.504,
+              "nodeGrowthMiB": 25.305,
+              "buffersMiB": 9.965,
+              "jsStartMiB": 4.791,
+              "jsPeakMiB": 5.697
+            },
+            "version": "159.0.8154.113",
+            "before": false,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          }
+        ]
+      },
+      "medians": {
+        "old": {
+          "uiMs": 1141.5,
+          "serviceMs": 970.0,
+          "bytes": 411241176.0,
+          "nodeBaseMiB": 158.1855,
+          "nodePeakMiB": 249.703,
+          "nodeGrowthMiB": 91.098,
+          "buffersMiB": 93.5995,
+          "jsStartMiB": 4.836,
+          "jsPeakMiB": 5.403
+        },
+        "new": {
+          "uiMs": 689.5,
+          "serviceMs": 672.5,
+          "bytes": 411241176.0,
+          "nodeBaseMiB": 155.2485,
+          "nodePeakMiB": 181.848,
+          "nodeGrowthMiB": 27.133,
+          "buffersMiB": 9.862,
+          "jsStartMiB": 4.7975,
+          "jsPeakMiB": 5.731
+        }
+      }
+    },
+    "4k": {
+      "fixture": {
+        "proof": {
+          "size": "3840x2160",
+          "fps": 24,
+          "seconds": 180,
+          "frames": 4320,
+          "reference": "7e418dc56d68288d872eb84a4f858fdcfa843a52b569369cd4c7e34049b34ca9",
+          "sequence": "5c657e3bff27450270501eb354319e01c8ce871c67be743d2595fac3b4253b6c",
+          "audioChannels": 2,
+          "sampleRate": 48000
+        },
+        "verification": {
+          "audio": {
+            "codec": "aac",
+            "channels": 2,
+            "rate": 48000,
+            "duration": 180.0,
+            "decodedSamples": 8640000,
+            "pcmSha256": "6401cfda999a365bf5652a51fcfb9f5162d6fa8036e2de729d264f67dd75a861"
+          },
+          "result.mp4": {
+            "rgbSamplesPassed": true,
+            "bytes": 364625116,
+            "duration": 180.0,
+            "frameCount": 4320,
+            "maxPtsError": 3.3333333333333335e-07,
+            "terminalError": 0.0,
+            "rgbSamplePsnrDb": [
+              42.29,
+              37.558,
+              37.801
+            ],
+            "sha256": "16faebc35c810d8db43588ba5c01f03780a9be7a0c77474280d572075af19cbe"
+          },
+          "result_mask.mp4": {
+            "rgbSamplesPassed": true,
+            "bytes": 47626227,
+            "duration": 180.0,
+            "frameCount": 4320,
+            "maxPtsError": 3.3333333333333335e-07,
+            "terminalError": 0.0,
+            "rgbSamplePsnrDb": [
+              41.713,
+              41.699,
+              41.73
+            ],
+            "sha256": "a25a925f8d57c1b46d33f78d3c783cebb94506331b0b83b9c5eecf95e3848603"
+          }
+        },
+        "sha": {
+          "result.mp4": "16faebc35c810d8db43588ba5c01f03780a9be7a0c77474280d572075af19cbe",
+          "result.mp4.media.json": "348c80d69d1dbb4fdc37f07f13fa119eafd4fc7b702dede5117fe526d1d69b13",
+          "result_mask.mp4": "a25a925f8d57c1b46d33f78d3c783cebb94506331b0b83b9c5eecf95e3848603",
+          "result_mask.mp4.media.json": "5aba2c4d1700dada1144ef132dade4c348191010d7bf844630e75878742e1339"
+        }
+      },
+      "trials": {
+        "old": [
+          {
+            "size": "4k",
+            "metrics": {
+              "uiMs": 1136,
+              "serviceMs": 929,
+              "bytes": 419261176,
+              "nodeBaseMiB": 161.867,
+              "nodePeakMiB": 257.402,
+              "nodeGrowthMiB": 95.535,
+              "buffersMiB": 101.329,
+              "jsStartMiB": 4.837,
+              "jsPeakMiB": 5.437
+            },
+            "version": "159.0.8154.113",
+            "before": true,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "4k",
+            "metrics": {
+              "uiMs": 1129,
+              "serviceMs": 936,
+              "bytes": 419261176,
+              "nodeBaseMiB": 156.461,
+              "nodePeakMiB": 257.586,
+              "nodeGrowthMiB": 101.125,
+              "buffersMiB": 102.329,
+              "jsStartMiB": 4.853,
+              "jsPeakMiB": 5.592
+            },
+            "version": "159.0.8154.113",
+            "before": true,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "4k",
+            "metrics": {
+              "uiMs": 1132,
+              "serviceMs": 839,
+              "bytes": 419261176,
+              "nodeBaseMiB": 154.023,
+              "nodePeakMiB": 253.105,
+              "nodeGrowthMiB": 99.082,
+              "buffersMiB": 100.329,
+              "jsStartMiB": 4.833,
+              "jsPeakMiB": 5.629
+            },
+            "version": "159.0.8154.113",
+            "before": true,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "4k",
+            "metrics": {
+              "uiMs": 1138,
+              "serviceMs": 999,
+              "bytes": 419261176,
+              "nodeBaseMiB": 154.023,
+              "nodePeakMiB": 255.281,
+              "nodeGrowthMiB": 101.258,
+              "buffersMiB": 101.266,
+              "jsStartMiB": 4.842,
+              "jsPeakMiB": 5.527
+            },
+            "version": "159.0.8154.113",
+            "before": true,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          }
+        ],
+        "new": [
+          {
+            "size": "4k",
+            "metrics": {
+              "uiMs": 1137,
+              "serviceMs": 778,
+              "bytes": 419261176,
+              "nodeBaseMiB": 154.484,
+              "nodePeakMiB": 179.773,
+              "nodeGrowthMiB": 25.289,
+              "buffersMiB": 8.489,
+              "jsStartMiB": 4.539,
+              "jsPeakMiB": 5.87
+            },
+            "version": "159.0.8154.113",
+            "before": false,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "4k",
+            "metrics": {
+              "uiMs": 675,
+              "serviceMs": 657,
+              "bytes": 419261176,
+              "nodeBaseMiB": 152.445,
+              "nodePeakMiB": 184.348,
+              "nodeGrowthMiB": 31.902,
+              "buffersMiB": 12.72,
+              "jsStartMiB": 4.79,
+              "jsPeakMiB": 5.487
+            },
+            "version": "159.0.8154.113",
+            "before": false,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "4k",
+            "metrics": {
+              "uiMs": 742,
+              "serviceMs": 726,
+              "bytes": 419261176,
+              "nodeBaseMiB": 156.297,
+              "nodePeakMiB": 185.801,
+              "nodeGrowthMiB": 29.504,
+              "buffersMiB": 13.567,
+              "jsStartMiB": 4.798,
+              "jsPeakMiB": 5.801
+            },
+            "version": "159.0.8154.113",
+            "before": false,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          },
+          {
+            "size": "4k",
+            "metrics": {
+              "uiMs": 690,
+              "serviceMs": 675,
+              "bytes": 419261176,
+              "nodeBaseMiB": 152.613,
+              "nodePeakMiB": 185.082,
+              "nodeGrowthMiB": 32.469,
+              "buffersMiB": 14.883,
+              "jsStartMiB": 4.838,
+              "jsPeakMiB": 5.349
+            },
+            "version": "159.0.8154.113",
+            "before": false,
+            "posts": 1,
+            "verified": "verified",
+            "seekSeconds": 90,
+            "hashesMatched": 4,
+            "originalsUnchanged": true
+          }
+        ]
+      },
+      "medians": {
+        "old": {
+          "uiMs": 1134.0,
+          "serviceMs": 932.5,
+          "bytes": 419261176.0,
+          "nodeBaseMiB": 155.242,
+          "nodePeakMiB": 256.3415,
+          "nodeGrowthMiB": 100.1035,
+          "buffersMiB": 101.2975,
+          "jsStartMiB": 4.8395,
+          "jsPeakMiB": 5.5595
+        },
+        "new": {
+          "uiMs": 716.0,
+          "serviceMs": 700.5,
+          "bytes": 419261176.0,
+          "nodeBaseMiB": 153.5485,
+          "nodePeakMiB": 184.715,
+          "nodeGrowthMiB": 30.703,
+          "buffersMiB": 13.1435,
+          "jsStartMiB": 4.794,
+          "jsPeakMiB": 5.644
+        }
+      }
+    }
+  },
+  "development": {
+    "note": "1080p exploratory runs during 4K sample preparation, earlier 512 KiB implementation. Excluded from medians.",
+    "pilot": [
+      {
+        "size": "1080p",
+        "metrics": {
+          "uiMs": 1502,
+          "serviceMs": 1171,
+          "bytes": 411241176,
+          "nodeBaseMiB": 156.793,
+          "nodePeakMiB": 255.277,
+          "nodeGrowthMiB": 98.484,
+          "buffersMiB": 101.266,
+          "jsStartMiB": 4.91,
+          "jsPeakMiB": 5.591
+        },
+        "version": "159.0.8154.113",
+        "before": true,
+        "posts": 1,
+        "verified": "verified",
+        "seekSeconds": 90,
+        "hashesMatched": 4,
+        "originalsUnchanged": true
+      },
+      {
+        "size": "1080p",
+        "metrics": {
+          "uiMs": 1854,
+          "serviceMs": 1739,
+          "bytes": 411241176,
+          "nodeBaseMiB": 164.301,
+          "nodePeakMiB": 177.895,
+          "nodeGrowthMiB": 13.594,
+          "buffersMiB": 16.689,
+          "jsStartMiB": 4.83,
+          "jsPeakMiB": 5.671
+        },
+        "version": "159.0.8154.113",
+        "before": false,
+        "posts": 1,
+        "verified": "verified",
+        "seekSeconds": 90,
+        "hashesMatched": 4,
+        "originalsUnchanged": true
+      }
+    ]
+  },
+  "remux": {
+    "rounds": 2,
+    "order": [
+      "old/new",
+      "new/old"
+    ],
+    "cases": {
+      "1080p": {
+        "fixture": {
+          "proof": {
+            "size": "1920x1080",
+            "seconds": 1080,
+            "frames": 25920,
+            "fps": 24,
+            "repeats": 6,
+            "nativeReceipts": false
+          },
+          "streams": {
+            "result.mp4": [
+              {
+                "codec_name": "h264",
+                "codec_type": "video",
+                "width": 1920,
+                "height": 1080,
+                "duration": "1080.000000",
+                "nb_frames": "25920"
+              },
+              {
+                "codec_name": "aac",
+                "codec_type": "audio",
+                "sample_rate": "48000",
+                "channels": 2,
+                "duration": "1080.000000",
+                "nb_frames": "50626"
+              }
+            ],
+            "result_mask.mp4": [
+              {
+                "codec_name": "h264",
+                "codec_type": "video",
+                "width": 1920,
+                "height": 1080,
+                "duration": "1080.000000",
+                "nb_frames": "25920"
+              }
+            ]
+          },
+          "sha": {
+            "result.mp4": "08bb89a1a5c88922e7eca445e98a9af62c3cf1277cacc075f10bc20c772cb843",
+            "result_mask.mp4": "bb549b16064b58f4717f8435291fbbfe60619bac8a9cf9406a9250c8d218c81c"
+          }
+        },
+        "trials": {
+          "old": [
+            {
+              "size": "1080p",
+              "metrics": {
+                "uiMs": 5796,
+                "serviceMs": 5555,
+                "bytes": 2425395462,
+                "nodeBaseMiB": 159.203,
+                "nodePeakMiB": 266.285,
+                "nodeGrowthMiB": 107.082,
+                "buffersMiB": 122.266,
+                "jsStartMiB": 4.834,
+                "jsPeakMiB": 6.328
+              },
+              "version": "159.0.8154.113",
+              "before": true,
+              "posts": 1,
+              "verified": "verified",
+              "seekSeconds": 540,
+              "hashesMatched": 2,
+              "originalsUnchanged": true
+            },
+            {
+              "size": "1080p",
+              "metrics": {
+                "uiMs": 4706,
+                "serviceMs": 4578,
+                "bytes": 2425395462,
+                "nodeBaseMiB": 161.074,
+                "nodePeakMiB": 256.219,
+                "nodeGrowthMiB": 95.145,
+                "buffersMiB": 111.266,
+                "jsStartMiB": 4.826,
+                "jsPeakMiB": 6.039
+              },
+              "version": "159.0.8154.113",
+              "before": true,
+              "posts": 1,
+              "verified": "verified",
+              "seekSeconds": 540,
+              "hashesMatched": 2,
+              "originalsUnchanged": true
+            }
+          ],
+          "new": [
+            {
+              "size": "1080p",
+              "metrics": {
+                "uiMs": 3268,
+                "serviceMs": 3122,
+                "bytes": 2425395462,
+                "nodeBaseMiB": 156.453,
+                "nodePeakMiB": 165.223,
+                "nodeGrowthMiB": 8.77,
+                "buffersMiB": 11.726,
+                "jsStartMiB": 4.797,
+                "jsPeakMiB": 5.885
+              },
+              "version": "159.0.8154.113",
+              "before": false,
+              "posts": 1,
+              "verified": "verified",
+              "seekSeconds": 540,
+              "hashesMatched": 2,
+              "originalsUnchanged": true
+            },
+            {
+              "size": "1080p",
+              "metrics": {
+                "uiMs": 3283,
+                "serviceMs": 2915,
+                "bytes": 2425395462,
+                "nodeBaseMiB": 152.465,
+                "nodePeakMiB": 182.039,
+                "nodeGrowthMiB": 29.574,
+                "buffersMiB": 14.886,
+                "jsStartMiB": 4.788,
+                "jsPeakMiB": 6.51
+              },
+              "version": "159.0.8154.113",
+              "before": false,
+              "posts": 1,
+              "verified": "verified",
+              "seekSeconds": 540,
+              "hashesMatched": 2,
+              "originalsUnchanged": true
+            }
+          ]
+        },
+        "medians": {
+          "old": {
+            "uiMs": 5251.0,
+            "serviceMs": 5066.5,
+            "bytes": 2425395462.0,
+            "nodeBaseMiB": 160.1385,
+            "nodePeakMiB": 261.252,
+            "nodeGrowthMiB": 101.1135,
+            "buffersMiB": 116.766,
+            "jsStartMiB": 4.83,
+            "jsPeakMiB": 6.1835
+          },
+          "new": {
+            "uiMs": 3275.5,
+            "serviceMs": 3018.5,
+            "bytes": 2425395462.0,
+            "nodeBaseMiB": 154.459,
+            "nodePeakMiB": 173.631,
+            "nodeGrowthMiB": 19.172,
+            "buffersMiB": 13.306,
+            "jsStartMiB": 4.7925,
+            "jsPeakMiB": 6.1975
+          }
+        }
+      },
+      "4k": {
+        "fixture": {
+          "proof": {
+            "size": "3840x2160",
+            "seconds": 1080,
+            "frames": 25920,
+            "fps": 24,
+            "repeats": 6,
+            "nativeReceipts": false
+          },
+          "streams": {
+            "result.mp4": [
+              {
+                "codec_name": "h264",
+                "codec_type": "video",
+                "width": 3840,
+                "height": 2160,
+                "duration": "1080.000000",
+                "nb_frames": "25920"
+              },
+              {
+                "codec_name": "aac",
+                "codec_type": "audio",
+                "sample_rate": "48000",
+                "channels": 2,
+                "duration": "1080.000000",
+                "nb_frames": "50626"
+              }
+            ],
+            "result_mask.mp4": [
+              {
+                "codec_name": "h264",
+                "codec_type": "video",
+                "width": 3840,
+                "height": 2160,
+                "duration": "1080.000000",
+                "nb_frames": "25920"
+              }
+            ]
+          },
+          "sha": {
+            "result.mp4": "e4eb99f074b066c974ca4f2243fe91471d57db04179a508bef508b034fc63e53",
+            "result_mask.mp4": "ecedc2158e1a49ac0fb7262df5c6fd9955b714a52fda23c0779b54a745d191e6"
+          }
+        },
+        "trials": {
+          "old": [
+            {
+              "size": "4k",
+              "metrics": {
+                "uiMs": 5064,
+                "serviceMs": 4762,
+                "bytes": 2473515150,
+                "nodeBaseMiB": 158.465,
+                "nodePeakMiB": 253.91,
+                "nodeGrowthMiB": 95.445,
+                "buffersMiB": 109.266,
+                "jsStartMiB": 4.867,
+                "jsPeakMiB": 6.312
+              },
+              "version": "159.0.8154.113",
+              "before": true,
+              "posts": 1,
+              "verified": "verified",
+              "seekSeconds": 540,
+              "hashesMatched": 2,
+              "originalsUnchanged": true
+            },
+            {
+              "size": "4k",
+              "metrics": {
+                "uiMs": 5792,
+                "serviceMs": 5538,
+                "bytes": 2473515150,
+                "nodeBaseMiB": 156.223,
+                "nodePeakMiB": 251.113,
+                "nodeGrowthMiB": 94.891,
+                "buffersMiB": 108.266,
+                "jsStartMiB": 4.834,
+                "jsPeakMiB": 6.59
+              },
+              "version": "159.0.8154.113",
+              "before": true,
+              "posts": 1,
+              "verified": "verified",
+              "seekSeconds": 540,
+              "hashesMatched": 2,
+              "originalsUnchanged": true
+            }
+          ],
+          "new": [
+            {
+              "size": "4k",
+              "metrics": {
+                "uiMs": 3282,
+                "serviceMs": 3262,
+                "bytes": 2473515150,
+                "nodeBaseMiB": 151.477,
+                "nodePeakMiB": 181.277,
+                "nodeGrowthMiB": 29.801,
+                "buffersMiB": 14.222,
+                "jsStartMiB": 4.847,
+                "jsPeakMiB": 6.386
+              },
+              "version": "159.0.8154.113",
+              "before": false,
+              "posts": 1,
+              "verified": "verified",
+              "seekSeconds": 540,
+              "hashesMatched": 2,
+              "originalsUnchanged": true
+            },
+            {
+              "size": "4k",
+              "metrics": {
+                "uiMs": 3997,
+                "serviceMs": 3656,
+                "bytes": 2473515150,
+                "nodeBaseMiB": 154.656,
+                "nodePeakMiB": 164.234,
+                "nodeGrowthMiB": 9.578,
+                "buffersMiB": 8.825,
+                "jsStartMiB": 4.842,
+                "jsPeakMiB": 6.654
+              },
+              "version": "159.0.8154.113",
+              "before": false,
+              "posts": 1,
+              "verified": "verified",
+              "seekSeconds": 540,
+              "hashesMatched": 2,
+              "originalsUnchanged": true
+            }
+          ]
+        },
+        "medians": {
+          "old": {
+            "uiMs": 5428.0,
+            "serviceMs": 5150.0,
+            "bytes": 2473515150.0,
+            "nodeBaseMiB": 157.344,
+            "nodePeakMiB": 252.5115,
+            "nodeGrowthMiB": 95.168,
+            "buffersMiB": 108.766,
+            "jsStartMiB": 4.8505,
+            "jsPeakMiB": 6.451
+          },
+          "new": {
+            "uiMs": 3639.5,
+            "serviceMs": 3459.0,
+            "bytes": 2473515150.0,
+            "nodeBaseMiB": 153.0665,
+            "nodePeakMiB": 172.7555,
+            "nodeGrowthMiB": 19.6895,
+            "buffersMiB": 11.5235,
+            "jsStartMiB": 4.8445,
+            "jsPeakMiB": 6.52
+          }
+        }
+      }
+    }
+  }
+}

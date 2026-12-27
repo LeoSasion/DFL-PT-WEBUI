@@ -1,6 +1,7 @@
-export const activeJobStates = new Set(["queued", "starting", "running", "waiting_input", "stopping"]);
+export { activeJobStates } from "../../shared/task-states.mjs";
 
 export function jobPresentation(job) {
+  if (job?.exitUnconfirmed) return { label: "退出未确认", tone: "amber" };
   if (job?.state === "cancelled") {
     if (job.stopReason === "safe-stop-before-start") return { label: "启动前已停止", tone: "muted" };
     if (job.stopReason === "safe-stop-timeout") return { label: "停止超时，保存未确认", tone: "amber" };
@@ -9,6 +10,7 @@ export function jobPresentation(job) {
     if (job.stopReason === "safe-stop") return { label: "已安全停止", tone: "green" };
     return { label: "已停止", tone: "muted" };
   }
+  if (job?.state === "stopping" && job.stopIssue) return { label:"退出未确认", tone:"amber" };
   if (job?.state === "stopping" && ["force-kill", "safe-stop-timeout", "safe-stop-before-start"].includes(job.stopReason)) {
     return { label: "正在停止", tone: "amber" };
   }

@@ -472,8 +472,13 @@ test("alignment repair preview uses 68 real source points without mutating the J
   const target = resolveAlignedImage("src", encodeURIComponent(face.alignedName));
   const before = await stat(target);
   const preview = await previewAlignedRepair("src", encodeURIComponent(face.alignedName), {
-    landmarks: face.landmarks,
+    landmarks: face.landmarks, revision:face.revision,
+    sourceRevision:coverage.items.find(item => item.faces.includes(face)).revision,
   });
+  assert.equal(preview.revision,face.revision);
+  await assert.rejects(previewAlignedRepair("src", encodeURIComponent(face.alignedName), {
+    landmarks:face.landmarks, revision:"0".repeat(64),
+  }), { code:"ALIGNED_IMAGE_CHANGED" });
   const after = await stat(target);
   assert.match(preview.previewDataUrl, /^data:image\/jpeg;base64,/);
   assert.equal(preview.landmarks.length, 68);
@@ -1162,6 +1167,7 @@ test("runtime state ignores stale snapshots and out-of-order job events", () => 
       state: "failed",
       sequence: 13,
       endedAt: "2026-07-30T00:00:00.000Z",
+      latestPrompt: null, promptInfo: null, inputAllowed: false,
       exitCode: 1,
     },
   );

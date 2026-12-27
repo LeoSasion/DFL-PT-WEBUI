@@ -22,6 +22,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { getNavigationWorkflowGroup, getWorkflowNavigation, workflowGroups } from "../data/dashboard.js";
+import { workflowAttention } from "../domain/workflow-readiness.js";
 import { useI18n } from "../i18n.jsx";
 
 const DESKTOP_BREAKPOINT = 1020;
@@ -205,33 +206,42 @@ export function ProjectHeader({ projectName, workspacePath, serviceState, teleme
 export function WorkflowBar({ activeNav = "overview", selectedStage, stageStates = {}, onSelectStage }) {
   const { t } = useI18n();
   const navigation = getWorkflowNavigation(activeNav);
+  const attentionLabels = {
+    unconfirmed: "待复核", input: "等待输入", active: "进行中",
+    delivery: "发布待恢复", failed: "失败", review: "待复核",
+  };
+  const groups = { preprocess:["material","frames","faces","clean","mask"], training:["train","diagnose"], postprocess:["merge","encode"] };
   if (navigation.kind === "groups") return (
     <nav className="workflow-bar workflow-groups" aria-label={t("项目流程")}>
-      {navigation.stages.map((group, index) => (
-        <div className="workflow-segment" key={group.id}>
-          <button className={`workflow-step ${navigation.group === group.id ? "is-current" : ""}`} type="button"
-            aria-current={navigation.group === group.id ? "step" : undefined}
-            onClick={() => onSelectStage({ id: group.stage, label: t(group.label) })}>
-            <span className="stage-number">{index + 1}</span>
-            <span className="stage-copy"><strong>{t(group.label)}</strong><small>{t(group.description)}</small></span>
-          </button>
-          {index < navigation.stages.length - 1 ? <IconChevronRight className="workflow-arrow" size={17} stroke={1.3} aria-hidden="true" /> : null}
-        </div>
-      ))}
+      {navigation.stages.map((group, index) => {
+        const attention = workflowAttention(groups[group.id].map(key => stageStates[key]));
+        return (
+          <div className="workflow-segment" key={group.id}>
+            <button className={`workflow-step is-${attention ?? "idle"} ${navigation.group === group.id ? "is-current" : ""}`} type="button"
+              aria-current={navigation.group === group.id ? "step" : undefined}
+              onClick={() => onSelectStage({ id: group.stage, label: t(group.label) })}>
+              <span className="stage-number">{index + 1}</span>
+              <span className="stage-copy"><strong>{t(group.label)}</strong><small>{t(attentionLabels[attention] ?? group.description)}</small></span>
+            </button>
+            {index < navigation.stages.length - 1 ? <IconChevronRight className="workflow-arrow" size={17} stroke={1.3} aria-hidden="true" /> : null}
+          </div>
+        );
+      })}
     </nav>
   );
   return (
-    <nav className="workflow-bar" aria-label={t("项目流程")}>
+    <nav id="workflow-stages" className="workflow-bar" aria-label={t("项目流程")}>
       {navigation.stages.map((stage, index) => {
         const actualState = stageStates[stage.id] ?? stage.state;
         const selected = selectedStage === stage.id;
         const stateLabel = actualState === "done"
           ? t(["train","merge","encode"].includes(stage.id) ? "成果可用" : "完成")
+          : actualState === "input" ? t("等待输入")
           : actualState === "active"
             ? t("进行中")
             : actualState === "available" ? t("检测到已有产物")
             : actualState === "delivery" ? t("发布待恢复")
-            : actualState === "unconfirmed" ? t(stage.id === "encode" ? "退出未确认" : "本次保存未确认")
+            : actualState === "unconfirmed" ? t(stage.id === "train" ? "本次保存未确认" : "退出未确认")
             : actualState === "failed"
               ? t("失败")
               : actualState === "review" ? t("待复核") : t(stage.id === "mask" ? "可选" : "未运行");

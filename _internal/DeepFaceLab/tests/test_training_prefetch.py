@@ -215,8 +215,10 @@ def test_bridge_overlaps_next_step_and_saves_only_consumed_data(enabled, tmp_pat
         def save(path, state):
             assert state == sync.state_dict()
             saved.append(engine.iteration)
+            path.write_bytes(str(engine.iteration).encode())
 
         engine.train_step, engine.save = step, save
+        engine.metadata = lambda: {'stage_history': [{'index': 0}]}
         web_bridge._run_training(args, engine, 'isolated', tmp_path / 'model', pair, heartbeat)
         if end == 'close':
             assert saved == [0, 1]

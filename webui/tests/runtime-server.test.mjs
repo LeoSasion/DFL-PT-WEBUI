@@ -35,7 +35,11 @@ class FakeJobManager extends EventEmitter {
   async sendInput() { return this.job; }
   resize() { return true; }
   async control() { return this.job; }
-  async archiveCompleted() { return { archived: 1, path: "archive" }; }
+  async previewArchive() { return { jobIds:["completed"], version:"fixture" }; }
+  async archiveCompleted({ preview }) {
+    assert.deepEqual(preview,await this.previewArchive());
+    return { archived: 1, path: "archive" };
+  }
 }
 
 class FakeTrainingEvaluationManager {
@@ -82,6 +86,7 @@ test("runtime server issues a loopback session and protects writes/WebSocket", a
   assert.equal(health.data.loopbackOnly, true);
   assert.equal(health.data.capabilities.pty, true);
   const cookie = healthResponse.headers.get("set-cookie").split(";")[0];
+  const scope = { "X-DFL-Project":health.data.project.id, "X-DFL-Instance":health.data.instanceId };
 
   const forbidden = await fetch(`${baseUrl}/api/jobs`, {
     method: "POST",
@@ -98,10 +103,12 @@ test("runtime server issues a loopback session and protects writes/WebSocket", a
     headers: {
       "Content-Type": "application/json",
       Cookie: cookie,
+      ...scope,
       Origin: origin,
     },
     body: JSON.stringify({
       commandId: "src.extract_frames",
+      requestId: crypto.randomUUID(),
       launchMode: "guided",
       parameters: { outputExt: "png", fps: 0 },
     }),
@@ -117,6 +124,7 @@ test("runtime server issues a loopback session and protects writes/WebSocket", a
       headers: {
         "Content-Type": "application/json",
         Cookie: cookie,
+        ...scope,
         Origin: origin,
       },
       body: JSON.stringify({
@@ -233,14 +241,16 @@ test("runtime server issues a loopback session and protects writes/WebSocket", a
   const telemetryBody = await telemetryResponse.json();
   assert.ok(Array.isArray(telemetryBody.data.gpus));
 
+  const preview = await fetch(`${baseUrl}/api/jobs/archive-completed`, { headers:{Origin:origin} });
   const archived = await fetch(`${baseUrl}/api/jobs/archive-completed`, {
     method: "POST",
-    headers: { Cookie: cookie, Origin: origin },
+    body:JSON.stringify((await preview.json()).data),
+    headers: { Cookie: cookie, Origin: origin, ...scope },
   });
   assert.equal(archived.status, 200);
   assert.equal((await archived.json()).data.archived, 1);
 
-  const webSocket = new WebSocket(`ws://127.0.0.1:${address.port}/ws?jobId=fake-job-1`, {
+  const webSocket = new WebSocket(`ws://127.0.0.1:${address.port}/ws?jobId=fake-job-1&projectId=${health.data.project.id}&instanceId=${health.data.instanceId}`, {
     headers: { Cookie: cookie, Origin: origin },
   });
   t.after(() => webSocket.close());

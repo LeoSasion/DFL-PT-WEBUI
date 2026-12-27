@@ -14,6 +14,16 @@ from facelib import FaceType
 from .Sample import Sample, SampleType
 
 
+def _read_face_metadata(filename, log_error):
+    image = DFLIMG.load(Path(filename))
+    if image is None or not image.has_data():
+        log_error(f"FaceSamplesLoader：{filename} 不是 DFL 图片文件。")
+        return None
+    return (image.get_face_type(), image.get_shape(), image.get_landmarks(),
+            image.get_seg_ie_polys(), image.get_xseg_mask_compressed(),
+            image.get_eyebrows_expand_mod(), image.get_source_filename())
+
+
 class SampleLoader:
     samples_cache = dict()
     @staticmethod
@@ -68,8 +78,12 @@ class SampleLoader:
         return samples[sample_type]
 
     @staticmethod
-    def load_face_samples ( image_paths):
-        result = FaceSamplesLoaderSubprocessor(image_paths).run()
+    def load_face_samples(image_paths, *, in_process=False):
+        if in_process:
+            result = ((filename, _read_face_metadata(filename, io.log_err))
+                      for filename in io.progress_bar_generator(image_paths, "Loading samples"))
+        else:
+            result = FaceSamplesLoaderSubprocessor(image_paths).run()
         sample_list = []
 
         for filename, data in result:
@@ -151,21 +165,7 @@ class FaceSamplesLoaderSubprocessor(Subprocessor):
         #override
         def process_data(self, data):
             idx, filename = data
-            dflimg = DFLIMG.load (Path(filename))
-
-            if dflimg is None or not dflimg.has_data():
-                self.log_err (f"FaceSamplesLoader：{filename} 不是 DFL 图片文件。")
-                data = None
-            else:
-                data = (dflimg.get_face_type(),
-                        dflimg.get_shape(),
-                        dflimg.get_landmarks(),
-                        dflimg.get_seg_ie_polys(),
-                        dflimg.get_xseg_mask_compressed(),
-                        dflimg.get_eyebrows_expand_mod(),
-                        dflimg.get_source_filename() )
-
-            return idx, data
+            return idx, _read_face_metadata(filename, self.log_err)
 
         #override
         def get_data_name (self, data):

@@ -6,6 +6,7 @@ import re
 
 from core.file_hash import file_sha256
 from me_backend.model_lock import model_write_lock
+from me_backend.checkpoint_publication import verify_stages
 from me_backend.web_bridge import validate_model_name
 from .checkpoint import FORMAT, VERSION, read_checkpoint
 from .config import IDENTITY_FIELDS, TrainConfig
@@ -84,7 +85,9 @@ def pretraining_source(directory, expected_sha256=None):
         for key in ("training_mode", "iteration", "config", "vae_sha256", "vae_contract", "architecture"):
             if key not in payload or payload[key] != metadata.get(key):
                 raise ValueError(f"TAE parent metadata and checkpoint differ: {key}")
-        for key in ("optimizer_updates", "stage_index", "stage_updates", "stage_history", "pretraining_data"):
+        if "stage_history" in metadata or "stage_summary" in metadata:
+            verify_stages(metadata, payload)
+        for key in ("optimizer_updates", "stage_index", "stage_updates", "pretraining_data"):
             if key in metadata and metadata[key] != payload.get(key):
                 raise ValueError(f"TAE parent metadata and checkpoint differ: {key}")
         config = TrainConfig.from_dict(payload["config"])

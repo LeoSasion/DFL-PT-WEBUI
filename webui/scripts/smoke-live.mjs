@@ -63,7 +63,7 @@ if (jobsPayload.data.length) {
   const snapshot = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("WebSocket snapshot timed out")), 5000);
     const webSocket = new WebSocket(
-      `${socketOrigin}/ws?jobId=${encodeURIComponent(jobId)}`,
+      `${socketOrigin}/ws?${new URLSearchParams({ jobId, projectId:healthPayload.data.project.id, instanceId:healthPayload.data.instanceId })}`,
       { headers: { Cookie: cookie, Origin: origin } },
     );
 

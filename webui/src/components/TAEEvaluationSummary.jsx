@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { runtimeApi } from "../runtime/api.js";
 import { useI18n } from "../i18n.jsx";
 import "./TAEEvaluationSummary.css";
 
@@ -23,6 +24,33 @@ function PreferredSnapshot({ storageKey, snapshotId }) {
     {active ? t("取消最佳标记") : t("标为本组最佳")}</button>{" "}
     {failed ? t("浏览器无法保存标记") : t("本机标记不保留模型文件，回滚需另有对应备份。")}
     {preferred && !active ? <code>{preferred}</code> : null}</p>;
+}
+
+function RetainEvaluation({ model, snapshot }) {
+  const { t } = useI18n();
+  const [state, setState] = useState("idle");
+  const [result, setResult] = useState(null);
+  const retain = async () => {
+    setState("saving");
+    try {
+      setResult(await runtimeApi.retainEvaluation(model.name, snapshot.snapshotId));
+      setState("saved");
+    } catch (error) {
+      setState(error.code === "EVALUATION_GENERATION_UNAVAILABLE" ? "missing" : "unknown");
+    }
+  };
+  if (result) return <p role="status">{t("已保留手动恢复点，可在素材管理中查看模型恢复点。")} <code>{result.id}</code></p>;
+  return <div className="evaluation-retain">
+    {state === "confirm" ? <>
+      <p>{t("将复制与评测完全匹配的模型和历史，额外占用磁盘空间。手动恢复点会长期保留。")}</p>
+      <strong>{model.name} · {t("第 {count} 步", { count: snapshot.iteration })}</strong>{" "}
+      <button className="button primary" type="button" onClick={retain}>{t("确认保留")}</button>{" "}
+      <button className="button secondary" type="button" onClick={()=>setState("idle")}>{t("取消")}</button>
+    </> : <button className="button secondary" type="button" disabled={state === "saving"} onClick={()=>setState("confirm")}>
+      {t(state === "saving" ? "正在核对并保留…" : "保留此评测版本")}</button>}
+    {state === "missing" && <p role="alert">{t("当前模型及备份中找不到与该评测完全匹配的权重。")}</p>}
+    {state === "unknown" && <p role="alert">{t("留存未确认。请检查模型是否已停止、磁盘空间及模型恢复点，确认后再试。")}</p>}
+  </div>;
 }
 
 export function TAEEvaluationSummary({ model, snapshot, baseline, expanded }) {
@@ -66,5 +94,7 @@ export function TAEEvaluationSummary({ model, snapshot, baseline, expanded }) {
     {report.initialization ? <p>{t("派生自")} {report.initialization.model_name} · {report.initialization.iteration}
       {" · "}<code>{report.initialization.checkpoint_sha256}</code></p> : null}
     {report.comparisonKey && snapshot.snapshotId ? <PreferredSnapshot key={key} storageKey={key} snapshotId={snapshot.snapshotId}/> : null}
+    {snapshot.integrityStatus === "summary-verified" && report.checkpointSha256
+      ? <RetainEvaluation key={snapshot.snapshotId} model={model} snapshot={snapshot}/> : null}
   </details>;
 }

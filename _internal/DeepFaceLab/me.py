@@ -74,7 +74,10 @@ def import_tf(args):
 
 def backup_command(args):
     from me_backend.checkpoint_backup import list_backups, restore_backup
-    if args.command == 'list-backups':
+    if args.command == 'recover-save':
+        from me_backend.checkpoint_publication import recover_save
+        result = recover_save(args.model, 'ME', expected_journal=args.expected_journal)
+    elif args.command == 'list-backups':
         result = {'model': str(Path(args.model).resolve()), 'backups': list_backups(args.model, verify=True)}
     else:
         result = restore_backup(args.model, args.backup_id)
@@ -111,10 +114,14 @@ def main():
     backup_restore = sub.add_parser('restore-backup', help='Restore an explicitly selected ME backup after training stops')
     backup_restore.add_argument('--model', required=True)
     backup_restore.add_argument('--backup-id', required=True)
+    recover = sub.add_parser('recover-save', help='Finish an interrupted ME checkpoint publication')
+    recover.add_argument('--model', required=True)
+    recover.add_argument('--expected-journal')
     backup_restore.set_defaults(func=backup_command)
+    recover.set_defaults(func=backup_command)
     for command in (t, w, i):
         command.add_argument('--device', default='cuda', help='cpu, cuda, cuda:0, or multiple GPUs cuda:0,1')
-    for command in (t, w, i, legacy, backup_list, backup_restore):
+    for command in (t, w, i, legacy, backup_list, backup_restore, recover):
         command.add_argument('--threads', type=int, default=4)
     args = parser.parse_args()
     torch.set_num_threads(args.threads)

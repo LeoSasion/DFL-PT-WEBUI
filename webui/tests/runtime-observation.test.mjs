@@ -1,3 +1,4 @@
+import { inputChannel } from "../src/runtime/terminal-input.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
@@ -26,7 +27,7 @@ const event = (sequence, jobId = "a") => ({ jobId, sequence, type: "terminal.out
 // Execute the production hook with React's relevant state/effect semantics:
 // stable refs/setters, dependency comparisons, batched renders and cleanup
 // before replacement effects. All API calls, clocks and sockets are local.
-function mountRuntime(overrides = {}, { timeoutMs = 30 } = {}) {
+function mountRuntime(overrides = {}, { timeoutMs = 30, document } = {}) {
   const hooks = [];
   const timers = new Map();
   const sockets = [];
@@ -83,6 +84,8 @@ function mountRuntime(overrides = {}, { timeoutMs = 30 } = {}) {
       hooks[slot] = record;
       if (!previous || !sameDeps(previous.deps, deps)) effects.push(record);
     },
+    inputChannel,
+    document,
     runtimeApi: api,
     runtimeWebSocketUrl: (id, after) => `ws://test/${id}?after=${after}`,
     withRequestDeadline: (action, options) => withRequestDeadline(action, { ...options, timeoutMs }),
@@ -201,6 +204,22 @@ test("refresh is single-flight, releases an abort-ignoring read, and does not la
   assert.equal(harness.value.health.project.id, "new");
 });
 
+test("static command catalog is reused only within one instance and project", async t=>{
+  let calls=0,instanceId="server-a",id="first";
+  const app=mountRuntime({
+    health:async()=>({project:{id},instanceId}),
+    commands:async()=>[{id:String(++calls)}],
+  });
+  t.after(()=>app.unmount());
+  await flush();
+  for(const [server,project,expected] of [["server-a","first",1],["server-b","first",2],["server-b","second",3]]) {
+    instanceId=server;id=project;
+    await app.value.refresh({quiet:true});await flush();
+    assert.equal(calls,expected);
+    assert.equal(app.value.commands[0].id,String(expected));
+  }
+});
+
 test("cleanup and effect replay abort the old lifecycle without hiding new results", async t => {
   const pending = deferred();
   const requests = [];
@@ -247,9 +266,11 @@ test("log bursts update terminal events and cursor without replacing visible job
   const harness = mountRuntime();
   t.after(() => harness.unmount());
   await flush();
+  const socket = harness.sockets[0];
+  socket.emit("message", {type:"terminal.ready",payload:job()});
+  await flush();
   const initialJobs = harness.value.jobs;
   const initialJob = harness.value.selectedJob;
-  const socket = harness.sockets[0];
   for (let sequence = 1; sequence <= 50; sequence += 1) {
     socket.emit("message", event(sequence));
     await flush();
@@ -267,6 +288,26 @@ test("log bursts update terminal events and cursor without replacing visible job
   await flush();
   assert.equal(harness.value.jobs, metricJobs);
   assert.equal(harness.value.selectedJob.latestMetric.iteration, 10);
+});
+
+test("inventory revision tracks membership, state, end time and exit uncertainty independently of metrics", async t => {
+  const harness = mountRuntime();
+  t.after(() => harness.unmount());
+  await flush();
+  let revision = harness.value.workspaceRevision;
+  const socket = harness.sockets[0];
+  socket.emit("message", {type:"terminal.ready",payload:job()});
+  socket.emit("message", { jobId: "a", sequence: 1, type: "job.metric", payload: { iteration: 2 } });
+  await flush();
+  assert.equal(harness.value.workspaceRevision, revision);
+  let current = job();
+  for (const update of [{ state: "orphaned" }, { exitUnconfirmed: true }, { endedAt: "time" }, { id: "b" }]) {
+    current = { ...current, ...update, sequence: 5 };
+    harness.api.jobs = async () => [current];
+    await harness.value.refresh({ quiet: true });
+    await flush();
+    assert.equal(harness.value.workspaceRevision, ++revision);
+  }
 });
 
 test("switching tasks retains each cursor and rejects the previous task's late backlog", async t => {
@@ -330,6 +371,99 @@ test("project changes reset reused job IDs and ignore old project socket and tel
   assert.deepEqual(calls, [["project-a", 0], ["project-b", 0]]);
   assert.deepEqual(Array.from(harness.value.selectedEvents, item => item.sequence), [3]);
   assert.equal(harness.value.telemetry.project, "project-b");
+});
+
+test("project switch invalidates pending mutations and callbacks without replay", async t => {
+  const pending = deferred();
+  let writes = 0;
+  const write = () => { writes++; return pending.promise; };
+  const harness = mountRuntime({ start: write, retry: write, control: write, input: write });
+  t.after(() => harness.unmount());
+  await flush();
+  const original = harness.value;
+  const checks = [original.startJob("src.extract_frames"), original.retryJob("a"), original.control("close")]
+    .map(action => assert.rejects(action, /在原项目核对任务结果/));
+  harness.api.health = async () => ({ runtime: { current: { workspace: "project-b" } } });
+  harness.api.jobs = async () => [job("b")];
+  await original.refresh({ quiet: true });
+  await flush();
+  pending.resolve(job("old"));
+  await Promise.all(checks);
+  await assert.rejects(original.retryJob("a"), /项目已切换/);
+  await assert.rejects(original.sendInput("y"), /终端已切换/);
+  await flush();
+  assert.equal(writes, 3);
+  assert.equal(harness.value.selectedJobId, "b");
+  assert.deepEqual(Array.from(harness.value.jobs, item => item.id), ["b"]);
+});
+
+test("late terminal callbacks cannot send keys to a different tab", async t => {
+  const harness = mountRuntime({ jobs: async () => [job("a"), job("b")] });
+  t.after(() => harness.unmount());
+  await flush();
+  const previous = harness.value;
+  previous.selectJob(previous.selectedJobId === "a" ? "b" : "a");
+  await flush();
+  const socket = harness.sockets.at(-1);
+  const messages = [];
+  socket.readyState = 1;
+  socket.send = text => messages.push(JSON.parse(text));
+  await assert.rejects(previous.sendInput("y"), /终端已切换/);
+  previous.resize(1, 2);
+  socket.emit("open");
+  const payload = job(harness.value.selectedJobId);
+  socket.emit("message", {type:"snapshot",payload});
+  socket.emit("message", {type:"terminal.ready",payload:job("other")});
+  await flush();
+  assert.notEqual(harness.value.socketState,"connected");
+  await assert.rejects(harness.value.sendInput("n"), /恢复连接/);
+  assert.deepEqual(messages,[]);
+  socket.emit("message", {type:"terminal.ready",payload});
+  await flush();
+  assert.equal(harness.value.socketState,"connected");
+  const input = harness.value.sendInput("n");
+  const requestId = messages[0].requestId;
+  assert.ok(requestId);
+  socket.emit("message", {jobId:harness.value.selectedJobId,type:"terminal.receipt",requestId,payload:{status:"accepted"}});
+  await input;
+  harness.value.resize(80, 24);
+  assert.deepEqual(messages, [{ type:"terminal.input", input:"n", requestId }, { type:"terminal.resize", cols:80, rows:24 }]);
+});
+
+test("hidden tabs suspend GPU reads only and resume once without overlapping an in-flight sample", async () => {
+  const document = new EventTarget();
+  document.hidden = true;
+  const next = deferred();
+  let samples = 0, checks = 0;
+  const harness = mountRuntime({
+    telemetry: () => { samples++; return next.promise; },
+    health: async () => { checks++; return { runtime: {current:{workspace:"a"}} }; },
+  }, {document, timeoutMs:500});
+  const hide = flag => { document.hidden = flag; document.dispatchEvent(new Event("visibilitychange")); };
+  try {
+    await flush();
+    assert.equal(samples, 0);
+    assert.equal(harness.runTimer(5000), true);
+    await flush();
+    assert.equal(checks, 2);
+    hide(false);
+    hide(true);
+    hide(false);
+    await flush();
+    assert.equal(samples, 1);
+    hide(true);
+    next.resolve({available:true});
+    await flush();
+    assert.equal(harness.runTimer(3000), false);
+    hide(false);
+    await flush();
+    assert.equal(samples, 2);
+    hide(true);
+    assert.equal(harness.runTimer(3000), false);
+  } finally { harness.unmount(); }
+  hide(false);
+  await flush();
+  assert.equal(samples, 2);
 });
 
 test("telemetry does not overlap slow reads and recovers after an abort-ignoring timeout", async t => {
@@ -408,4 +542,45 @@ test("unmount aborts pending telemetry and backlog without later state writes or
   assert.equal(harness.updatesAfterUnmount, 0);
   assert.equal(harness.sockets.length, 0);
   assert.equal(harness.timers.size, 0);
+});
+
+test("a reopened evicted tab reads a fresh tail even if its job snapshot is newer", async t => {
+  const jobs = Array.from({length:10}, (_,i) => ({...job("j"+i), sequence:80, state:"succeeded"}));
+  const calls = [];
+  const harness = mountRuntime({
+    jobs: async () => jobs,
+    events: async (id, after) => {
+      calls.push([id, after]);
+      return after ? [] : [event(78,id),event(79,id)];
+    }
+  });
+  t.after(() => harness.unmount());
+  await flush();
+  for(const id of ["j8","j7","j6","j5","j4","j3","j2","j1","j0","j9","j0"]){
+    harness.value.selectJob(id);
+    await flush();
+  }
+  assert.deepEqual(calls.slice(-2),[["j9",0],["j0",79]]);
+  assert.deepEqual(Array.from(harness.value.selectedEvents,e=>e.sequence),[78,79]);
+  assert.equal(harness.value.selectedJobSequence,80);
+});
+
+
+test("socket replay never overrides the service recovery state or turns old prompts into live input", async t => {
+  const pending = { ...job(), state:"orphaned", exitUnconfirmed:true, inputAllowed:false };
+  const harness = mountRuntime({ jobs:async()=>[pending] });
+  t.after(() => harness.unmount());
+  await flush();
+  const socket = harness.sockets[0];
+  socket.emit("message", {type:"snapshot",payload:pending});
+  socket.emit("message", event(17));
+  socket.emit("message", {jobId:"a",sequence:18,type:"terminal.prompt",payload:{prompt:"old?"}});
+  socket.emit("message", {jobId:"a",sequence:19,type:"job.finished",payload:{state:"succeeded"}});
+  socket.emit("message", {type:"terminal.ready",payload:{...pending,error:"check receipt"}});
+  await flush();
+  assert.equal(harness.value.selectedJob.state,"orphaned");
+  assert.equal(harness.value.selectedJob.exitUnconfirmed,true);
+  assert.equal(harness.value.selectedJob.error,"check receipt");
+  assert.equal(harness.value.selectedJob.latestPrompt,undefined);
+  assert.equal(harness.value.selectedEvents[0].payload.data,"17");
 });

@@ -1,0 +1,21 @@
+.project-desk { margin-top:10px; border-block:1px solid #223f32; padding:8px 0; color:#cbded3; font-size:12px; line-height:1.65; overflow-wrap:anywhere }
+.project-desk section { margin:8px 0; padding:12px; background:#09150f; border-left:2px solid #347758 }
+.desk-line { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; margin:5px 0 }
+.desk-line small,.project-desk p,.desk-line [data-state] { font-size:12px; color:#95ac9f }
+.project-desk [data-state=current],.project-desk strong { color:#55e5a1 }
+.project-desk [role=alert],.project-desk [data-state=stale],.project-desk [data-state=incomplete] { color:#ffc777 }
+.project-desk :is(button,input,select),.desk-line :is(button,input,select) { font:inherit; min-height:30px; border:1px solid #30503e; border-radius:5px; background:#0f2018; color:#d4e4db; max-width:100%; padding:4px 9px }
+.project-desk button:not(:disabled):hover,.project-desk button[aria-expanded=true],.desk-line button[aria-pressed=true] { color:#66ecb0; background:#113423; border-color:#44986b }
+.project-desk button:disabled { opacity:.55 }
+.project-desk :focus-visible,.desk-line :focus-visible { outline:2px solid #53e0a4; outline-offset:2px }
+.project-desk summary { cursor:pointer }
+.project-desk pre { white-space:pre-wrap; max-height:190px; overflow:auto }
+.desk-pair { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(285px,100%),1fr)) }
+.desk-pair video { display:block; width:100%; max-height:340px; background:#030805 }
+.desk-pair select { margin:6px 0 }
+
+.desk-line :is(input:not([type=range]),select) { width:auto; min-width:0; flex:0 1 auto }
+.desk-line input[type=number] { width:92px }
+.project-desk details > summary { padding:4px 0 }
+.desk-line input[type=range] { width:145px }
+.project-desk .desk-pair select { width:100% }

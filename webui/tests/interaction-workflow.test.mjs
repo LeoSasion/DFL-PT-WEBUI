@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { jobPresentation, isFailedJob, mergeMetricHistory } from "../src/domain/job-presentation.js";
-import { assignRole, restoreRoleAssignment, listRoleAssignments, inspectRoleLabels } from "../server/role-assignment-manager.mjs";
+import { assignRole, previewRoleRestore, restoreRoleAssignment, listRoleAssignments, inspectRoleLabels } from "../server/role-assignment-manager.mjs";
 import { roleDatasetSnapshot } from "../server/asset-manager.mjs";
 import { readFile, writeFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
@@ -58,12 +58,12 @@ test("role assignment copies a reviewed selection and restores the exact previou
     assert.deepEqual(await roleDatasetSnapshot("src"),source);
     assert.ok((await listRoleAssignments()).some(record=>record.token===assigned.assignmentToken));
   } finally {
-    if (assigned) restored = await restoreRoleAssignment(assigned.assignmentToken);
+    if (assigned) restored = await restoreRoleAssignment(assigned.assignmentToken,await previewRoleRestore(assigned.assignmentToken));
   }
   assert.deepEqual(await roleDatasetSnapshot("dst"),destination);
   if (originalResult) assert.deepEqual(await readFile(path.join(PATHS.workspaceRoot,"result.mp4")),originalResult);
   assert.equal((await readdir(path.join(PATHS.runtimeRoot,"role-assignments"))).some(name=>name.startsWith("stage-")),false);
-  const repeated = await restoreRoleAssignment(assigned.assignmentToken);
+  const repeated = await restoreRoleAssignment(assigned.assignmentToken,await previewRoleRestore(assigned.assignmentToken));
   assert.equal(repeated.alreadyRestored,true);
   assert.equal(repeated.undoToken,restored.undoToken);
 });

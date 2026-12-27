@@ -312,7 +312,7 @@ function PoseAtlas({ refreshVersion, focusCellId, focusNonce, onError, onNotice,
     setQuarantineProgress({ completed: 0, total: visibleLowQuality.length });
     try {
       for (const [index, sample] of visibleLowQuality.entries()) {
-        await runtimeApi.quarantineAligned(activeSide, sample.name);
+        await runtimeApi.quarantineAligned(activeSide, sample.name, { revision:sample.revision });
         setQuarantineProgress({ completed: index + 1, total: visibleLowQuality.length });
       }
       onNotice(t("已隔离 {count} 张低清晰度样本，可在数据集页面恢复", {
@@ -680,7 +680,7 @@ function MigrationMap() {
                   <span className="migration-name" role="cell"><strong>{t(row.name)}</strong><small>{row.source}</small></span>
                   <span className="migration-interaction" role="cell">{t(row.interaction)}</span>
                   <span className={`migration-status is-${group.id}`} role="cell">{t(row.status)}</span>
-                  <span className="migration-priority" role="cell">{row.priority}</span>
+                  <span className="migration-priority" role="cell">{t(row.priority)}</span>
                   <IconArrowRight size={15} />
                 </button>
               ))}
@@ -695,7 +695,7 @@ function MigrationMap() {
         <dl>
           <div><dt>{t("Python 来源")}</dt><dd>{selected.source}</dd></div>
           <div><dt>{t("Web 交互")}</dt><dd>{t(selected.interaction)}</dd></div>
-          <div><dt>{t("优先级")}</dt><dd>{selected.priority}</dd></div>
+          <div><dt>{t("优先级")}</dt><dd>{t(selected.priority)}</dd></div>
         </dl>
         <div className="migration-principle">
           <IconCheck size={16} />
@@ -752,7 +752,7 @@ function ToolCommandCatalog({ commands, online, onOpenCommand }) {
   </section>;
 }
 
-export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenCommand, onUseTrainingInput, onError, onNotice, onNavigateDataset, serviceOnline, toolFocus: request }) {
+export function ToolLabView({ commands, roleGuidance, workspaceKey, onWorkspaceChange, onOpenCommand, onUseTrainingInput, onError, onNotice, onNavigateDataset, serviceOnline, toolFocus: request }) {
   const { t } = useI18n();
   const targetTab = request?.tab ?? (request?.toolId ? "image-tools" : "audit");
   const [activeTab, setActiveTab] = useState(targetTab);
@@ -760,6 +760,7 @@ export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenC
   const [side, setSide] = useState(request?.side ?? "src");
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [lastRequest, setLastRequest] = useState(request);
+  const [reviewLocked,setReviewLocked]=useState(false);
   // Resolve a new deep link before a child panel can request the previous dataset.
   if (lastRequest !== request) {
     setLastRequest(request);
@@ -785,13 +786,13 @@ export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenC
             {toolTabs.find(item => item.tab === activeTab)?.sided && (
               <div className="side-switch" role="group" aria-label={t("数据集") }>
                 {["src", "dst"].map((value) => (
-                  <button className={side === value ? "is-active" : ""} key={value} aria-pressed={side === value} type="button" onClick={() => setSide(value)}>
+                  <button className={side === value ? "is-active" : ""} key={value} aria-pressed={side === value} disabled={reviewLocked} type="button" onClick={() => setSide(value)}>
                     {value.toUpperCase()}
                   </button>
                 ))}
               </div>
             )}
-            <button className="button primary" type="button" onClick={() => setRefreshVersion((value) => value + 1)}>
+            <button className="button primary" type="button" disabled={reviewLocked} onClick={() => setRefreshVersion((value) => value + 1)}>
               <IconRefresh size={15} />{t("刷新分析")}
             </button>
           </div>
@@ -803,6 +804,9 @@ export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenC
           <QualityPipelinePanel key={`${workspaceKey}:${side}`} side={side} projectKey={workspaceKey} initialPlanId={toolFocus?.planId} initialPlanRequest={toolFocus?.nonce} initialMode={toolFocus?.mode} initialDraftId={toolFocus?.draftId} refreshVersion={refreshVersion} onError={onError} onNotice={onNotice} onOpenCommand={onOpenCommand} onUseTrainingInput={onUseTrainingInput}/>
         ) : activeTab === "audit" ? (
           <DatasetCleaningPanel
+            {...roleGuidance}
+            onBusyChange={setReviewLocked}
+            reviewLocked={reviewLocked}
             key={request?.tab === "audit" && request.mode ? request.nonce : "audit"}
             initialMode={toolFocus?.mode}
             workspaceKey={workspaceKey}
@@ -819,7 +823,7 @@ export function ToolLabView({ commands, workspaceKey, onWorkspaceChange, onOpenC
         ) : activeTab === "merge" ? (
           <MergeReviewPanel refreshVersion={refreshVersion} onError={onError} onOpenCommand={onOpenCommand} />
         ) : activeTab === "video" ? (
-          <SegmentTimelinePanel side={side} refreshVersion={refreshVersion} onError={onError} onNotice={onNotice} onOpenCommand={onOpenCommand} />
+          <SegmentTimelinePanel key={`${workspaceKey}:${side}`} side={side} refreshVersion={refreshVersion} onError={onError} onNotice={onNotice} onOpenCommand={onOpenCommand} />
         ) : activeTab === "metadata" ? (
           <MetadataPackPanel side={side} refreshVersion={refreshVersion} onError={onError} onOpenCommand={onOpenCommand} />
         ) : activeTab === "export" ? (

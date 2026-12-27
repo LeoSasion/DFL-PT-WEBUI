@@ -50,7 +50,8 @@ class QXIconButton(QPushButton):
         if is_pressed is not None:
             if is_pressed:
                 if self.repeat_timer is None:
-                    self.click_func()
+                    if self.click_func() is False:
+                        return
                     self.repeat_timer = QTimer()
                     self.repeat_timer.timeout.connect(self.action)
                     self.repeat_timer.start(self.first_repeat_delay)
@@ -59,23 +60,25 @@ class QXIconButton(QPushButton):
                     self.repeat_timer.stop()
                     self.repeat_timer = None
         else:
-            self.click_func()
+            if self.click_func() is False:
+                self.action(is_pressed=False)
+                return
             if self.repeat_timer is not None:
                 self.repeat_timer.setInterval(self.repeat_delay)
 
     def on_keyPressEvent(self, ev):
-        key = ev.nativeVirtualKey()
+        key = ev.key()
         if ev.isAutoRepeat():
             return
 
         if self.seq is not None:
-            if key == self.seq[0]:
+            if key == self.seq[0].key():
                 self.action(is_pressed=True)
 
     def on_keyReleaseEvent(self, ev):
-        key = ev.nativeVirtualKey()
+        key = ev.key()
         if ev.isAutoRepeat():
             return
         if self.seq is not None:
-            if key == self.seq[0]:
+            if key == self.seq[0].key():
                 self.action(is_pressed=False)

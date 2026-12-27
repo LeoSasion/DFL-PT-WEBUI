@@ -1,4 +1,7 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useState } from "react";
+import { TerminalAnswer } from "./TerminalAnswer.jsx";
+import { canType } from "../../shared/terminal-prompts.mjs";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { terminalAnswers, terminalKey } from "../runtime/terminal-input.js";
 import {
   IconArchive,
   IconChevronDown,
@@ -14,7 +17,6 @@ import {
   IconPlugConnectedX,
   IconPlus,
   IconRefresh,
-  IconSend,
   IconTerminal2,
   IconTrash,
   IconX,
@@ -22,6 +24,7 @@ import {
 import { useI18n } from "../i18n.jsx";
 import { jobPresentation } from "../domain/job-presentation.js";
 import {
+  DEFAULT_TERMINAL_TAB_LIMIT,
   findAdjacentTerminalJobId,
   isTerminalSession,
   selectTerminalTabs,
@@ -31,11 +34,14 @@ import { useTerminalEvents } from "../runtime/useTerminalEvents.js";
 
 const TerminalSurface = lazy(() => import("./TerminalSurface.jsx"));
 const HIDDEN_TERMINAL_JOBS_STORAGE_KEY = "dfl-webui-hidden-terminal-jobs-v1";
+// Larger sets use the searchable, paginated queue. Never mount thousands
+// of xterm tab controls in a single horizontal strip.
+const MAX_EXPANDED_TABS = 32;
 const noop = () => {};
 
-function readHiddenTerminalJobIds() {
+function readHiddenTerminalJobIds(storageKey) {
   try {
-    const stored = JSON.parse(window.localStorage.getItem(HIDDEN_TERMINAL_JOBS_STORAGE_KEY) ?? "[]");
+    const stored = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]");
     return Array.isArray(stored) ? stored.filter((id) => typeof id === "string") : [];
   } catch {
     return [];
@@ -112,7 +118,7 @@ function EmptyTerminal({
   }
   const suffix = recommendedAction?.modelFamily?.toLowerCase();
   const commonCommands = ["src.extract_frames", "dst.extract_frames",
-    ...(suffix ? [`train.${suffix}`, `merge.${suffix}`] : ["train.me", "train.tae"])]
+    ...(suffix ? [`train.${suffix}`, `merge.preview_${suffix}`] : ["train.me", "train.tae"])]
     .filter((commandId) => commandId !== recommendedAction?.commandId)
     .map((commandId) => commands.find((command) => command.id === commandId))
     .filter(Boolean)
@@ -124,7 +130,7 @@ function EmptyTerminal({
       <p>{t("先完成当前推荐步骤；真实 CLI 输出和问答会保留在这里。")}</p>
       <div className="terminal-empty-actions">
         {recommendedAction ? (
-          <button className="button primary terminal-recommended-action" type="button" onClick={recommendedAction.onActivate}>
+          <button className="button primary terminal-recommended-action" type="button" disabled={recommendedAction.pending} onClick={recommendedAction.onActivate}>
             <IconPlayerPlay size={16} />
             <span>{t("推荐：{label}", { label: recommendedAction.label })}</span>
           </button>
@@ -148,13 +154,15 @@ function EmptyTerminal({
 }
 
 function ConsoleDockComponent({
+  projectId,
+  recoveryAction,
   collapsed,
   inlineProgressJobId,
   onToggle,
   serviceState,
   socketState,
   commands,
-  jobs,
+  jobs, jobTotal,
   selectedJob: job,
   events: fallbackEvents,
   eventStore,
@@ -181,10 +189,11 @@ function ConsoleDockComponent({
     ? { ...job, sequence: Math.max(job.sequence ?? 0, terminal.sequence) } : job,
   [job, eventStore, terminal.sequence]);
   const { language, t } = useI18n();
-  const [promptInput, setPromptInput] = useState("");
   const [now, setNow] = useState(Date.now());
   const [pendingConsoleAction, setPendingConsoleAction] = useState(null);
-  const [hiddenJobIds, setHiddenJobIds] = useState(readHiddenTerminalJobIds);
+  const storageKey = projectId && projectId !== "default"
+    ? HIDDEN_TERMINAL_JOBS_STORAGE_KEY + ":" + projectId : HIDDEN_TERMINAL_JOBS_STORAGE_KEY;
+  const [hiddenJobIds, setHiddenJobIds] = useState(() => readHiddenTerminalJobIds(storageKey));
   const [lastReveal, setLastReveal] = useState(null);
   if (revealJob && revealJob !== lastReveal) {
     setLastReveal(revealJob);
@@ -192,41 +201,56 @@ function ConsoleDockComponent({
   }
   const [showAllSessions, setShowAllSessions] = useState(false);
 
+  const ticking = selectedJob && !isTerminalSession(selectedJob);
   useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
-  useEffect(() => setPromptInput(""), [selectedJob?.id]);
+  }, [ticking]);
 
-  const hiddenJobIdSet = useMemo(() => new Set(hiddenJobIds), [hiddenJobIds]);
-  const availableJobCount = jobs.reduce(
-    (count, job) => count + (hiddenJobIdSet.has(job.id) ? 0 : 1),
-    0,
-  );
+  const { hiddenJobIdSet, hiddenFinishedCount, visibleFinishedCount } = useMemo(() => {
+    const hidden = new Set(hiddenJobIds);
+    let hiddenCount = 0, visibleCount = 0;
+    for (const item of jobs) {
+      if (!isTerminalSession(item)) hidden.delete(item.id);
+      else if (hidden.has(item.id)) hiddenCount++;
+      else visibleCount++;
+    }
+    return { hiddenJobIdSet: hidden, hiddenFinishedCount: hiddenCount, visibleFinishedCount: visibleCount };
+  }, [hiddenJobIds, jobs]);
+  const availableJobCount = jobs.length - hiddenFinishedCount;
+  const browseHistory = availableJobCount > MAX_EXPANDED_TABS;
   const visibleJobs = useMemo(
     () => selectTerminalTabs(jobs, hiddenJobIdSet, {
       selectedJobId: selectedJob?.id,
-      showAll: showAllSessions,
+      showAll: showAllSessions && !browseHistory,
     }),
-    [hiddenJobIdSet, jobs, selectedJob?.id, showAllSessions],
+    [hiddenJobIdSet, jobs, selectedJob?.id, showAllSessions, browseHistory],
   );
   const overflowJobCount = Math.max(0, availableJobCount - visibleJobs.length);
-  const hiddenFinishedCount = jobs.reduce(
-    (count, job) => count + (hiddenJobIdSet.has(job.id) && isTerminalSession(job) ? 1 : 0),
-    0,
-  );
-  const visibleFinishedCount = jobs.reduce(
-    (count, job) => count + (!hiddenJobIdSet.has(job.id) && isTerminalSession(job) ? 1 : 0),
-    0,
-  );
+  const activeTab = useRef(null);
+  useLayoutEffect(() => {
+    // Only move the horizontal tab strip. Opening a historical job must not
+    // scroll the workbench or move focus away from the terminal.
+    const tab = activeTab.current;
+    if (!tab) return;
+    const list = tab.parentElement;
+    const bounds = list.getBoundingClientRect();
+    const item = tab.getBoundingClientRect();
+    if (item.left < bounds.left) list.scrollLeft += item.left - bounds.left;
+    else if (item.right > bounds.right) list.scrollLeft += item.right - bounds.right;
+  }, [collapsed, selectedJob?.id, visibleJobs.length, showAllSessions]);
 
   useEffect(() => {
-    window.localStorage.setItem(HIDDEN_TERMINAL_JOBS_STORAGE_KEY, JSON.stringify(hiddenJobIds));
-  }, [hiddenJobIds]);
+    if (!projectId) return;
+    try { window.localStorage.setItem(storageKey, JSON.stringify(hiddenJobIds)); }
+    catch { /* Tab visibility remains available in memory without storage. */ }
+  }, [hiddenJobIds, projectId, storageKey]);
 
   useEffect(() => {
-    if (!selectedJob || !hiddenJobIdSet.has(selectedJob.id) || !visibleJobs.length) return;
-    onSelectJob(visibleJobs[0].id);
+    if (!selectedJob || !hiddenJobIdSet.has(selectedJob.id)) return;
+    onSelectJob(visibleJobs[0]?.id ?? null);
   }, [hiddenJobIdSet, onSelectJob, selectedJob, visibleJobs]);
 
   useEffect(() => {
@@ -264,9 +288,20 @@ function ConsoleDockComponent({
   };
 
   const online = serviceState === "online";
-  const canInteract = online && selectedJob && interactiveStates.has(selectedJob.state);
-  const canControlTrainer = online && selectedJob?.state === "running" && !selectedJob.latestPrompt;
-  const canStop = online && selectedJob && ["starting", "running", "waiting_input"].includes(selectedJob.state);
+  const connected = online && socketState === "connected";
+  const canInteract = connected && canType(selectedJob);
+  const answerKey = terminalKey(projectId, selectedJob);
+  const blocked = useSyncExternalStore(terminalAnswers.subscribe, () => terminalAnswers.blocked(answerKey));
+  const sendRaw = async value => {
+    if (!canInteract || terminalAnswers.blocked(answerKey) || selectedJob.promptInfo?.kind === "confirm") return;
+    try { await onInput(value, { promptId: selectedJob.promptInfo?.id }); }
+    catch (error) {
+      terminalAnswers.rawUnknown(answerKey, error.requestId);
+      onError(error);
+    }
+  };
+  const canStop = online && selectedJob && !selectedJob.exitUnconfirmed && interactiveStates.has(selectedJob.state);
+  const canControlTrainer = canStop && selectedJob.state === "running" && !selectedJob.latestPrompt;
   const isTraining = selectedJob?.category === "training";
   const duration = useMemo(
     () => formatDuration(selectedJob?.startedAt, selectedJob?.endedAt, now),
@@ -280,7 +315,7 @@ function ConsoleDockComponent({
   const streamedProgressAge = streamedProgress?.updatedAt
     ? now - new Date(streamedProgress.updatedAt).getTime()
     : Number.POSITIVE_INFINITY;
-  const visibleStreamedProgress = streamedProgress
+  const visibleStreamedProgress = ticking && streamedProgress
     && (streamedProgress.percent < 100 || streamedProgressAge < 4000)
     ? streamedProgress
     : null;
@@ -313,13 +348,6 @@ function ConsoleDockComponent({
       if (progressLabel) setPendingConsoleAction(null);
     });
   };
-  const submitPrompt = (event) => {
-    event.preventDefault();
-    if (!canInteract) return;
-    run(() => onInput(`${promptInput}\r`));
-    setPromptInput("");
-  };
-
   return (
     <section className={`console-dock runtime-console ${collapsed ? "is-collapsed" : ""}`} aria-labelledby="console-title">
       <div className="runtime-console-header">
@@ -345,9 +373,10 @@ function ConsoleDockComponent({
           <span className="runtime-header-empty">{t("选择任务后显示命令、PID 和实时输出")}</span>
         )}
         <div className="console-command-actions">
+          {recoveryAction}
           <button className="button secondary queue-trigger" type="button" onClick={onOpenQueue}
             aria-label={t("任务队列")} aria-haspopup="dialog" title={t("任务队列")}>
-            <IconListDetails size={16}/><span>{t("任务队列")}</span><b>{jobs.length}</b>
+            <IconListDetails size={16}/><span>{t("任务队列")}</span><b>{Math.max(jobTotal ?? 0, jobs.length)}</b>
           </button>
           <button className="button secondary runtime-new-task" type="button" onClick={onOpenNewTask} disabled={serviceState !== "online"}>
             <IconPlus size={16} />{t("新建任务")}
@@ -363,12 +392,14 @@ function ConsoleDockComponent({
                 <div
                   className={`terminal-tab-shell ${isTerminalSession(job) ? "is-closable" : ""} ${selectedJob?.id === job.id ? "is-active" : ""}`}
                   role="presentation"
+                  ref={selectedJob?.id === job.id ? activeTab : null}
                   key={job.id}
                 >
                   <button
                     className="terminal-tab"
                     type="button"
                     role="tab"
+                    title={`${job.label ?? job.shortLabel} · ${job.id}`}
                     aria-selected={selectedJob?.id === job.id}
                     onClick={() => { onChooseSession?.(job); onSelectJob(job.id); }}
                   >
@@ -399,12 +430,13 @@ function ConsoleDockComponent({
                 <button
                   className="terminal-tabs-action"
                   type="button"
-                  onClick={() => setShowAllSessions(true)}
-                  title={t("显示另外 {count} 个历史会话", { count: overflowJobCount })}
+                  onClick={browseHistory ? onOpenQueue : () => setShowAllSessions(true)}
+                  aria-haspopup={browseHistory ? "dialog" : undefined}
+                  title={browseHistory ? t("在任务队列中查找历史会话") : t("显示另外 {count} 个历史会话", { count: overflowJobCount })}
                 >
                   +{overflowJobCount} {t("历史")}
                 </button>
-              ) : showAllSessions && availableJobCount > 7 ? (
+              ) : showAllSessions && !browseHistory && availableJobCount > DEFAULT_TERMINAL_TAB_LIMIT ? (
                 <button className="terminal-tabs-action" type="button" onClick={() => setShowAllSessions(false)}>
                   {t("收起历史")}
                 </button>
@@ -463,33 +495,15 @@ function ConsoleDockComponent({
                 ) : null}
                 <Suspense fallback={<div className="terminal-loading"><LoadingProgress compact label={t("正在加载终端渲染器…")} detail={t("正在准备本地终端画布")} operationKey={`terminal-renderer:${selectedJob.id}`}/></div>}>
                   <TerminalSurface
-                    key={selectedJob.id}
+                    key={selectedJob.id + "/" + (terminal.revision ?? 0)}
                     events={events}
-                    interactive={Boolean(canInteract)}
-                    onInput={(value) => run(() => onInput(value))}
+                    interactive={Boolean(canInteract && !blocked && selectedJob.promptInfo?.kind !== "confirm")}
+                    onInput={sendRaw}
                     onResize={onResize}
                   />
                 </Suspense>
-                <form className="terminal-prompt-row" onSubmit={submitPrompt}>
-                  <span className="prompt-mark" aria-hidden="true">&gt;</span>
-                  <input
-                    value={promptInput}
-                    onChange={(event) => setPromptInput(event.target.value)}
-                    placeholder={!online ? t("本地服务离线") : selectedJob.state === "stopping"
-                      ? t("正在安全停止，已暂停终端输入")
-                      : selectedJob.latestPrompt ?? (canInteract ? t("在此输入 CLI 回答，Enter 发送") : t("任务已结束，仅可查看日志"))}
-                    aria-label={t("CLI 输入")}
-                    disabled={!canInteract}
-                  />
-                  <button className="button primary prompt-send" type="submit" disabled={!canInteract}>
-                    <IconSend size={15} />{t("发送")}
-                  </button>
-                  <div className="quick-replies" aria-label={t("快捷回答")}>
-                    <button type="button" onClick={() => run(() => onInput("\r"))} disabled={!canInteract}>{t("默认")}</button>
-                    <button type="button" onClick={() => run(() => onInput("y\r"))} disabled={!canInteract}>{t("是")}</button>
-                    <button type="button" onClick={() => run(() => onInput("n\r"))} disabled={!canInteract}>{t("否")}</button>
-                  </div>
-                </form>
+                <TerminalAnswer key={answerKey} answerKey={answerKey} job={selectedJob} connected={connected}
+                  canInteract={canInteract} onInput={onInput} onError={onError}/>
                 {isTraining ? (
                   <div className="terminal-control-row">
                     <span>{t("训练控制")}</span>

@@ -1,0 +1,66 @@
+name: Workstation checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Verify the launcher release against the pinned application
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      PYTHONNOUSERSITE: '1'
+      CUDA_VISIBLE_DEVICES: '-1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read the workstation Node version
+        id: runtime
+        run: |
+          $node = (Get-Content release/version.json -Raw | ConvertFrom-Json).nodeVersion
+          if ($node -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Node version' }
+          "node=$node" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.runtime.outputs.node }}
+      - name: Check installer pins and prepare isolated upgrade tests
+        shell: powershell
+        run: |
+          node tools/verify-version.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $modules = New-Item -ItemType Directory -Path launcher/vendor/PowerShellModules -Force
+          Save-Module -Name Pester -RequiredVersion 4.10.1 -Repository PSGallery -Path $modules.FullName -Force
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: webui/package.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create the local test environment
+        run: python -m venv .venv
+      - name: Install generated media fixture dependencies
+        run: .venv/Scripts/python.exe -m pip install -r webui/tests/requirements.txt pytest==9.1.1
+      # Importing XSegUtil loads core.leras.ops. No model or CUDA wheel is needed.
+      - name: Install CPU PyTorch
+        run: .venv/Scripts/python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.9.1
+      - name: Install locked WebUI dependencies
+        working-directory: webui
+        run: pnpm install --frozen-lockfile
+      - name: Provision a headless Chromium fallback
+        working-directory: webui
+        run: pnpm exec playwright install chromium --only-shell
+      - name: Build the production WebUI
+        working-directory: webui
+        run: pnpm run build
+      - name: Check pinned sources, isolated recovery and Windows ConPTY
+        run: node tools/verify-workstation.mjs --ci ${{ inputs.release && '--release' || '' }}

@@ -238,12 +238,17 @@ def test_portable_rejects_base_python_before_planning_or_building(tmp_path, monk
 def test_archive_and_manifest_distinguish_portable_variants(tmp_path, variant):
     # No installed packages, actual executables or model assets in this fixture.
     plan = RELEASE.Plan('portable', {}, 'commit', 'download', cuda_runtime=variant)
+    inventory = b'{"schemaVersion":1,"files":[]}'
+    plan.add(RELEASE.Entry('release/source-files.json', len(inventory), 'source', data=inventory))
     version = {'product': 'Fixture', 'version': '0.1.0-preview'}
     assert plan.summary()['torchRuntime'] == variant
     assert RELEASE.Plan('source', {}, 'commit', 'download', cuda_runtime=variant).artifact_kind == 'source'
     index = RELEASE.build(plan, tmp_path, version, '0' * 64, 1024 ** 2,
                           RELEASE.zipfile.ZIP_STORED, '1' * 40, '2' * 40)
     assert index['archiveFile'] == f'Fixture-0.1.0-preview-portable-{variant}.zip'
+    with RELEASE.zipfile.ZipFile(tmp_path / index['archiveFile']) as archive:
+        receipt = json.loads(archive.read("Fixture/release/installation.json"))
+        assert receipt["manifestSha256"] == hashlib.sha256(inventory).hexdigest()
     assert json.loads((tmp_path / index['manifestFile']).read_bytes())['torchRuntime'] == variant
     index_file = tmp_path / index['archiveFile'].replace('.zip', '.archive.json')
     RELEASE.verify(index_file, None)

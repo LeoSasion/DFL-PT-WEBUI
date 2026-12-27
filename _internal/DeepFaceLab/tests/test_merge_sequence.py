@@ -97,6 +97,15 @@ def test_legacy_review_maps_extensions_in_natural_order_and_marks_unknown_origin
         validate_merge_sequence(outputs, require_audit=True)
 
 
+def test_review_past_end_still_checks_full_inventory_and_rejects_image_directories(outputs):
+    page = review_sequence(outputs, 30, 2)
+    assert page['items'] == [] and page['completeCount'] == page['total'] == 3
+    assert page['missingMergedCount'] == page['missingMaskCount'] == 0
+    (outputs / 'merged_mask' / 's003_1.png').mkdir()
+    with pytest.raises(ValueError, match='ordinary file'):
+        review_sequence(outputs, 30, 2)
+
+
 @pytest.mark.parametrize('slot', ['merged', 'merged_mask'])
 def test_equal_counts_with_shifted_id_and_missing_or_extra_member_refuse_both_encoders(outputs, slot):
     other = 'merged_mask' if slot == 'merged' else 'merged'

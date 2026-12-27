@@ -79,6 +79,32 @@ def restore(directory, selected):
     return backup.restore_backup(directory, selected["id"], family="TAE")
 
 
+def test_queued_checkpoint_summary_roundtrips_complete_history_and_sampler(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from me_backend.checkpoint_publication import generation, publish_checkpoint
+    checkpoint = tmp_path / "tae.pt"
+    worker = TAEEngine(config(), "cpu", seed=7, vae=BackupCodec())
+    worker.stage_index = 499
+    worker.stage_history = [dict(worker._stage_record(), index=i) for i in range(500)]
+    metadata = dict(format=worker.checkpoint_format, version=1, modelClass="TAE", model_class="TAE",
+                    name=tmp_path.name, checkpoint=checkpoint.name, iteration=0,
+                    config=worker.config.to_dict(), historyFirstIteration=1, **worker.metadata())
+    state = {side: dict(fingerprint="0" * 64, exposures=[0]) for side in ("src", "dst")}
+    write = worker.prepare_save(checkpoint, state)
+    state["src"]["exposures"][0] = 7
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(publish_checkpoint, checkpoint, write, metadata, generation(checkpoint)).result()
+    raw = (tmp_path / "metadata.json").read_bytes()
+    assert len(raw) < 65536 and json.loads(raw)["stage_summary"]["count"] == 500
+    selected = create(tmp_path, 0)
+    model(tmp_path, 2)
+    assert restore(tmp_path, selected)["restoredIteration"] == 0
+    assert (tmp_path / "metadata.json").read_bytes() == raw
+    restored = TAEEngine.load(checkpoint, "cpu", vae=BackupCodec())
+    assert restored.stage_history == worker.stage_history
+    assert restored.data_state["src"]["exposures"] == [0]
+
+
 def test_relocated_backup_uses_bundled_codec_only_when_recorded_file_is_missing(tmp_path, monkeypatch):
     monkeypatch.delenv("TAE_VAE_WEIGHTS", raising=False)
     old = tmp_path / "old.safetensors"
@@ -395,3 +421,70 @@ def test_bad_intervals_rejected_before_model_access(tmp_path, options):
     with mock.patch.object(train, "TAEEngine") as engine, pytest.raises((SystemExit, ValueError)):
         train.train_web(arguments(tmp_path, *options))
     engine.assert_not_called()
+
+
+@pytest.mark.parametrize("from_automatic", [True, False])
+def test_retain_exact_evaluation_through_four_rotations_and_restore(tmp_path, from_automatic, capsys):
+    snapshot = "iter-00000007-" + "a" * 24
+    expected = model(tmp_path, 7)
+    digest = expected["tae.pt"]
+    if from_automatic:
+        create(tmp_path, 7)
+        model(tmp_path, 8)
+    current = backup._tae_digests(tmp_path)
+    with pytest.raises(ValueError, match="GENERATION_UNAVAILABLE"):
+        backup.retain_evaluation(tmp_path, snapshot, "f" * 64)
+    assert not (tmp_path / "backups" / "manual").exists()
+    capsys.readouterr()
+    cli.main(["retain-evaluation", "--model", str(tmp_path), "--snapshot-id", snapshot,
+              "--checkpoint-sha256", digest])
+    retained = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert retained["kind"] == "manual" and retained["evaluationSnapshotId"] == snapshot
+    assert retained["sha256"] == expected
+    assert backup._tae_digests(tmp_path) == current
+    for step in range(9, 13):
+        current = model(tmp_path, step)
+        backup.create_backup(tmp_path, step, family="TAE")
+    assert backup.retain_evaluation(tmp_path, snapshot, digest)["id"] == retained["id"]
+    verified = backup.list_backups(tmp_path, verify=True, family="TAE")
+    assert len(verified) == 4 and verified[-1] == retained
+    result = restore(tmp_path, retained)
+    assert backup._tae_digests(tmp_path) == expected
+    assert backup._tae_digests(tmp_path / "backups" / result["rollbackId"]) == current
+
+
+def test_retain_prefers_verified_snapshot_over_newer_rollback(tmp_path):
+    snapshot = "iter-00000007-" + "a" * 24
+    other = "iter-00000007-" + "b" * 24
+    original = model(tmp_path, 7)
+    digest = original["tae.pt"]
+    kept = backup.retain_evaluation(tmp_path, snapshot, digest)
+    distinct = backup.retain_evaluation(tmp_path, other, digest)
+    assert distinct["id"] != kept["id"]
+    current = model(tmp_path, 8)
+    undo = restore(tmp_path, kept)
+    redo = restore(tmp_path, {"id": undo["rollbackId"]})
+    assert redo["rollbackId"] > kept["id"]
+    before = backup.list_backups(tmp_path, family="TAE")
+    assert backup.retain_evaluation(tmp_path, snapshot, digest) == kept
+    assert backup.retain_evaluation(tmp_path, other, digest) == distinct
+    assert backup.list_backups(tmp_path, family="TAE") == before
+    assert backup._tae_digests(tmp_path) == current
+    # A newer healthy rollback must not hide corruption in the selected copy.
+    (tmp_path / "backups" / kept["id"] / "tae.pt").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="checksum"):
+        backup.retain_evaluation(tmp_path, snapshot, digest)
+    assert backup._tae_digests(tmp_path) == current
+
+
+def test_retain_rejects_same_iteration_other_bytes_and_damaged_generation(tmp_path):
+    snapshot = "iter-00000007-" + "b" * 24
+    original = model(tmp_path, 7)
+    generation = create(tmp_path, 7)
+    digest = original["tae.pt"]
+    (tmp_path / "tae.pt").write_bytes(b"unrelated")
+    (tmp_path / "backups" / generation["id"] / "tae.pt").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="checksum"):
+        backup.retain_evaluation(tmp_path, snapshot, digest)
+    assert not (tmp_path / "backups" / "manual").exists()
+    assert (tmp_path / "tae.pt").read_bytes() == b"unrelated"

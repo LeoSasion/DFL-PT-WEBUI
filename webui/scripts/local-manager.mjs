@@ -3,15 +3,18 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
+  lstatSync,
   openSync,
   readFileSync,
-  readdirSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { MANAGED_STOP_EXIT } from "../server/runtime-stop.mjs";
+import { openRecovery, projectStartup } from "./project-recovery.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,10 +25,11 @@ const runtimeRoot = path.join(webuiRoot, ".runtime");
 const logsRoot = path.join(runtimeRoot, "logs");
 const pidPath = path.join(runtimeRoot, "local-manager.pid");
 const statusPath = path.join(runtimeRoot, "local-manager.status.json");
-const stopRequestPath = path.join(runtimeRoot, "local-manager.stop");
+const stopPipe = id => process.platform === "win32"
+  ? "\\\\.\\pipe\\dfl-stop-" + id : path.join(tmpdir(), "dfl-stop-" + id);
 const viteEntry = path.join(webuiRoot, "node_modules", "vite", "bin", "vite.js");
 const serverEntry = path.join(webuiRoot, "server", "index.mjs");
-const clientIndex = path.join(webuiRoot, "dist", "client", "index.html");
+const buildVerifier = path.join(projectRoot, "tools", "dist-provenance.mjs");
 const appOrigin = "http://127.0.0.1:4173";
 const runtimeOrigin = "http://127.0.0.1:4174";
 const managedPorts = [4173, 4174];
@@ -53,7 +57,13 @@ export function classifyServiceExit({ code, signal, failures = [], now = Date.no
   };
 }
 
-mkdirSync(logsRoot, { recursive: true });
+function prepareRuntime() {
+  for (const directory of [runtimeRoot, logsRoot]) {
+    const info = lstatSync(directory, { throwIfNoEntry: false });
+    if (info && !info.isDirectory()) throw new Error("WebUI 管理目录不是普通目录，已停止操作。");
+    if (!info) mkdirSync(directory);
+  }
+}
 
 function timestamp() {
   return new Date().toISOString().replaceAll(":", "-").replace(/\.\d{3}Z$/, "");
@@ -81,8 +91,8 @@ function isProcessAlive(pid) {
     return true;
   } catch (error) {
     // A manager launched by an elevated terminal is still alive when a normal
-    // desktop BAT receives EPERM while probing it. Stop requests use a shared
-    // file, so status/control do not require matching elevation.
+    // desktop BAT receives EPERM while probing it. Only the supervisor's
+    // own control channel may accept a stop request.
     if (error?.code === "EPERM") return true;
     return false;
   }
@@ -118,9 +128,11 @@ export function ownsManagerRecord(pid, details, expectedLogsRoot = logsRoot, now
 
 async function getRuntimeIdentity() {
   try {
-    const response = await fetch(`${runtimeOrigin}/api/health`, { signal: AbortSignal.timeout(1200) });
+    const response = await fetch(`${runtimeOrigin}/api/health`, { redirect: "error", signal: AbortSignal.timeout(1200) });
     if (!response.ok) return { reachable: true, matches: false };
-    return { reachable: true, matches: matchesRuntimeIdentity(await response.json()) };
+    const payload = await response.json();
+    return { reachable: true, matches: matchesRuntimeIdentity(payload), recovery: payload.recovery === true,
+      instanceId: payload.data?.instanceId };
   } catch {
     return { reachable: false, matches: false };
   }
@@ -144,6 +156,8 @@ async function getLocalStatus() {
     managerAlive,
     webOnline,
     runtimeOnline: runtimeIdentity.matches,
+    instanceId: runtimeIdentity.instanceId,
+    recovery: runtimeIdentity.matches && runtimeIdentity.recovery,
     runtimeUntrusted: runtimeIdentity.reachable && !runtimeIdentity.matches,
     managed: managerAlive,
     details,
@@ -157,6 +171,7 @@ function printStatus(status) {
       ? message("部分在线", "partially online")
       : message("离线", "offline");
   console.log(`[WebUI] ${state}`);
+  if (status.recovery) console.log(message("  仅项目恢复页在线，工作任务未启动。", "  Project recovery only. Jobs disabled."));
   console.log(`  Web:     ${status.webOnline ? message("在线", "online") : message("离线", "offline")}  ${appOrigin}`);
   console.log(`  Runtime: ${status.runtimeOnline ? message("在线", "online") : message("离线", "offline")}  ${runtimeOrigin}`);
   console.log(`  ${message("管理器", "Manager")}: ${status.managerAlive ? message(`运行中（PID ${status.pid}）`, `running (PID ${status.pid})`) : message("未运行", "not running")}`);
@@ -167,57 +182,13 @@ function printStatus(status) {
   ));
 }
 
-function newestSourceMtime() {
-  const roots = [
-    path.join(webuiRoot, "src"),
-    path.join(webuiRoot, "shared"),
-    path.join(webuiRoot, "public"),
-  ];
-  const files = [
-    path.join(webuiRoot, "index.html"),
-    path.join(webuiRoot, "vite.config.mjs"),
-    path.join(webuiRoot, "package.json"),
-    path.join(webuiRoot, "pnpm-lock.yaml"),
-  ];
-  let newest = 0;
-  const visit = (target) => {
-    if (!existsSync(target)) return;
-    const stat = statSync(target);
-    newest = Math.max(newest, stat.mtimeMs);
-    if (!stat.isDirectory()) return;
-    for (const entry of readdirSync(target, { withFileTypes: true })) {
-      visit(path.join(target, entry.name));
-    }
-  };
-  roots.forEach(visit);
-  files.forEach(visit);
-  return newest;
-}
-
-function ensureClientBuild() {
-  const buildMtime = existsSync(clientIndex) ? statSync(clientIndex).mtimeMs : 0;
-  if (buildMtime >= newestSourceMtime()) return;
-
-  console.log(message(
-    "[WebUI] 检测到前端源码更新，正在构建生产界面…",
-    "[WebUI] Frontend sources changed; building the production interface…",
-  ));
-  const result = spawnSync(
-    process.execPath,
-    [viteEntry, "build", "--configLoader", "runner"],
-    {
-      cwd: webuiRoot,
-      env: process.env,
-      stdio: "inherit",
-      windowsHide: true,
-    },
-  );
-  if (result.status !== 0) {
-    throw new Error(message(
-      `前端构建失败（退出码 ${result.status ?? "unknown"}）`,
-      `Frontend build failed (exit code ${result.status ?? "unknown"})`,
-    ));
-  }
+export function ensureClientBuild({ online = false } = {}) {
+  const result = spawnSync(process.execPath, [buildVerifier, online ? "check" : "ensure"], {
+    cwd: projectRoot, stdio: "inherit", windowsHide: true,
+  });
+  if (result.status !== 0) throw result.error ?? new Error(online
+    ? message("界面核验失败，请先停止服务再重新启动。", "Interface verification failed. Stop the services before restarting.")
+    : message("界面核验或重建失败，请检查日志并修复依赖。", "Interface verification or build failed. Check the log and repair dependencies."));
 }
 
 function canBind(port) {
@@ -263,6 +234,7 @@ async function waitForReady(timeoutMs = 20000) {
 async function startManager() {
   const existing = await getLocalStatus();
   if (existing.webOnline && existing.runtimeOnline) {
+    if (!existing.recovery) ensureClientBuild({ online: true });
     printStatus(existing);
     if (!existing.managerAlive) {
       console.log(message(
@@ -289,8 +261,9 @@ async function startManager() {
     "本地 PyTorch 运行环境校验失败。请检查 launcher/setup-runtime.ps1 的输出。",
     "Local PyTorch runtime validation failed. Check the setup-runtime.ps1 output.",
   ));
-  ensureClientBuild();
-  if (existsSync(stopRequestPath)) unlinkSync(stopRequestPath);
+  // The standalone recovery page needs neither Vite nor the production
+  // interface. Verify before entering the full workstation instead.
+  if (projectStartup(projectRoot).ready) ensureClientBuild();
 
   const logFile = path.join(logsRoot, `local-manager-${timestamp()}.log`);
   const logHandle = openSync(logFile, "a");
@@ -315,52 +288,59 @@ async function startManager() {
   printStatus(ready);
 }
 
-async function requestStop() {
+async function requestStop(expectedPid) {
   const current = await getLocalStatus();
+  if (expectedPid !== undefined && (!current.managerAlive || String(current.pid) !== expectedPid))
+    throw new Error("管理器已变化，请重新检查状态。");
   if (current.runtimeUntrusted) throw new Error(message(
     "端口 4174 的服务属于其他项目或无法确认身份，不能由当前管理器结束。",
     "The runtime service belongs to another project or has an unverified identity; this manager cannot stop it.",
   ));
   if (!current.managerAlive) {
-    if (current.webOnline || current.runtimeOnline) {
+    if (current.webOnline || current.runtimeOnline || isProcessAlive(current.pid)) {
       throw new Error(message(
         "检测到未受当前管理器控制的服务，请先确认其来源后再结束。",
         "Services not owned by this manager were detected; verify their source before stopping them.",
       ));
     }
+    await assertPortsAvailable();
     console.log(message("[WebUI] 已处于停止状态。", "[WebUI] Already stopped."));
     return;
   }
 
-  writeFileSync(stopRequestPath, `${Date.now()}\n`, "utf8");
-  const deadline = Date.now() + 8000;
+  const { stopChannel, state, projectRoot: owner } = current.details;
+  if (!current.runtimeOnline || state !== "running" || owner !== projectRoot
+      || !/^[0-9a-f-]{36}$/.test(stopChannel) || (!current.recovery && !/^[0-9a-f]{32}$/.test(current.instanceId)))
+    throw new Error("服务身份或安全停止协议未确认。已保留后台，请检查服务版本及任务状态。");
+  const deadline = Date.now() + 12000;
+  await new Promise((resolve, reject) => {
+    const socket = net.createConnection(stopPipe(stopChannel));
+    socket.setTimeout(10000, () => socket.destroy(new Error("停止结果未知，请查看服务状态。")));
+    socket.once("error", reject);
+    socket.once("connect", () => socket.write(JSON.stringify({
+      pid: current.pid, instanceId: current.recovery ? "recovery" : current.instanceId, deadline: deadline - 5000,
+    }) + "\n"));
+    let result = "";
+    socket.on("data", data => { result += data; });
+    socket.once("end", () => result === "stopped" ? resolve() : reject(new Error(result || "停止结果未知。")));
+  });
   while (Date.now() < deadline && isProcessAlive(current.pid)) {
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 
-  if (isProcessAlive(current.pid)) {
-    const result = spawnSync(
-      "taskkill",
-      ["/PID", String(current.pid), "/T", "/F"],
-      { stdio: "ignore", windowsHide: true },
-    );
-    if (result.status !== 0 && isProcessAlive(current.pid)) {
-      throw new Error(message(
-        `无法结束管理器 PID ${current.pid}`,
-        `Unable to stop manager PID ${current.pid}`,
-      ));
-    }
-  }
+  if (isProcessAlive(current.pid)) throw new Error("管理器尚未退出，请检查状态。");
+  await assertPortsAvailable();
   console.log(message("[WebUI] 已停止。", "[WebUI] Stopped."));
 }
 
-function runSupervisor() {
+async function runSupervisor() {
   writeFileSync(pidPath, `${process.pid}\n`, "utf8");
   const logFile = process.env.DFL_WEBUI_MANAGER_LOG ?? null;
   const startedAt = new Date().toISOString();
   let stopping = false;
   let statusTimer;
-  let stopPollTimer;
+  const stopChannel = randomUUID();
+  let recovery, stopReply;
 
   const services = [
     {
@@ -400,6 +380,7 @@ function runSupervisor() {
   const persistStatus = () => {
     writeJsonAtomic(statusPath, {
       supervisorPid: process.pid,
+      stopChannel,
       projectRoot,
       startedAt,
       updatedAt: new Date().toISOString(),
@@ -424,20 +405,21 @@ function runSupervisor() {
     if (stopping) return;
     stopping = true;
     clearInterval(statusTimer);
-    clearInterval(stopPollTimer);
+    control.close();
     for (const service of services) {
       clearTimeout(service.resetTimer);
       clearTimeout(service.restartTimer);
-      if (service.child && !service.child.killed) service.child.kill();
+      // The runtime exits itself after flushing. Only the preview child is disposable.
+      if (service.id === "web" && service.child?.exitCode === null) service.child.kill();
       service.state = "stopped";
     }
     persistStatus();
     try {
       if (existsSync(pidPath)) unlinkSync(pidPath);
-      if (existsSync(stopRequestPath)) unlinkSync(stopRequestPath);
     } catch {
       // The next start validates stale files against the live PID.
     }
+    stopReply?.("stopped");
     process.exitCode = exitCode;
     setTimeout(() => process.exit(exitCode), 250).unref();
   };
@@ -448,7 +430,7 @@ function runSupervisor() {
     service.child = spawn(process.execPath, service.args, {
       cwd: webuiRoot,
       env: process.env,
-      stdio: "inherit",
+      stdio: service.id === "runtime" ? ["ignore", "inherit", "inherit", "ipc"] : "inherit",
       windowsHide: true,
     });
     console.log(
@@ -462,8 +444,15 @@ function runSupervisor() {
     service.child.once("error", (error) => {
       console.error(`[local-manager] ${service.label} error`, error);
     });
+    service.child.on("message", reply => {
+      if (reply?.type === "stop-refused") stopReply?.(reply.reason || "任务状态未确认。");
+    });
     service.child.once("exit", (code, signal) => {
       if (stopping) return;
+      if (service.id === "runtime") {
+        if (code === MANAGED_STOP_EXIT && !signal && stopReply) return shutdown();
+        stopReply?.("运行时意外退出，未确认安全停止。");
+      }
       const exitPlan = classifyServiceExit({
         code,
         signal,
@@ -483,9 +472,9 @@ function runSupervisor() {
       }
       if (exitPlan.shouldStopSupervisor) {
         console.error(
-          `[local-manager] ${service.label} crashed too often; stopping the local manager`,
+          `[local-manager] ${service.label} crashed too often; suspending child restarts`,
         );
-        shutdown(1);
+        if (service.id === "runtime") shutdown(1);
         return;
       }
       service.restarts += 1;
@@ -493,35 +482,73 @@ function runSupervisor() {
     });
   };
 
-  services.forEach(launch);
+  const requestIdleExit = ({ pid, instanceId, deadline }, reply) => {
+    if (pid !== process.pid || stopping || stopReply || !(deadline >= Date.now() && deadline <= Date.now() + 8000))
+      return reply("已有停止请求或确认已过期，请重新检查状态。");
+    stopReply = result => { stopReply = null; reply(result); };
+    if (recovery && !recovery.busy && instanceId === "recovery") {
+      void recovery.close().then(() => shutdown(), () => stopReply("恢复页面未能关闭。"));
+      return;
+    }
+    const runtime = services[0].child;
+    if (!runtime?.connected) return stopReply("无法确认运行时状态，服务将保留。");
+    runtime.send({ type: "stop-if-idle", instanceId, deadline }, error => {
+      if (error) stopReply?.("无法确认运行时状态，服务将保留。");
+    });
+  };
+  const control = net.createServer(socket => {
+    socket.on("error", () => socket.destroy());
+    socket.setTimeout(12000, () => socket.destroy());
+    let buffer = "";
+    socket.on("data", chunk => {
+      buffer += chunk;
+      if (buffer.length > 256) return socket.destroy();
+      if (!buffer.endsWith("\n")) return;
+      socket.pause();
+      try { requestIdleExit(JSON.parse(buffer), result => socket.end(result)); }
+      catch { socket.destroy(); }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    control.once("error", reject);
+    control.listen(stopPipe(stopChannel), resolve);
+  });
+  const launchServices = () => { recovery = null; if (!stopping) services.forEach(launch); };
+  if (projectStartup(projectRoot).ready) launchServices();
+  else {
+    for (const service of services) service.state = "recovery";
+    try {
+      recovery = await openRecovery(projectRoot, () => {
+        ensureClientBuild();
+        launchServices();
+      }, managedPorts);
+    } catch (error) {
+      control.close();
+      throw error;
+    }
+  }
   persistStatus();
   statusTimer = setInterval(persistStatus, 2000);
-  stopPollTimer = setInterval(() => {
-    if (existsSync(stopRequestPath)) shutdown(0);
-  }, 500);
-  process.on("SIGINT", () => shutdown(0));
-  process.on("SIGTERM", () => shutdown(0));
-  process.on("uncaughtException", (error) => {
-    console.error("[local-manager] uncaught exception", error);
-    shutdown(1);
-  });
-  process.on("unhandledRejection", (error) => {
-    console.error("[local-manager] unhandled rejection", error);
-    shutdown(1);
-  });
+  const signalStop = () => requestStop(String(process.pid)).catch(error => console.error(error.message));
+  process.on("SIGINT", signalStop);
+  process.on("SIGTERM", signalStop);
 }
 
 async function main() {
+  prepareRuntime();
+  delete process.env.WORKSPACE;
+  delete process.env.DFL_WORKSPACE;
+  delete process.env.DFL_ACTIVE_PROJECT_ID;
   if (command === "supervise") {
-    runSupervisor();
+    await runSupervisor();
     return;
   }
   if (command === "start") {
     await startManager();
     return;
   }
-  if (command === "stop") {
-    await requestStop();
+  if (command === "stop" || command === "stop-guarded") {
+    await requestStop(command === "stop-guarded" ? process.argv[3] ?? "" : undefined);
     return;
   }
   if (command === "restart") {

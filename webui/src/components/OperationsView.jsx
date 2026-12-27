@@ -1,43 +1,21 @@
+import { AssetInspector } from "./AssetInspector.jsx";
+import { AnnotationCanvas } from "./AnnotationCanvas.jsx";
+import { draftKey, draftKeys } from "../domain/xseg-draft.js";
 import { ToolchainPanel } from "./ToolchainPanel.jsx";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import {
-  IconAlertTriangle,
-  IconArchive,
-  IconArrowLeft,
-  IconArrowRight,
-  IconBoxModel2,
-  IconCheck,
-  IconClipboard,
-  IconCopy,
-  IconDeviceFloppy,
-  IconDownload,
-  IconEye,
-  IconEyeOff,
-  IconHelpCircle,
-  IconMinus,
-  IconPhoto,
-  IconPlayerPlay,
-  IconPlus,
-  IconRefresh,
-  IconRestore,
-  IconRotateClockwise,
-  IconSearch,
-  IconShieldCheck,
-  IconSparkles,
-  IconTrash,
-  IconX,
-} from "@tabler/icons-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { IconAlertTriangle, IconArchive, IconArrowLeft, IconArrowRight, IconBoxModel2, IconDownload, IconMinus, IconPhoto, IconPlayerPlay, IconPlus, IconRefresh, IconRestore, IconSearch, IconShieldCheck, IconX } from "@tabler/icons-react";
+import { loadFirstPage, loadWholePage } from "../runtime/thumbnail-page.js";
 import { runtimeApi } from "../runtime/api.js";
 import { withRequestDeadline } from "../runtime/request-deadline.js";
 import { useI18n } from "../i18n.jsx";
 import { LoadingProgress } from "./ProgressFeedback.jsx";
 import { ProjectManagerPanel } from "./ProjectManagerPanel.jsx";
 import { ReleaseFeedbackPanel } from "./ReleaseFeedbackPanel.jsx";
-import { getNextWorkflowStep } from "../domain/workflow-readiness.js";
 import { datasetWriteIds, needsDatasetRefresh } from "../domain/workflow-job-state.js";
 import { isReadyFaceModel } from "../domain/training-context.js";
-import { activeJobStates } from "../domain/job-presentation.js";
+import { jobHoldsWorkspace } from "../../shared/task-states.mjs";
 import { TaskQueue } from "./TaskQueue.jsx";
+import { useThumbnailKeys } from "./useThumbnailKeys.js";
 import { DatasetReview, FaceMoveDialog, ViewerWidth } from "./DatasetReview.jsx";
 import "./WorkflowGuidance.css";
 
@@ -57,17 +35,20 @@ const thumbnailMinWidths = [72, 88, 108, 132];
 const datasetPageSize = 200;
 const emptyDatasetCollection = (side) => ({ side, total: 0, offset: 0, limit: datasetPageSize, items: [] });
 const datasetAssetKey = (item) => (item?.token ? `${item.token}:${item.name}` : item?.name ?? "");
-const landmarkSegments = [
-  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
-  [17, 18, 19, 20, 21],
-  [22, 23, 24, 25, 26],
-  [27, 28, 29, 30],
-  [30, 31, 32, 33, 34, 35],
-  [36, 37, 38, 39, 40, 41, 36],
-  [42, 43, 44, 45, 46, 47, 42],
-  [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 48],
-  [60, 61, 62, 63, 64, 65, 66, 67, 60],
-];
+
+// Only the two changed tiles need to render when the selection moves.
+const AssetThumbnail = memo(function AssetThumbnail({ item, active, tabbable, draft, onSelect }) {
+  const { t } = useI18n();
+  return <button type="button" className={`asset-thumbnail ${active ? "is-active" : ""}`}
+    aria-pressed={active} tabIndex={active || tabbable ? 0 : -1}
+    onClick={() => { if (!active) onSelect(item); }} title={item.sourceFilename ?? item.name}>
+    <img src={item.thumbnail || item.imageUrl} alt="" loading="lazy" decoding="async" />
+    <span>{item.name}</span>
+    <small>{draft ? t("本页草稿") : item.polygonCount
+      ? t("{count} 个标注", { count: item.polygonCount })
+      : item.hasAppliedMask ? t("已有应用遮罩") : t("未标注")}</small>
+  </button>;
+});
 
 function profileLabel(profile) {
   return profile === "pytorch" ? "ME PyTorch" : "PyTorch 素材工具";
@@ -160,744 +141,10 @@ export function CommandCenterView({
   );
 }
 
-function imagePoint(svg, event, width, height) {
-  const rect = svg.getBoundingClientRect();
-  return [
-    Math.max(0, Math.min(width, ((event.clientX - rect.left) / rect.width) * width)),
-    Math.max(0, Math.min(height, ((event.clientY - rect.top) / rect.height) * height)),
-  ];
-}
-
-function AnnotationCanvas({
-  side,
-  item,
-  annotation,
-  clipboard,
-  locked = false,
-  onClipboardChange,
-  onNavigate,
-  onLoadPrevious,
-  onDirtyChange,
-  onSaved,
-  onError,
-}) {
-  const { t } = useI18n();
-  const svgRef = useRef(null);
-  const pointInstructionsId = useId();
-  const [polygons, setPolygons] = useState([]);
-  const [draft, setDraft] = useState([]);
-  const [polygonType, setPolygonType] = useState("include");
-  const [saving, setSaving] = useState(false);
-  const [loadingPrevious, setLoadingPrevious] = useState(false);
-  const [dragging, setDragging] = useState(null);
-  const [selectedPoint, setSelectedPoint] = useState(null);
-  const [pointAnnouncement, setPointAnnouncement] = useState("");
-  const [showAppliedMask, setShowAppliedMask] = useState(true);
-  const baselineRef = useRef("[]");
-  const saveInFlightRef = useRef(false);
-  const editorBusy = locked || saving || loadingPrevious;
-  const hasUnsavedChanges = JSON.stringify(polygons) !== baselineRef.current || draft.length > 0;
-
-  useEffect(() => {
-    const nextPolygons = annotation?.polygons ?? [];
-    setPolygons(nextPolygons);
-    baselineRef.current = JSON.stringify(nextPolygons);
-    onDirtyChange(false);
-    setDraft([]);
-    setDragging(null);
-    setSelectedPoint(null);
-  }, [annotation, onDirtyChange]);
-
-  useEffect(() => {
-    onDirtyChange(hasUnsavedChanges);
-  }, [hasUnsavedChanges, onDirtyChange]);
-
-  useEffect(() => {
-    const handleKeyDown = (event) => {
-      if (!annotation) return;
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) return;
-      const key = event.key.toLocaleLowerCase();
-      if (event.ctrlKey && key === "s") { event.preventDefault(); void save(); return; }
-      if (event.ctrlKey && key === "c") { event.preventDefault(); copyPolygons(); return; }
-      if (editorBusy) return;
-      if (event.ctrlKey && key === "v") { event.preventDefault(); pastePolygons(); return; }
-      if (key === "q") setPolygonType("include");
-      else if (key === "w") setPolygonType("exclude");
-      else if (key === "g") importSuggested();
-      else if (event.key === "ArrowLeft") onNavigate(-1);
-      else if (event.key === "ArrowRight") onNavigate(1);
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  });
-
-  if (!annotation) {
-    return (
-      <div className="asset-detail-loading">
-        <LoadingProgress
-          tone="violet"
-          label={t("正在读取 DFL 标注元数据…")}
-          detail={t("正在加载多边形、应用遮罩与建议轮廓")}
-        />
-      </div>
-    );
-  }
-
-  const addPoint = (event) => {
-    if (editorBusy || dragging || event.button !== 0) return;
-    const svg = svgRef.current;
-    if (!svg) return;
-    setDraft((current) => [
-      ...current,
-      imagePoint(svg, event, annotation.width, annotation.height),
-    ]);
-  };
-
-  const finishPolygon = () => {
-    if (editorBusy) return;
-    if (draft.length < 3) {
-      onError(new Error(t("至少需要 3 个点才能闭合多边形")));
-      return;
-    }
-    setPolygons((current) => [...current, { type: polygonType, points: draft }]);
-    setDraft([]);
-  };
-
-  const movePoint = (event) => {
-    if (editorBusy || !dragging || !svgRef.current) return;
-    const point = imagePoint(svgRef.current, event, annotation.width, annotation.height);
-    setPolygons((current) => current.map((polygon, polygonIndex) => (
-      polygonIndex !== dragging.polygonIndex
-        ? polygon
-        : {
-          ...polygon,
-          points: polygon.points.map((candidate, pointIndex) => (
-            pointIndex === dragging.pointIndex ? point : candidate
-          )),
-        }
-    )));
-  };
-
-  const save = async () => {
-    if (editorBusy || saveInFlightRef.current) return;
-    if (draft.length > 0) {
-      onError(new Error(t("请先闭合当前多边形再保存")));
-      return;
-    }
-    const submittedPolygons = structuredClone(polygons);
-    saveInFlightRef.current = true;
-    setSaving(true);
-    try {
-      const result = await runtimeApi.saveAlignedAnnotation(side, item.name, submittedPolygons);
-      baselineRef.current = JSON.stringify(submittedPolygons);
-      onDirtyChange(false);
-      onSaved(result);
-    } catch (error) {
-      onError(error);
-    } finally {
-      saveInFlightRef.current = false;
-      setSaving(false);
-    }
-  };
-
-  const copyPolygons = () => {
-    onClipboardChange(structuredClone(polygons));
-  };
-
-  const pastePolygons = () => {
-    if (!editorBusy && Array.isArray(clipboard) && clipboard.length) setPolygons(structuredClone(clipboard));
-  };
-
-  const inheritPrevious = async () => {
-    if (editorBusy) return;
-    setLoadingPrevious(true);
-    try {
-      const previous = await onLoadPrevious();
-      if (previous?.polygons?.length) setPolygons(structuredClone(previous.polygons));
-      else onError(new Error(t("上一张没有可继承的多边形标注")));
-    } catch (error) {
-      onError(error);
-    } finally {
-      setLoadingPrevious(false);
-    }
-  };
-
-  const importSuggested = () => {
-    if (editorBusy || !annotation.suggestedPolygons?.length) return;
-    setPolygons(structuredClone(annotation.suggestedPolygons));
-  };
-
-  const colors = {
-    include: { stroke: "#42d89a", fill: "rgba(52, 211, 153, 0.22)" },
-    exclude: { stroke: "#ff7a7a", fill: "rgba(255, 92, 92, 0.18)" },
-  };
-
-  const pointName = (selection) => selection?.kind === "draft"
-    ? t("待闭合点 {point}", { point: selection.pointIndex + 1 })
-    : t("多边形 {polygon} 的点 {point}", {
-      polygon: selection.polygonIndex + 1,
-      point: selection.pointIndex + 1,
-    });
-
-  const selectPoint = (selection) => {
-    setSelectedPoint(selection);
-    setPointAnnouncement(t("已选择 {name}；方向键微调，Delete 删除", { name: pointName(selection) }));
-  };
-
-  const nudgePoint = (selection, dx, dy) => {
-    if (editorBusy || !selection) return;
-    const clamp = (value, maximum) => Math.max(0, Math.min(maximum, value));
-    if (selection.kind === "draft") {
-      const current = draft[selection.pointIndex];
-      if (!current) return;
-      const next = [clamp(current[0] + dx, annotation.width), clamp(current[1] + dy, annotation.height)];
-      setDraft((points) => points.map((point, index) => index === selection.pointIndex ? next : point));
-      setPointAnnouncement(t("{name} 已移动到 X {x}，Y {y}", {
-        name: pointName(selection), x: Math.round(next[0]), y: Math.round(next[1]),
-      }));
-      return;
-    }
-    const current = polygons[selection.polygonIndex]?.points?.[selection.pointIndex];
-    if (!current) return;
-    const next = [clamp(current[0] + dx, annotation.width), clamp(current[1] + dy, annotation.height)];
-    setPolygons((items) => items.map((polygon, polygonIndex) => (
-      polygonIndex === selection.polygonIndex
-        ? { ...polygon, points: polygon.points.map((point, pointIndex) => pointIndex === selection.pointIndex ? next : point) }
-        : polygon
-    )));
-    setPointAnnouncement(t("{name} 已移动到 X {x}，Y {y}", {
-      name: pointName(selection), x: Math.round(next[0]), y: Math.round(next[1]),
-    }));
-  };
-
-  const removePoint = (selection) => {
-    if (editorBusy || !selection) return;
-    if (selection.kind === "draft") {
-      setDraft((points) => points.filter((_, index) => index !== selection.pointIndex));
-    } else {
-      setPolygons((items) => items.flatMap((polygon, polygonIndex) => {
-        if (polygonIndex !== selection.polygonIndex) return [polygon];
-        if (polygon.points.length <= 3) return [];
-        return [{ ...polygon, points: polygon.points.filter((_, pointIndex) => pointIndex !== selection.pointIndex) }];
-      }));
-    }
-    setSelectedPoint(null);
-    setPointAnnouncement(t("已删除 {name}", { name: pointName(selection) }));
-  };
-
-  const handlePointKeyDown = (event, selection) => {
-    const distance = event.shiftKey ? 5 : 1;
-    const movement = {
-      ArrowUp: [0, -distance],
-      ArrowDown: [0, distance],
-      ArrowLeft: [-distance, 0],
-      ArrowRight: [distance, 0],
-    }[event.key];
-    if (movement) {
-      event.preventDefault();
-      event.stopPropagation();
-      setSelectedPoint(selection);
-      nudgePoint(selection, movement[0], movement[1]);
-      return;
-    }
-    if (event.key === "Delete" || event.key === "Backspace") {
-      event.preventDefault();
-      event.stopPropagation();
-      removePoint(selection);
-    }
-  };
-  const appliedMaskVisible = showAppliedMask && Boolean(annotation.appliedMaskDataUrl);
-  const AppliedMaskVisibilityIcon = appliedMaskVisible ? IconEye : IconEyeOff;
-  const editorStatus = draft.length
-    ? t("{count} 点待闭合", { count: draft.length })
-    : hasUnsavedChanges
-      ? t("有未保存修改")
-      : t("{count} 个标注", { count: polygons.length });
-
-  return (
-    <div className={`annotation-editor${editorBusy ? " is-busy" : ""}`} aria-busy={editorBusy}>
-      <div className="annotation-toolbar" role="toolbar" aria-label={t("遮罩编辑工具")}>
-        <div className="annotation-tool-summary">
-          <strong>{t("遮罩工具")}</strong>
-          <span className={hasUnsavedChanges ? "is-dirty" : ""} aria-live="polite">{editorStatus}</span>
-        </div>
-        <div className="seg-type-switch" aria-label={t("多边形类型")}>
-          <button
-            className={polygonType === "include" ? "is-active" : ""}
-            type="button"
-            aria-pressed={polygonType === "include"}
-            title={t("保留区（Q）")}
-            disabled={editorBusy}
-            onClick={() => setPolygonType("include")}
-          >
-            <span className="seg-swatch include" />{t("保留区")}
-          </button>
-          <button
-            className={polygonType === "exclude" ? "is-active" : ""}
-            type="button"
-            aria-pressed={polygonType === "exclude"}
-            title={t("排除区（W）")}
-            disabled={editorBusy}
-            onClick={() => setPolygonType("exclude")}
-          >
-            <span className="seg-swatch exclude" />{t("排除区")}
-          </button>
-        </div>
-        <details className="annotation-help-popover">
-          <summary>
-            <IconHelpCircle size={15} aria-hidden="true" />
-            <span>{t("操作说明")}</span>
-          </summary>
-          <div>
-            <strong>{t("绘制与导航")}</strong>
-            <p>{t("点击图片添加点；闭合后拖动顶点微调。排除区会从保留区中扣除。")}</p>
-            <span className="annotation-shortcuts">
-              <kbd>Q</kbd>{t("保留")}
-              <kbd>W</kbd>{t("排除")}
-              <kbd>G</kbd>{t("导入")}
-              <kbd>Ctrl S</kbd>{t("保存")}
-              <kbd>← →</kbd>{t("切换图片")}
-            </span>
-          </div>
-        </details>
-        <button
-          className="button primary annotation-save-button"
-          type="button"
-          onClick={() => void save()}
-          disabled={editorBusy || draft.length > 0}
-          title="Ctrl+S"
-        >
-          <IconDeviceFloppy size={16} />
-          <span>{saving ? t("保存中") : t("写入 JPG")}</span>
-        </button>
-      </div>
-      {saving || loadingPrevious ? (
-        <LoadingProgress
-          compact
-          tone="violet"
-          className="annotation-progress"
-          label={saving ? t("正在保存 XSeg 标注…") : t("正在读取上一张标注…")}
-          detail={saving ? t("正在原子写回 DFL JPG 元数据") : t("当前编辑内容保持不变")}
-        />
-      ) : null}
-      <div className="annotation-canvas-wrap">
-        <p className="visually-hidden" id={pointInstructionsId}>
-          {t("Tab 选择多边形顶点；方向键移动 1 像素，Shift 加方向键移动 5 像素，Delete 删除。")}
-        </p>
-        <span className="visually-hidden" role="status" aria-live="polite">{pointAnnouncement}</span>
-        <svg
-          ref={svgRef}
-          className="annotation-canvas"
-          viewBox={`0 0 ${annotation.width} ${annotation.height}`}
-          role="group"
-          aria-label={t("{name} XSeg 多边形编辑器", { name: item.name })}
-          aria-describedby={pointInstructionsId}
-          aria-disabled={editorBusy}
-          onPointerDown={addPoint}
-          onPointerMove={movePoint}
-          onPointerUp={() => setDragging(null)}
-          onPointerCancel={() => setDragging(null)}
-        >
-          <image
-            href={item.imageUrl}
-            x="0"
-            y="0"
-            width={annotation.width}
-            height={annotation.height}
-            preserveAspectRatio="none"
-          />
-          {showAppliedMask && annotation.appliedMaskDataUrl ? (
-            <image
-              className="annotation-mask-overlay"
-              href={annotation.appliedMaskDataUrl}
-              x="0"
-              y="0"
-              width={annotation.width}
-              height={annotation.height}
-              opacity="0.42"
-              preserveAspectRatio="none"
-              pointerEvents="none"
-            />
-          ) : null}
-          {polygons.map((polygon, polygonIndex) => (
-            <g key={`${polygon.type}-${polygonIndex}`}>
-              <polygon
-                points={polygon.points.map((point) => point.join(",")).join(" ")}
-                stroke={colors[polygon.type].stroke}
-                fill={colors[polygon.type].fill}
-                strokeWidth="2"
-                vectorEffect="non-scaling-stroke"
-              />
-              {polygon.points.map((point, pointIndex) => (
-                <circle
-                  key={`${polygonIndex}-${pointIndex}`}
-                  className="annotation-handle"
-                  cx={point[0]}
-                  cy={point[1]}
-                  r="4"
-                  fill={colors[polygon.type].stroke}
-                  stroke="#07110e"
-                  strokeWidth="1.5"
-                  tabIndex={editorBusy ? -1 : 0}
-                  role="button"
-                  aria-pressed={selectedPoint?.kind === "polygon" && selectedPoint.polygonIndex === polygonIndex && selectedPoint.pointIndex === pointIndex}
-                  aria-label={pointName({ kind: "polygon", polygonIndex, pointIndex })}
-                  onFocus={() => selectPoint({ kind: "polygon", polygonIndex, pointIndex })}
-                  onKeyDown={(event) => handlePointKeyDown(event, { kind: "polygon", polygonIndex, pointIndex })}
-                  onPointerDown={(event) => {
-                    event.stopPropagation();
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                    setDragging({ polygonIndex, pointIndex });
-                    setSelectedPoint({ kind: "polygon", polygonIndex, pointIndex });
-                  }}
-                />
-              ))}
-            </g>
-          ))}
-          {draft.length > 0 && (
-            <g>
-              <polyline
-                points={draft.map((point) => point.join(",")).join(" ")}
-                stroke={colors[polygonType].stroke}
-                fill="none"
-                strokeWidth="2"
-                strokeDasharray="7 5"
-                vectorEffect="non-scaling-stroke"
-              />
-              {draft.map((point, index) => (
-                <circle
-                  key={`draft-${index}`}
-                  cx={point[0]}
-                  cy={point[1]}
-                  r="4"
-                  fill={colors[polygonType].stroke}
-                  tabIndex={editorBusy ? -1 : 0}
-                  role="button"
-                  aria-pressed={selectedPoint?.kind === "draft" && selectedPoint.pointIndex === index}
-                  aria-label={pointName({ kind: "draft", pointIndex: index })}
-                  onFocus={() => selectPoint({ kind: "draft", pointIndex: index })}
-                  onKeyDown={(event) => handlePointKeyDown(event, { kind: "draft", pointIndex: index })}
-                />
-              ))}
-            </g>
-          )}
-        </svg>
-      </div>
-      <div className="annotation-actions" role="toolbar" aria-label={t("遮罩编辑操作")}>
-        <button
-          className={`button secondary annotation-mask-toggle ${appliedMaskVisible ? "is-active" : ""}`}
-          type="button"
-          aria-pressed={appliedMaskVisible}
-          aria-label={t(appliedMaskVisible ? "隐藏应用遮罩" : "显示应用遮罩")}
-          title={t(appliedMaskVisible ? "隐藏应用遮罩" : "显示应用遮罩")}
-          onClick={() => setShowAppliedMask((value) => !value)}
-          disabled={!annotation.appliedMaskDataUrl}
-        >
-          <AppliedMaskVisibilityIcon className="annotation-action-state" size={15} aria-hidden="true" />
-          <span>{t("遮罩")}</span>
-        </button>
-        <button className="button secondary" type="button" onClick={importSuggested} disabled={editorBusy || !annotation.suggestedPolygons?.length} title={t("导入遮罩轮廓（G）")}>
-          <IconSparkles size={15} />{t("导入")}
-        </button>
-        <button className="button secondary" type="button" onClick={() => setDraft((value) => value.slice(0, -1))} disabled={editorBusy || !draft.length} title={t("撤销最后一个点")}>
-          <IconRotateClockwise size={15} />{t("撤销")}
-        </button>
-        <button className="button secondary" type="button" onClick={finishPolygon} disabled={editorBusy || draft.length < 3} title={t("闭合当前多边形")}>
-          <IconCheck size={15} />{t("闭合")}
-        </button>
-        <details className="annotation-more-actions" onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); event.stopPropagation(); } }}>
-          <summary>{t("更多")}</summary><div>
-            <button className="button secondary" type="button" onClick={() => void inheritPrevious()} disabled={editorBusy}><IconRestore size={15}/>{t("继承上一张")}</button>
-            <button className="button secondary" type="button" onClick={copyPolygons} disabled={!polygons.length} title="Ctrl+C"><IconCopy size={15}/>{t("复制多边形")}</button>
-            <button className="button secondary" type="button" onClick={pastePolygons} disabled={editorBusy || !clipboard?.length} title="Ctrl+V"><IconClipboard size={15}/>{t("粘贴多边形")}</button>
-            <button className="button secondary" type="button" onClick={() => setPolygons(value => value.slice(0, -1))} disabled={editorBusy || !polygons.length}><IconTrash size={15}/>{t("移除最后一个多边形")}</button>
-          </div>
-        </details>
-      </div>
-    </div>
-  );
-}
-
-function InspectorLayerButton({
-  active,
-  available,
-  detail,
-  label,
-  loading,
-  onToggle,
-  tone,
-}) {
-  const { t } = useI18n();
-  const layerVisible = active && available;
-  const VisibilityIcon = layerVisible ? IconEye : IconEyeOff;
-  const actionLabel = t(layerVisible ? "隐藏图层：{label}" : "显示图层：{label}", { label });
-  return (
-    <button
-      className={`asset-layer-button is-${tone}${layerVisible ? " is-active" : ""}`}
-      type="button"
-      aria-pressed={layerVisible}
-      aria-label={`${actionLabel} · ${detail}`}
-      title={`${actionLabel} · ${detail}`}
-      disabled={loading || !available}
-      onClick={onToggle}
-    >
-      <strong>{label}</strong>
-      <VisibilityIcon className="asset-layer-visibility" size={14} stroke={1.8} aria-hidden="true" />
-    </button>
-  );
-}
-
-function AssetInspector({
-  annotation,
-  annotationError,
-  annotationLoading,
-  item,
-  onOpenTool,
-  onOpenXSeg,
-  side,
-}) {
-  const { t } = useI18n();
-  const maskId = `asset-mask-${useId().replaceAll(":", "")}`;
-  const [visibleLayers, setVisibleLayers] = useState({
-    dfl: false,
-    native: false,
-    mask: false,
-    points: false,
-    polygons: false,
-  });
-  const toggleLayer = useCallback((layer) => {
-    setVisibleLayers((current) => ({ ...current, [layer]: !current[layer] }));
-  }, []);
-
-  const landmarks = annotation?.landmarks ?? [];
-  const nativeLandmarks = annotation?.nativeLandmarks?.available ? annotation.nativeLandmarks.landmarks : [];
-  const polygons = annotation?.polygons ?? [];
-  const sourceRect = annotation?.sourceRectAligned ?? [];
-  const polygonPointCount = polygons.reduce((total, polygon) => total + polygon.points.length, 0);
-  const dflAvailable = landmarks.length > 0 || sourceRect.length === 4;
-  const polygonsAvailable = polygons.length > 0;
-  const pointsAvailable = polygonPointCount > 0;
-  const maskAvailable = Boolean(annotation?.appliedMaskDataUrl);
-  const width = annotation?.width || 1;
-  const height = annotation?.height || 1;
-  const pointRadius = Math.max(width, height) * 0.006;
-  const dflDetail = annotation
-    ? t("{type} · {count} 点", { type: annotation.faceType ?? "DFL", count: landmarks.length })
-    : item.hasDflMetadata ? t("读取中…") : t("元数据无效");
-  const polygonDetail = t("{count} 个 · {points} 点", {
-    count: annotation ? polygons.length : item.polygonCount,
-    points: annotation ? polygonPointCount : item.pointCount,
-  });
-  const pointDetail = t("{count} 点", {
-    count: annotation ? polygonPointCount : item.pointCount,
-  });
-  const maskDetail = item.hasAppliedMask
-    ? maskAvailable ? t("已写入 · 可预览") : annotation ? t("已写入 · 无法预览") : t("读取中…")
-    : t("未写入");
-  const isQuarantined = Boolean(item.token);
-  const xsegTitle = isQuarantined ? t("请先恢复图片，再编辑 XSeg") : t("XSeg 编辑");
-
-  return (
-    <div className="asset-inspector">
-      <div className="asset-layer-toolbar">
-        <div className="asset-layer-buttons" role="group" aria-label={t("图层预览")}>
-          <InspectorLayerButton
-            active={visibleLayers.dfl}
-            available={dflAvailable}
-            detail={dflDetail}
-            label={t("DFL 定位")}
-            loading={annotationLoading}
-            onToggle={() => toggleLayer("dfl")}
-            tone="dfl"
-          />
-          <InspectorLayerButton
-            active={visibleLayers.native}
-            available={nativeLandmarks.length === 98}
-            detail={annotation?.nativeLandmarks?.reason ?? "WFLW98 · 98"}
-            label="TUFA98"
-            loading={annotationLoading}
-            onToggle={() => toggleLayer("native")}
-            tone="native"
-          />
-          <InspectorLayerButton
-            active={visibleLayers.polygons}
-            available={polygonsAvailable}
-            detail={polygonDetail}
-            label={t("手绘多边形")}
-            loading={annotationLoading}
-            onToggle={() => toggleLayer("polygons")}
-            tone="polygon"
-          />
-          <InspectorLayerButton
-            active={visibleLayers.points}
-            available={pointsAvailable}
-            detail={pointDetail}
-            label={t("标注点")}
-            loading={annotationLoading}
-            onToggle={() => toggleLayer("points")}
-            tone="points"
-          />
-          <InspectorLayerButton
-            active={visibleLayers.mask}
-            available={maskAvailable}
-            detail={maskDetail}
-            label={t("应用遮罩")}
-            loading={annotationLoading}
-            onToggle={() => toggleLayer("mask")}
-            tone="mask"
-          />
-        </div>
-      </div>
-      {annotationLoading ? (
-        <LoadingProgress
-          compact
-          className="asset-inspector-progress"
-          label={t("正在读取图层…")}
-          detail={t("正在解析当前 JPG 内的真实 DFL 元数据")}
-          operationKey={`aligned-annotation:${item.name}`}
-        />
-      ) : null}
-      {annotationError ? (
-        <div className="asset-layer-error" role="alert">
-          <IconAlertTriangle size={15} />
-          <span>{t("无法读取图层：{message}", { message: annotationError.message })}</span>
-        </div>
-      ) : null}
-      <div className="asset-preview-stage">
-        <svg
-          className="asset-preview-canvas"
-          viewBox={`0 0 ${width} ${height}`}
-          preserveAspectRatio="xMidYMin meet"
-          role="img"
-          aria-label={t("{name} 图层预览", { name: item.name })}
-        >
-          <title>{t("{name} 图层预览", { name: item.name })}</title>
-          <image
-            href={item.imageUrl}
-            x="0"
-            y="0"
-            width={width}
-            height={height}
-            preserveAspectRatio={annotation ? "none" : "xMidYMin meet"}
-          />
-          {maskAvailable ? (
-            <defs>
-              <mask
-                id={maskId}
-                x="0"
-                y="0"
-                width={width}
-                height={height}
-                maskUnits="userSpaceOnUse"
-                style={{ maskType: "luminance" }}
-              >
-                <image
-                  href={annotation.appliedMaskDataUrl}
-                  x="0"
-                  y="0"
-                  width={width}
-                  height={height}
-                  preserveAspectRatio="none"
-                />
-              </mask>
-            </defs>
-          ) : null}
-          {visibleLayers.mask && maskAvailable ? (
-            <rect className="asset-mask-layer" x="0" y="0" width={width} height={height} mask={`url(#${maskId})`} />
-          ) : null}
-          {visibleLayers.polygons ? polygons.map((polygon, polygonIndex) => (
-            <polygon
-              className={`asset-polygon-layer is-${polygon.type}`}
-              key={`${polygon.type}-${polygonIndex}`}
-              points={polygon.points.map((point) => point.join(",")).join(" ")}
-              vectorEffect="non-scaling-stroke"
-            />
-          )) : null}
-          {visibleLayers.points ? polygons.flatMap((polygon, polygonIndex) => (
-            polygon.points.map(([x, y], pointIndex) => (
-              <circle
-                className={`asset-polygon-point is-${polygon.type}`}
-                key={`${polygonIndex}-${pointIndex}`}
-                cx={x}
-                cy={y}
-                r={pointRadius}
-                vectorEffect="non-scaling-stroke"
-              />
-            ))
-          )) : null}
-          {visibleLayers.dfl && sourceRect.length === 4 ? (
-            <polygon
-              className="asset-source-rect-layer"
-              points={sourceRect.map((point) => point.join(",")).join(" ")}
-              vectorEffect="non-scaling-stroke"
-            />
-          ) : null}
-          {visibleLayers.dfl ? landmarkSegments.map((segment, segmentIndex) => (
-            <polyline
-              className="asset-landmark-line"
-              key={segmentIndex}
-              points={segment.map((pointIndex) => landmarks[pointIndex]).filter(Boolean).map((point) => point.join(",")).join(" ")}
-              vectorEffect="non-scaling-stroke"
-            />
-          )) : null}
-          {visibleLayers.dfl ? landmarks.map(([x, y], pointIndex) => (
-            <circle
-              className="asset-landmark-point"
-              key={pointIndex}
-              cx={x}
-              cy={y}
-              r={pointRadius}
-              vectorEffect="non-scaling-stroke"
-            />
-          )) : null}
-          {visibleLayers.native ? nativeLandmarks.map(([x, y], pointIndex) => (
-            <circle className="asset-native-landmark-point" key={`native-${pointIndex}`}
-              cx={x} cy={y} r={pointRadius * 0.65} vectorEffect="non-scaling-stroke" />
-          )) : null}
-        </svg>
-      </div>
-      <div className="asset-preview-actions" role="toolbar" aria-label={t("素材操作")}>
-        <button
-          className="button secondary is-xseg"
-          type="button"
-          disabled={isQuarantined || !onOpenXSeg}
-          title={xsegTitle}
-          aria-label={xsegTitle}
-          onClick={() => onOpenXSeg?.(side, item)}
-        >
-          <IconPhoto size={15} />{t("XSeg 编辑")}
-        </button>
-        <button
-          className="button secondary"
-          type="button"
-          disabled={!onOpenTool}
-          onClick={() => onOpenTool?.("clarity", side, item)}
-        >
-          <IconSparkles size={15} />{t("清晰增强")}
-        </button>
-        <button
-          className="button secondary"
-          type="button"
-          disabled={!onOpenTool}
-          onClick={() => onOpenTool?.("single-frame", side, item)}
-        >
-          <IconPlayerPlay size={15} />{t("参考图合成")}
-        </button>
-        <button
-          className="button secondary"
-          type="button"
-          disabled={!onOpenTool}
-          onClick={() => onOpenTool?.("ai-edit", side, item)}
-        >
-          <IconSparkles size={15} />{t("AI 图像编辑")}
-        </button>
-      </div>
-    </div>
-  );
-}
 
 export function DatasetView({
   side,
+  projectId,
   commands,
   jobs,
   workspace,
@@ -936,8 +183,12 @@ export function DatasetView({
   const moving = useRef(false);
   const thumbnails = useRef(null);
   const focusThumbnail = useRef(false);
-  const [maskClipboard, setMaskClipboard] = useState([]);
+  const lastStep = useRef(-Infinity);
+  const [quickPreview, setQuickPreview] = useState(false);
+  const [maskClipboard, setMaskClipboard] = useState(null);
   const [maskDirty, setMaskDirtyState] = useState(false);
+  const [savedDrafts, setSavedDrafts] = useState(() => editMasks ? draftKeys() : new Set());
+  const refreshDrafts = useCallback(() => setSavedDrafts(draftKeys()), []);
   const [thumbnailSizeIndex, setThumbnailSizeIndex] = useState(1);
   const [detailWidth, setDetailWidth] = useState(() => {
     try { const value = Number(localStorage.getItem("dfl.dataset-detail-width")); return Number.isFinite(value) && value >= 280 && value <= 680 ? value : 440; }
@@ -946,6 +197,12 @@ export function DatasetView({
   const sideRef = useRef(side);
   const collectionOffsetsRef = useRef({ workspace: 0, recovery: 0 });
   const refreshRequestRef = useRef(0);
+  const scanRef = useRef(null);
+  const initialRecovery = useRef(null);
+  const linkedItem = useRef(null);
+  linkedItem.current = focusItem;
+  const reportError = useRef(onError);
+  reportError.current = onError;
   const annotationRequestRef = useRef(0);
   const maskDirtyRef = useRef(false);
   const writesRef = useRef([]);
@@ -970,6 +227,7 @@ export function DatasetView({
 
   const resetAnnotation = useCallback(() => {
     annotationRequestRef.current += 1;
+    setQuickPreview(false);
     setAnnotation(null);
     setAnnotationError(null);
     setAnnotationLoading(false);
@@ -979,28 +237,64 @@ export function DatasetView({
     workspaceOffset: requestedWorkspaceOffset = collectionOffsetsRef.current.workspace,
     recoveryOffset: requestedRecoveryOffset = collectionOffsetsRef.current.recovery,
     automatic = false,
+    initial = false,
+    workspacePage = false,
     seek = null,
+    locate = linkedItem.current?.name,
   } = {}) => {
     // A write completing during this request still needs a subsequent scan.
     const previousScan = scannedRef.current;
     scannedRef.current = new Set(writesRef.current);
     const requestId = refreshRequestRef.current + 1;
     refreshRequestRef.current = requestId;
+    scanRef.current?.abort();
+    if (!workspacePage) initialRecovery.current?.abort();
+    scanRef.current = new AbortController();
+    const { signal } = scanRef.current;
     setLoading(true);
     try {
+      if (initial && !editMasks && !linkedItem.current) {
+        // Do not hold the first usable grid behind an unrelated history scan.
+        initialRecovery.current = new AbortController();
+        const recoverySignal = initialRecovery.current.signal;
+        void runtimeApi.alignedQuarantine(side, { offset:0, limit:datasetPageSize, signal: recoverySignal })
+          .then(list => {
+            if (recoverySignal.aborted || sideRef.current !== side) return;
+            setQuarantine(list);
+            setRecoverySelectedKey(datasetAssetKey(list.items[0]) || null);
+          }, error => {
+            if (!recoverySignal.aborted && sideRef.current === side) setQuarantine({ ...emptyDatasetCollection(side), error });
+          });
+        let shown;
+        const display = list => {
+          if (signal.aborted || sideRef.current !== side) return;
+          if (!shown || shown.generation !== list.generation) {
+            resetAnnotation();
+            setCollectionRevision(current => current + 1);
+            setWorkspaceSelectedName(current => list.items.some(item => item.name === current) ? current : list.items[0]?.name ?? null);
+          }
+          shown = list;
+          setAssets(list);
+          setLoading(false);
+        };
+        const page = await loadFirstPage(runtimeApi.alignedAssets, side, datasetPageSize, signal, display);
+        display(page);
+        return !signal.aborted;
+      }
       let [nextAssets, nextQuarantine] = await Promise.all([
-        runtimeApi.alignedAssets(side, { offset: requestedWorkspaceOffset, limit: datasetPageSize }),
-        editMasks
-          ? Promise.resolve(emptyDatasetCollection(side))
-          : runtimeApi.alignedQuarantine(side, { offset: requestedRecoveryOffset, limit: datasetPageSize }),
+        loadWholePage(runtimeApi.alignedAssets, side, { offset: requestedWorkspaceOffset, limit: datasetPageSize, locate, signal }),
+        // Ordinary paging must not relaunch the recovery metadata reader.
+        workspacePage ? null : editMasks
+          ? emptyDatasetCollection(side)
+          : runtimeApi.alignedQuarantine(side, { offset: requestedRecoveryOffset, limit: datasetPageSize, signal }),
       ]);
       if (nextAssets.total > 0 && nextAssets.items.length === 0 && nextAssets.offset > 0) {
         const fallbackOffset = Math.floor((nextAssets.total - 1) / datasetPageSize) * datasetPageSize;
-        nextAssets = await runtimeApi.alignedAssets(side, { offset: fallbackOffset, limit: datasetPageSize });
+        nextAssets = await loadWholePage(runtimeApi.alignedAssets, side, { offset: fallbackOffset, limit: datasetPageSize, signal });
       }
-      if (nextQuarantine.total > 0 && nextQuarantine.items.length === 0 && nextQuarantine.offset > 0) {
+      if (nextQuarantine?.total > 0 && nextQuarantine.items.length === 0 && nextQuarantine.offset > 0) {
         const fallbackOffset = Math.floor((nextQuarantine.total - 1) / datasetPageSize) * datasetPageSize;
-        nextQuarantine = await runtimeApi.alignedQuarantine(side, { offset: fallbackOffset, limit: datasetPageSize });
+        nextQuarantine = await runtimeApi.alignedQuarantine(side, { offset: fallbackOffset, limit: datasetPageSize, signal });
       }
       if (requestId !== refreshRequestRef.current || sideRef.current !== side) return false;
       if (automatic && maskDirtyRef.current) {
@@ -1010,13 +304,13 @@ export function DatasetView({
       resetAnnotation();
       setReadError(null);
       setAssets(nextAssets);
-      setQuarantine(nextQuarantine);
-      collectionOffsetsRef.current = {
-        workspace: nextAssets.offset,
-        recovery: nextQuarantine.offset,
-      };
+      collectionOffsetsRef.current.workspace = nextAssets.offset;
       setWorkspaceOffset(nextAssets.offset);
-      setRecoveryOffset(nextQuarantine.offset);
+      if (nextQuarantine) {
+        setQuarantine(nextQuarantine);
+        collectionOffsetsRef.current.recovery = nextQuarantine.offset;
+        setRecoveryOffset(nextQuarantine.offset);
+      }
       setCollectionRevision((current) => current + 1);
       // Select the requested tile in the same render as its page. Otherwise
       // the first tile can mount and lose keyboard focus before seek resumes.
@@ -1024,12 +318,13 @@ export function DatasetView({
       const target = seek && list.items[Math.min(seek.number, list.total) - 1 - list.offset];
       focusThumbnail.current = Boolean(target && seek.keyboard);
       const selection = (collection, current) => {
+        if (locate && collection === nextAssets) return locate;
         if (target && collection === list) return datasetAssetKey(target);
         if (current && collection.items.some(item => datasetAssetKey(item) === current)) return current;
         return datasetAssetKey(collection.items[0]) || null;
       };
       setWorkspaceSelectedName(current => selection(nextAssets, current));
-      setRecoverySelectedKey(current => selection(nextQuarantine, current));
+      if (nextQuarantine) setRecoverySelectedKey(current => selection(nextQuarantine, current));
       return { assets: nextAssets, quarantine: nextQuarantine };
     } catch (error) {
       if (requestId === refreshRequestRef.current && sideRef.current === side) setReadError(error);
@@ -1052,8 +347,10 @@ export function DatasetView({
     setWorkspaceOffset(0);
     setRecoveryOffset(0);
     resetAnnotation();
-    void refresh({ workspaceOffset: 0, recoveryOffset: 0 });
+    void refresh({ workspaceOffset: 0, recoveryOffset: 0, initial:true });
     return () => {
+      scanRef.current?.abort();
+      initialRecovery.current?.abort();
       refreshRequestRef.current += 1;
       annotationRequestRef.current += 1;
     };
@@ -1066,18 +363,18 @@ export function DatasetView({
   }, [commands, jobs, side, loading, datasetAction, maskDirty, refresh]);
 
   useEffect(() => {
-    if (!focusItem || !focusNonce || !assets || assets.side !== side) return;
+    if (!focusItem || !focusNonce || !assets || assets.pending || assets.side !== side) return;
     if (focusItem.recovery) { setDatasetMode("recovery"); onFocusConsumed?.(); return; }
-    setAssets((current) => {
-      if (!current || current.items.some((item) => item.name === focusItem.name)) return current;
-      // A sample linked from another tool may be outside this page.
-      return { ...current, pinned: focusItem.name, items: [focusItem, ...current.items] };
-    });
+    if (!assets.items.some(item => item.name === focusItem.name)) {
+      if (!loading && !readError) void refresh({ locate:focusItem.name });
+      return;
+    }
+    if (!editMasks) onNotice(t("已在 {side} 数据集中定位 {name}", { side:side.toUpperCase(), name:focusItem.name }));
     setDatasetMode("workspace");
     setWorkspaceSelectedName(focusItem.name);
     resetAnnotation();
     onFocusConsumed?.();
-  }, [assets, focusItem, focusNonce, onFocusConsumed, resetAnnotation, side]);
+  }, [assets, focusItem, focusNonce, onFocusConsumed, resetAnnotation, side, editMasks, onNotice, t, refresh, loading, readError]);
 
   const activeCollection = datasetMode === "recovery" ? quarantine : assets;
   const activeItems = activeCollection?.items ?? [];
@@ -1085,13 +382,13 @@ export function DatasetView({
   const selectedKey = datasetMode === "recovery" ? recoverySelectedKey : workspaceSelectedName;
   const selected = activeItems.find((item) => datasetAssetKey(item) === selectedKey) ?? null;
   const selectedIndex = selected ? activeItems.findIndex((item) => datasetAssetKey(item) === selectedKey) : -1;
-  const pinned = activeCollection?.pinned ? 1 : 0;
-  const pageLength = activeItems.length - pinned;
-  const position = selectedIndex < pinned ? null : activeOffset + selectedIndex - pinned + 1;
-  const canMove = !editMasks && selected && activeCollection?.side === side && !loading && !readError
-    && (datasetMode === "recovery" ? Boolean(selected.token) : !selected.token);
+  const pageLength = activeItems.length;
+  const position = selectedIndex < 0 ? null : activeOffset + selectedIndex + 1;
+  const moveRevision = selected?.revision || (annotation?.name === selected?.name ? annotation?.revision?.slice(0,20) : null);
+  const canMove = !editMasks && !quickPreview && selected && !activeCollection?.pending && activeCollection?.side === side && !loading && !readError
+    && (datasetMode === "recovery" ? Boolean(selected.token) : !selected.token && Boolean(moveRevision));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editMasks || !selectedKey) return;
     const grid = thumbnails.current;
     const button = grid?.querySelector(".asset-thumbnail.is-active");
@@ -1108,7 +405,20 @@ export function DatasetView({
     else if (tile.bottom > bounds.bottom) grid.scrollTop += tile.bottom - bounds.bottom + 4;
   }, [editMasks, selectedKey, collectionRevision, thumbnailSizeIndex, datasetMode]);
 
+  // Paint the right thumbnail on every keystroke. Only repeated movements
+  // within the same page defer full resolution and metadata until a pause.
   useEffect(() => {
+    if (!quickPreview) return;
+    const timer = window.setTimeout(() => setQuickPreview(false), 64);
+    return () => window.clearTimeout(timer);
+  }, [quickPreview, selectedKey]);
+
+  // Give the remainder of the page priority on the shared read-only worker.
+  // A manual selection is inspected immediately even during that read.
+  const deferInspector = activeCollection?.pending === true && selectedIndex === 0 && !readError;
+  useEffect(() => {
+    if (quickPreview) return;
+    if (deferInspector) { setAnnotationLoading(true); return; }
     if (
       !selected
       || activeCollection?.side !== side
@@ -1119,43 +429,81 @@ export function DatasetView({
       setAnnotationLoading(false);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const requestId = annotationRequestRef.current + 1;
     annotationRequestRef.current = requestId;
     setAnnotation(null);
     setAnnotationError(null);
     setAnnotationLoading(true);
     const request = selected.token
-      ? runtimeApi.quarantinedAnnotation(side, selected.token, selected.name)
-      : runtimeApi.alignedAnnotation(side, selected.name);
+      ? runtimeApi.quarantinedAnnotation(side, selected.token, selected.name, { signal })
+      : runtimeApi.alignedAnnotation(side, selected.name, { signal });
     void request
       .then((value) => {
-        if (!cancelled && requestId === annotationRequestRef.current) setAnnotation(value);
+        if (!selected.token && selected.revision && value.revision && !value.revision.startsWith(selected.revision))
+          throw new Error("图片已变化，请保留草稿并刷新核对");
+        if (!signal.aborted && requestId === annotationRequestRef.current) setAnnotation(value);
       })
       .catch((error) => {
-        if (cancelled || requestId !== annotationRequestRef.current) return;
+        if (signal.aborted || requestId !== annotationRequestRef.current) return;
         setAnnotationError(error);
-        onError(error);
+        reportError.current(error);
       })
       .finally(() => {
-        if (!cancelled && requestId === annotationRequestRef.current) setAnnotationLoading(false);
+        if (!signal.aborted && requestId === annotationRequestRef.current) setAnnotationLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
       if (annotationRequestRef.current === requestId) annotationRequestRef.current += 1;
     };
-  }, [activeCollection?.side, collectionRevision, datasetMode, onError, selected?.hasDflMetadata, selected?.name, selected?.token, side]);
+  }, [activeCollection?.side, collectionRevision, datasetMode, deferInspector, quickPreview, selected?.hasDflMetadata, selected?.name, selected?.token, side]);
 
-  const confirmDiscardMask = () => !maskDirty || window.confirm(t("当前 XSeg 标注尚未保存，确定放弃修改并继续吗？"));
+  const previewReady = !quickPreview && (!selected?.hasDflMetadata ||
+    (!annotationLoading && !annotationError && annotation?.name === selected.name));
+  const warmed = useRef(null);
+  useEffect(() => {
+    if (!previewReady || loading || readError || datasetAction || datasetMode === "recovery" || !assets || assets.pending || assets.side !== side
+      || assets.offset + datasetPageSize >= assets.total || !window.requestIdleCallback
+      || navigator.connection?.saveData) return;
+    // Checking the current photo reads its bytes before requesting the shared
+    // worker. Starting the next page even a frame later can still overtake it.
+    const key = side + ":" + assets.offset + ":" + collectionRevision;
+    if (warmed.current === key) return;
+    const controller = new AbortController();
+    let idle;
+    const timer = window.setTimeout(() => {
+      idle = window.requestIdleCallback(() => {
+        if (document.hidden) return;
+        warmed.current = key;
+        void runtimeApi.alignedAssets(side, { offset: assets.offset + datasetPageSize, limit: datasetPageSize,
+          warm: true, signal: controller.signal }).catch(() => {});
+      });
+    }, assets.offset === 0 && !editMasks ? 0 : 100);
+    return () => {
+      window.clearTimeout(timer);
+      if (idle != null) window.cancelIdleCallback(idle);
+      controller.abort();
+    };
+  }, [previewReady, collectionRevision, assets?.side, assets?.pending, assets?.offset, assets?.total, side, datasetMode, loading, editMasks, readError, datasetAction]);
+
+  const inventoryTimer = useRef(null);
+  useEffect(() => () => {
+    if (inventoryTimer.current) {
+      clearTimeout(inventoryTimer.current);
+      inventoryTimer.current = null;
+      void onInventoryChange?.();
+    }
+  }, [side,onInventoryChange]);
+
+  const confirmDiscardMask = useCallback(() => !maskDirtyRef.current
+    || window.confirm(t("当前 XSeg 标注尚未写入 JPG。已暂存的草稿仅限本标签页，确定离开吗？")), [t]);
   const refreshDataset = async () => {
     if (!confirmDiscardMask()) return;
     const result = await refresh();
     if (result) setMaskDirty(false);
   };
-  const selectAsset = (item) => {
-    // Re-selecting the same file must preserve its annotation and unsaved draft.
-    // Resetting here would cancel the reader without changing its dependencies.
-    if (datasetAssetKey(item) === selectedKey) return;
+  const selectAsset = useCallback((item) => {
     if (!confirmDiscardMask()) return;
     resetAnnotation();
     if (datasetMode === "recovery") {
@@ -1164,33 +512,33 @@ export function DatasetView({
       setWorkspaceSelectedName(item.name);
     }
     setMaskDirty(false);
-  };
+  }, [confirmDiscardMask, datasetMode, resetAnnotation, setMaskDirty]);
+  // Following an uncertain move or a failed scan, only a fresh read of both
+  // lists may clear the warning and enable the next edit.
+  const pageOnly = !editMasks && datasetMode === "workspace" && !readError;
   const seekFace = async (number, keyboard = false) => {
     if (editMasks || loading || datasetAction || !Number.isSafeInteger(number)
       || number < 1 || number > activeCollection.total || number === position) return;
     const offset = Math.floor((number - 1) / datasetPageSize) * datasetPageSize;
     const recovery = datasetMode === "recovery";
-    if (offset !== activeOffset) {
-      await refresh({ [recovery ? "recoveryOffset" : "workspaceOffset"]: offset, seek: { recovery, number, keyboard } });
+    if (offset !== activeOffset || (activeCollection.pending && number > activeOffset + pageLength)) {
+      await refresh({ [recovery ? "recoveryOffset" : "workspaceOffset"]: offset,
+        workspacePage: pageOnly, seek: { recovery, number, keyboard } });
       return;
     }
-    const target = activeItems[number - 1 - activeOffset + pinned];
+    const target = activeItems[number - 1 - activeOffset];
     if (!target) return;
     focusThumbnail.current = keyboard;
+    resetAnnotation();
+    const now = performance.now();
+    setQuickPreview(now - lastStep.current < 96);
+    lastStep.current = now;
     if (recovery) setRecoverySelectedKey(datasetAssetKey(target));
     else setWorkspaceSelectedName(target.name);
   };
-  const browseKeys = event => {
-    if (editMasks || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || !position) return;
-    const step = { ArrowLeft: -1, ArrowRight: 1, Home: 1 - position, End: activeCollection.total - position,
-      PageUp: -datasetPageSize, PageDown: datasetPageSize }[event.key];
-    const vertical = event.key === "ArrowUp" || event.key === "ArrowDown";
-    if (step == null && !vertical) return;
-    event.preventDefault();
-    const delta = vertical ? getComputedStyle(event.currentTarget).gridTemplateColumns.split(" ").length
-      * (event.key === "ArrowUp" ? -1 : 1) : step;
-    void seekFace(Math.min(activeCollection.total, Math.max(1, position + delta)), true);
-  };
+  const browseKeys = useThumbnailKeys({ grid:thumbnails, position, total:activeCollection?.total ?? 0,
+    pageSize:datasetPageSize, loading, readError, disabled:editMasks || Boolean(datasetAction || move),
+    seek:seekFace, side, mode:datasetMode });
   const navigateAsset = async (direction) => {
     if (loading || !activeItems.length || selectedIndex < 0 || !confirmDiscardMask()) return;
     const nextIndex = selectedIndex + direction;
@@ -1198,7 +546,7 @@ export function DatasetView({
       if (datasetMode !== "workspace") return;
       const hasAdjacentPage = direction < 0
         ? workspaceOffset > 0
-        : workspaceOffset + activeItems.length < (assets?.total ?? 0);
+        : workspaceOffset + pageLength < (assets?.total ?? 0);
       if (!hasAdjacentPage) return;
       const nextOffset = direction < 0
         ? Math.max(0, workspaceOffset - datasetPageSize)
@@ -1219,10 +567,12 @@ export function DatasetView({
     }
     setMaskDirty(false);
   };
-  const loadPreviousAnnotation = async () => {
+  const loadPreviousAnnotation = async track => {
+    const load = previous => track ? runtimeApi.desk("track", { side, previous, current: selected.name,
+      projectId: workspace.projectId ?? "default" }) : runtimeApi.alignedAnnotation(side, previous);
     if (!assets?.items.length || selectedIndex < 0) return null;
     if (selectedIndex > 0) {
-      return runtimeApi.alignedAnnotation(side, assets.items[selectedIndex - 1].name);
+      return load(assets.items[selectedIndex - 1].name);
     }
     if (workspaceOffset <= 0) return null;
     const previousPage = await runtimeApi.alignedAssets(side, {
@@ -1231,7 +581,7 @@ export function DatasetView({
     });
     const previousItem = previousPage.items[0];
     if (!previousItem?.hasDflMetadata) return null;
-    return runtimeApi.alignedAnnotation(side, previousItem.name);
+    return load(previousItem.name);
   };
   const shortcuts = ["extract_frames", "extract_faces", "sort_faces"]
     .map(id => commands.find(command => command.id === side + "." + id)).filter(Boolean);
@@ -1240,8 +590,11 @@ export function DatasetView({
     if (nextMode === datasetMode || !confirmDiscardMask()) return;
     resetAnnotation();
     setDatasetMode(nextMode);
-    if (nextMode === "recovery" && !recoverySelectedKey) {
-      setRecoverySelectedKey(datasetAssetKey(quarantine?.items[0]) || null);
+    if (nextMode === "recovery") {
+      // The count shown during browsing is a snapshot. Never offer a restore
+      // from that snapshot without re-reading the recovery directory.
+      setQuarantine(null);
+      void refresh();
     }
     if (nextMode === "workspace" && !workspaceSelectedName) {
       setWorkspaceSelectedName(assets?.items[0]?.name ?? null);
@@ -1250,16 +603,16 @@ export function DatasetView({
   };
 
   const changePage = async (direction) => {
-    if (loading || !confirmDiscardMask()) return;
+    if (loading || datasetAction || !confirmDiscardMask()) return;
     const nextOffset = Math.max(0, activeOffset + (direction * datasetPageSize));
     if (nextOffset === activeOffset) return;
     // Keep the current selection and annotation until refresh commits a new page.
     const result = await refresh(datasetMode === "recovery"
-      ? { recoveryOffset: nextOffset } : { workspaceOffset: nextOffset });
+      ? { recoveryOffset: nextOffset } : { workspaceOffset: nextOffset, workspacePage: pageOnly });
     if (result && sideRef.current === side) setMaskDirty(false);
   };
 
-  const confirmMove = async () => {
+  const confirmMove = async reviewed => {
     if (moving.current) return;
     if (!canMove || move.item !== selected || move.side !== side || move.revision !== collectionRevision) {
       setMove(null);
@@ -1272,8 +625,8 @@ export function DatasetView({
     setDatasetAction(restore ? "restore" : "quarantine");
     try {
       await withRequestDeadline(signal => restore
-        ? runtimeApi.restoreAligned(side, item.token, item.name, { signal })
-        : runtimeApi.quarantineAligned(side, item.name, { signal }), { timeoutMs: 30_000 });
+        ? runtimeApi.restoreAligned(side, item.token, item.name, { signal, revision:move.revisionHash, ...reviewed })
+        : runtimeApi.quarantineAligned(side, item.name, { signal, revision:move.revisionHash }), { timeoutMs: 30_000 });
       onNotice(restore ? t("{name} 已恢复到 {side} aligned", { name: item.name, side: side.toUpperCase() })
         : t("{name} 已移入隔离区，可随时恢复", { name: item.name }));
       void onInventoryChange?.();
@@ -1302,7 +655,7 @@ export function DatasetView({
           <p>
             {editMasks
               ? t("在浏览器中直接读写 DFL aligned JPG 的 include / exclude 多边形。")
-              : t("浏览 aligned 人脸、检查元数据，并通过可恢复隔离完成素材清洗。")}
+              : t("隔离的图片可从恢复区找回。")}
           </p>
         </div>
         <div className="dataset-header-actions">
@@ -1311,6 +664,7 @@ export function DatasetView({
               {["src", "dst"].map((value) => (
                 <button
                   className={side === value ? "is-active" : ""}
+                  aria-pressed={side === value}
                   key={value}
                   type="button"
                   onClick={() => {
@@ -1352,10 +706,10 @@ export function DatasetView({
           detail={t("完成后会重新扫描当前数据集")}
           operationKey={`dataset:${side}:${datasetMode}:${datasetAction}`}
         />
-      ) : loading ? (
+      ) : loading && editMasks ? (
         <LoadingProgress
           compact
-          tone={editMasks ? "violet" : "green"}
+          tone="violet"
           label={assets ? t("正在刷新 aligned 数据集…") : t("正在扫描 aligned 数据集…")}
           detail={t("正在读取样本与可恢复隔离区")}
           operationKey={`dataset:${side}:${datasetMode}:scan`}
@@ -1393,16 +747,19 @@ export function DatasetView({
               type="button"
               aria-controls="dataset-browser-panel"
               aria-label={datasetMode === "workspace" ? t("切换到恢复区") : t("切换到工作区")}
-              onClick={() => switchDatasetMode(datasetMode === "workspace" ? "recovery" : "workspace")}
+              disabled={Boolean(datasetAction) || (datasetMode === "workspace" && (loading || !quarantine))}
+              title={quarantine?.error?.message}
+              onClick={() => quarantine?.error && datasetMode === "workspace"
+                ? void refreshDataset() : switchDatasetMode(datasetMode === "workspace" ? "recovery" : "workspace")}
             >
               {datasetMode === "workspace" ? <IconShieldCheck size={15} /> : <IconPhoto size={15} />}
               {datasetMode === "workspace" ? t("恢复区") : t("工作区")}
-              {datasetMode === "workspace" && <span className="dataset-mode-count">{quarantine?.total ?? "—"}</span>}
+              {datasetMode === "workspace" && <span className="dataset-mode-count">{quarantine?.error ? t("重试") : quarantine?.total ?? "—"}</span>}
             </button>
             <button
               className={datasetMode === "workspace" ? "dataset-context-action is-danger" : "dataset-context-action is-restore"}
               type="button"
-              onClick={() => setMove({ side, item: selected, revision: collectionRevision })}
+              onClick={() => setMove({ side, item: selected, revision: collectionRevision, revisionHash:moveRevision })}
               disabled={!canMove || Boolean(datasetAction)}
               aria-haspopup="dialog"
             >
@@ -1417,7 +774,11 @@ export function DatasetView({
         !loading && !readError && activeCollection?.total === 0
           ? <EmptyDataset side={side} recovery={datasetMode === "recovery"} workspace={workspace}
               onOpenMedia={onOpenMedia} onOpenCommand={onOpenCommand} />
-          : <div id="dataset-browser-panel" />
+          : <div id="dataset-browser-panel" className="dataset-loading">
+              {loading && !editMasks && !datasetAction && <LoadingProgress inline compact
+                label={datasetMode === "recovery" ? t("正在读取恢复区…") : t("正在扫描 aligned 数据集…")}
+                detail={t("正在读取样本与可恢复隔离区")} operationKey={`dataset:${side}:${datasetMode}:scan`}/>}
+            </div>
       ) : <>
       {editMasks && <ViewerWidth width={detailWidth} onChange={setDetailWidth}/>}
       <div id="dataset-browser-panel" className={`dataset-layout ${editMasks ? "is-mask-editor" : "is-browser"}`} style={{ "--dataset-inspector-width": `${detailWidth}px` }}>
@@ -1425,7 +786,7 @@ export function DatasetView({
           disabled={loading || Boolean(datasetAction)} onSeek={seekFace}>
           <ViewerWidth width={detailWidth} onChange={setDetailWidth}/>
         </DatasetReview>}
-        <aside className="asset-browser">
+        <aside className="asset-browser" aria-busy={loading || Boolean(activeCollection?.pending)}>
           <div className="asset-browser-heading">
             <div>
               {datasetMode === "recovery" ? <IconShieldCheck size={18} /> : <IconPhoto size={18} />}
@@ -1436,6 +797,7 @@ export function DatasetView({
               </strong>
             </div>
             <div className="asset-browser-heading-tools">
+              {loading && !editMasks && <span className="asset-page-loading" role="status">{t("正在读取…")}</span>}
               <div className="asset-thumbnail-density" role="group" aria-label={t("缩略图密度")}>
                 <button
                   type="button"
@@ -1461,34 +823,23 @@ export function DatasetView({
           <div
             className="asset-thumbnails"
             ref={thumbnails}
-            onKeyDown={browseKeys}
-            style={{ "--asset-thumbnail-min": `${thumbnailMinWidths[thumbnailSizeIndex]}px` }}
+            {...browseKeys}
+            style={{ "--asset-thumbnail-min": `${thumbnailMinWidths[thumbnailSizeIndex]}px`,
+              "--compact-columns": thumbnailMinWidths.length - thumbnailSizeIndex }}
           >
             {activeItems.map((item) => (
-              <button
-                className={`asset-thumbnail ${selectedKey === datasetAssetKey(item) ? "is-active" : ""}`}
-                key={datasetAssetKey(item)}
-                aria-pressed={selectedKey === datasetAssetKey(item)}
-                tabIndex={editMasks || !selected || !position || selectedKey === datasetAssetKey(item) ? 0 : -1}
-                type="button"
-                onClick={() => selectAsset(item)}
-                title={item.sourceFilename ?? item.name}
-              >
-                <img src={item.imageUrl} alt="" loading="lazy" decoding="async" />
-                <span>{item.name}</span>
-                <small>
-                  {item.polygonCount
-                    ? t("{count} 个标注", { count: item.polygonCount })
-                    : item.hasAppliedMask ? t("已有应用遮罩") : t("未标注")}
-                </small>
-              </button>
+              <AssetThumbnail key={datasetAssetKey(item) + (item.revision ?? "")}
+                item={item} active={selectedKey === datasetAssetKey(item)}
+                tabbable={editMasks || !selected}
+                draft={editMasks && savedDrafts.has(draftKey(projectId,side,item.name))}
+                onSelect={selectAsset}/>
             ))}
           </div>
           <div className="asset-browser-pager" role="navigation" aria-label={t("素材分页") }>
             <button
               type="button"
               aria-label={t("上一页素材")}
-              disabled={loading || activeOffset <= 0}
+              disabled={loading || Boolean(datasetAction) || activeOffset <= 0}
               onClick={() => changePage(-1)}
             >
               <IconArrowLeft size={15} />{t("上一页")}
@@ -1501,7 +852,7 @@ export function DatasetView({
             <button
               type="button"
               aria-label={t("下一页素材")}
-              disabled={loading || activeOffset + pageLength >= (activeCollection?.total ?? 0)}
+              disabled={loading || Boolean(datasetAction) || activeOffset + datasetPageSize >= (activeCollection?.total ?? 0)}
               onClick={() => changePage(1)}
             >
               {t("下一页")}<IconArrowRight size={15} />
@@ -1524,11 +875,14 @@ export function DatasetView({
                   </div>
                 ) : (
                   <AnnotationCanvas
+                    key={JSON.stringify([side, selected.name, collectionRevision])}
+                    projectId={projectId}
+                    onDraftChange={refreshDrafts}
                     side={side}
                     item={selected}
                     annotation={annotation}
                     clipboard={maskClipboard}
-                    locked={loading || Boolean(readError)}
+                    locked={loading || Boolean(readError) || !workspace}
                     onClipboardChange={setMaskClipboard}
                     onNavigate={navigateAsset}
                     onLoadPrevious={loadPreviousAnnotation}
@@ -1536,7 +890,23 @@ export function DatasetView({
                     onError={onError}
                     onSaved={(result) => {
                       onNotice(t("已写入 {count} 个多边形标注", { count: result.polygonCount }));
-                      void refresh();
+                      if (!result.revision || !Array.isArray(result.polygons) || !result.cleaning?.verified) {
+                        void onInventoryChange?.();
+                        void refresh();
+                        return;
+                      }
+                      // The JPEG pixels are unchanged. Only patch the verified item and
+                      // its editor baseline. Keep other thumbnails and selection mounted.
+                      setAssets(list => list?.side !== side ? list : { ...list, items:list.items.map(item =>
+                        item !== selected ? item : { ...item, polygonCount:result.polygonCount,
+                          pointCount:result.pointCount, revision:result.revision.slice(0,20) }) });
+                      setAnnotation(current => current !== annotation ? current :
+                        { ...current, revision:result.revision, polygons:result.polygons });
+                      clearTimeout(inventoryTimer.current);
+                      inventoryTimer.current = setTimeout(() => {
+                        inventoryTimer.current = null;
+                        void onInventoryChange?.();
+                      }, 750);
                     }}
                   />
                 )
@@ -1545,9 +915,10 @@ export function DatasetView({
                   annotation={annotation}
                   annotationError={annotationError}
                   annotationLoading={annotationLoading}
+                  quickPreview={quickPreview}
                   item={selected}
-                  onOpenTool={loading || readError ? undefined : onOpenTool}
-                  onOpenXSeg={loading || readError ? undefined : onOpenXSeg}
+                  onOpenTool={loading || readError || quickPreview ? undefined : onOpenTool}
+                  onOpenXSeg={loading || readError || quickPreview ? undefined : onOpenXSeg}
                   side={side}
                 />
               )}
@@ -1591,7 +962,7 @@ function EmptyDataset({ side, recovery, workspace, onOpenMedia, onOpenCommand })
   </div>;
 }
 
-export function ModelSummaryAside({ workspace, trainingJob, savedModel, onSelectModel }) {
+export function ModelSummaryAside({ workspace, trainingJob, savedModel, onSelectModel, nextStep, onNext }) {
   const { t } = useI18n();
   if (!workspace) {
     return (
@@ -1613,7 +984,7 @@ export function ModelSummaryAside({ workspace, trainingJob, savedModel, onSelect
             <strong>{model.name}</strong>
             <small>{t("{count} 个文件", { count: model.fileCount })} · {t(model.restorePending ? "上次恢复未完成，请先在工作区重试恢复。" : model.ready === false ? "缺少必要文件" : "已发现，使用前检查")}</small>
             {isReadyFaceModel(model) && onSelectModel && <button type="button" className="text-button"
-              disabled={activeJobStates.has(trainingJob?.state) || trainingJob?.exitUnconfirmed}
+              disabled={jobHoldsWorkspace(trainingJob)}
               aria-pressed={savedModel === model} onClick={() => onSelectModel(model)}>
               {t(savedModel === model ? "正在使用" : "使用模型")}
             </button>}
@@ -1622,7 +993,9 @@ export function ModelSummaryAside({ workspace, trainingJob, savedModel, onSelect
       )) : (
         <div className="model-empty-guide">
           <strong>{t("还没有可用模型")}</strong>
-          <span>{t("下一步：{step}", { step: t(getNextWorkflowStep(workspace).label) })}</span>
+          {nextStep && <button className="text-button" type="button" disabled={nextStep.pending} onClick={onNext}>
+            {t("下一步：{step}", { step: t(nextStep.label) })}
+          </button>}
           <small>{t("训练生成的模型文件会自动出现在这里。")}</small>
         </div>
       )}
@@ -1643,7 +1016,7 @@ export function SettingsView({ serviceOnline, onPrepareVision, health, releaseSt
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "start" });
   }, [focusRequest]);
-  const activeJobCount = jobs.filter(job => job.exitUnconfirmed || activeJobStates.has(job.state)).length;
+  const activeJobCount = jobs.filter(jobHoldsWorkspace).length;
   const exportDiagnostics = async () => {
     setDiagnosticBusy(true);
     try {

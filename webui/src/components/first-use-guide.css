@@ -13,4 +13,7 @@
 .first-use-actions p { color: var(--muted); margin: 5px 0; line-height: 1.6; }
 .first-use-actions > div:last-child { display: flex; flex-wrap: wrap; gap: 8px; }
 .first-use-note { display: block; color: var(--muted); margin-top: 6px; }
+.practice-examples > div { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: 12px; }
+.practice-examples figure { margin: 10px 0; }
+.practice-examples video { display: block; margin-top: 5px; width: 100%; max-height: 260px; aspect-ratio: 1; background: #000; }
 @media (max-width: 600px) { .first-use-statuses { grid-template-columns: 1fr; gap: 8px; } }

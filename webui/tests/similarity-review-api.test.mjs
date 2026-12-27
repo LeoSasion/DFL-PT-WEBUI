@@ -10,7 +10,8 @@ function runtime() {
 async function call(server, side = "src", method = "GET") {
   const request = Readable.from([]);
   Object.assign(request, { method, url: `/api/assets/${side}/similarity-review-state`,
-    headers: { host: "127.0.0.1:4174", cookie: `dfl_web_session=${server.sessionToken}` } });
+    headers: { host: "127.0.0.1:4174", cookie: `dfl_web_session=${server.sessionToken}`,
+      "x-dfl-project":"default", "x-dfl-instance":server.instanceId } });
   const chunks = [];
   const response = new Writable({ write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk)); done(); } });
   response.writeHead = (status, headers) => { response.status = status; response.headers = headers; };

@@ -17,13 +17,43 @@ export function similarityReviewFor(data, side, scope, workspaceKey) {
   };
 }
 
-// Keep an unresolved write visible through in-app navigation. A reload still
-// revalidates the server fingerprint before any new isolation.
+// Walk the upper triangle without materializing every pair. A+B and B+A
+// share one review mark. Wrap once, always excluding the displayed window.
+export function nextSimilarityWindow(total,offset,compareOffset,marks) {
+  const paired=compareOffset!==null, size=paired?250:500;
+  const last=(Math.ceil(total/size)-1)*size;
+  if (last<size) return null;
+  const checked=new Set(marks);
+  let a=paired ? Math.min(offset,compareOffset) : offset;
+  let b=paired ? Math.max(offset,compareOffset) : null;
+  const key=()=>paired ? a+"+"+b : String(a);
+  const first=key();
+  // At most one checked window is skipped per iteration.
+  for (let i=0;i<=checked.size;i++) {
+    if (!paired) a=a===last ? 0 : a+size;
+    else if (b<last) b+=size;
+    else { a=a+size>=last ? 0 : a+size; b=a+size; }
+    if (key()===first) return null;
+    if (!checked.has(key())) return [a,b];
+  }
+  return null;
+}
+
+// Persist only the data needed for a read-only check after a lost response.
 const pendingReviews = new Map();
-const pendingKey = (workspaceKey, side) => JSON.stringify([workspaceKey, side]);
+const pendingKey = (workspaceKey, side) => "dfl-similarity-pending:"+JSON.stringify([workspaceKey,side]);
 
 export function pendingSimilarityReview(workspaceKey, side) {
-  return pendingReviews.get(pendingKey(workspaceKey, side)) ?? null;
+  const key=pendingKey(workspaceKey,side);
+  if (!pendingReviews.has(key) && typeof window!=="undefined") {
+    try {
+      const row=JSON.parse(sessionStorage.getItem(key));
+      if (row && row.workspaceKey===workspaceKey && row.side===side && Array.isArray(row.names) &&
+          row.names.length>0 && row.names.length<=500 && row.names.every(name=>typeof name==="string"))
+        pendingReviews.set(key,row);
+    } catch { /* Storage could be disabled. A new write must persist intent first. */ }
+  }
+  return pendingReviews.get(key) ?? null;
 }
 
 export function rememberSimilarityReview(action) {
@@ -33,6 +63,11 @@ export function rememberSimilarityReview(action) {
   }
   if (!pendingReviews.has(key) && pendingReviews.size >= 32) {
     throw new Error("已有较多隔离结果待检查，请先复核");
+  }
+  if (typeof window!=="undefined") {
+    const {workspaceKey,side,names}=action;
+    try { sessionStorage.setItem(key,JSON.stringify({workspaceKey,side,names})); }
+    catch { throw new Error("无法暂存隔离核对记录，请检查浏览器存储。"); }
   }
   pendingReviews.set(key, action);
 }
@@ -47,7 +82,10 @@ export function similarityReceiptMatches(result, action) {
 
 export function clearSimilarityReview(action) {
   const key = pendingKey(action.workspaceKey, action.side);
-  if (pendingReviews.get(key) === action) pendingReviews.delete(key);
+  if (pendingReviews.get(key) === action) {
+    pendingReviews.delete(key);
+    if (typeof window!=="undefined") sessionStorage.removeItem(key);
+  }
 }
 
 export function reviewedSimilarityNames(data, names) {

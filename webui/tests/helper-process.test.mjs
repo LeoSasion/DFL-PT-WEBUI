@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import path from "node:path";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import { activeHelperProcesses, closeHelperProcesses, runHelperProcess } from "../server/helper-process.mjs";
@@ -24,6 +25,47 @@ for (const cause of ["cancel", "timeout", "overflow"]) {
     t.diagnostic(JSON.stringify({ cause, pids, allExited: true }));
   });
 }
+
+test("native helper snapshots identify a nested launcher without unrelated processes", {
+  skip: process.platform !== "win32" || !process.env.DFLSN_ISOLATED_TEST_ROOT, timeout:20_000,
+}, async () => {
+  const controller = new AbortController();
+  const script = [
+    "import json, os, subprocess, sys, time",
+    "sub = subprocess.Popen([sys.executable,'-I','-B','-S','-u','-c','import os,time;print(os.getpid());time.sleep(15)'],stdout=subprocess.PIPE)",
+    "print(json.dumps([os.getppid(), os.getpid(), sub.pid, int(sub.stdout.readline())]),flush=True)",
+    "time.sleep(15)",
+  ].join("\n");
+  let ids, snapshot;
+  await assert.rejects(runHelperProcess(PATHS.python, ["-I","-B","-S","-c",script], {
+    signal:controller.signal, timeoutMs:10_000, onStdout(chunk) {
+      ids = JSON.parse(chunk.toString());
+      const probe = path.join(PATHS.webuiRoot,"python","job_process_evidence.py");
+      snapshot = JSON.parse(execFileSync(PATHS.python,["-I","-B","-S",probe,"--tree",String(ids[0])],
+        {timeout:3000,windowsHide:true,encoding:"utf8"}));
+      controller.abort();
+    },
+  }), {code:"OPERATION_CANCELLED"});
+  const tree = new Map(snapshot.map(row => [row.pid,row]));
+  assert.ok(!tree.has(process.pid));
+  for (const [i,pid] of ids.entries()) {
+    assert.equal(tree.get(pid)?.parent,i ? ids[i-1] : process.pid);
+  }
+  // Windows can also attach a console host. Every observed process must
+  // descend from this launcher and exit, regardless of the number of hosts.
+  for (const row of snapshot) {
+    assert.match(row.created,/^\d+$/);
+    let current=row;
+    for (let n=0; n<tree.size && current.pid !== ids[0]; n++) {
+      const parent=tree.get(current.parent);
+      assert.ok(parent && BigInt(parent.created)<=BigInt(current.created));
+      current=parent;
+    }
+    assert.equal(current.pid,ids[0]);
+    assert.equal(alive(row.pid),false);
+  }
+  assert.equal(activeHelperProcesses().length,0);
+});
 
 test("helper does not return stdout before stream close or before stop verification", async () => {
   const controller = new AbortController();

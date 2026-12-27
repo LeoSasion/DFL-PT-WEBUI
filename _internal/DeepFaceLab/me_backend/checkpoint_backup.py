@@ -12,6 +12,8 @@ import time
 from core.file_hash import file_sha256 as _sha256
 from .model_lock import model_write_lock, protect_pretrained_parent, ME_RESTORE_PENDING, TAE_RESTORE_PENDING
 from .loss_history import HISTORY_FILE, MAX_RECORD_BYTES
+from .checkpoint_publication import verify_receipt, verify_stages
+from .model_lock import require_save_complete
 
 
 BACKUP_ID = re.compile(r'^(automatic|manual|legacy)/iter-(\d{8,12})-(\d{10,20})$')
@@ -45,7 +47,7 @@ def _verify_tae(directory, metadata, *, restoring=False):
     from tae.engine import TAEEngine
     payload = read_checkpoint(directory / 'tae.pt', mmap=True)
     for key in ('iteration', 'config', 'vae_sha256', 'vae_contract', 'architecture',
-                'optimizer_updates', 'stage_index', 'stage_updates', 'stage_history'):
+                'optimizer_updates', 'stage_index', 'stage_updates'):
         if key not in payload or payload[key] != metadata.get(key):
             raise ValueError(f'TAE checkpoint and metadata differ: {key}')
     mode = metadata.get('training_mode', 'identity')
@@ -54,6 +56,7 @@ def _verify_tae(directory, metadata, *, restoring=False):
             or not isinstance(payload.get('optimizer'), dict)
             or not isinstance(payload.get('rng'), dict)):
         raise ValueError('Incomplete TAE training checkpoint')
+    verify_stages(metadata, payload)
     TAEEngine.validate_backup(payload, verify_network=restoring)
     if mode != 'pretraining':
         return
@@ -179,6 +182,7 @@ def _verify_backup_directory(backup, expected_iteration=None, *, family='ME', ve
             raise ValueError(f'{family} backup is missing {name} or its digest')
         if verify and _sha256(backup / name) != digests[name]:
             raise ValueError(f'{family} backup {name} failed checksum verification')
+    verify_receipt((backup / 'metadata.json').read_bytes(), metadata, digests[required[0]])
     return manifest
 
 
@@ -214,6 +218,7 @@ def create_backup(model_directory, iteration, kind='automatic', keep=3, *, famil
                   concurrent_history=False):
     """Copy a completed checkpoint atomically, then prune only older automatic generations."""
     protect_pretrained_parent(model_directory)
+    require_save_complete(model_directory)
     if kind not in ('automatic', 'manual') or type(iteration) is not int or iteration < 0:
         raise ValueError('Invalid backup kind or iteration')
     if type(keep) is not int or not 2 <= keep <= 32:
@@ -230,6 +235,12 @@ def create_backup(model_directory, iteration, kind='automatic', keep=3, *, famil
     if (model_directory / ('me.pt' if family == 'TAE' else 'tae.pt')).exists():
         raise ValueError('Mixed ME and TAE checkpoint directory')
     group = _plain(_backup_root(model_directory) / kind)
+    return _publish_generation(model_directory, group, metadata, required, family, keep, concurrent_history)
+
+
+def _publish_generation(model_directory, group, metadata, required, family, keep,
+                        concurrent_history, *, evaluation=None):
+    iteration, kind = metadata['iteration'], group.name
     group.mkdir(parents=True, exist_ok=True)
     backup_id = f'iter-{iteration:08d}-{time.time_ns()}'
     destination = group / backup_id
@@ -245,10 +256,15 @@ def create_backup(model_directory, iteration, kind='automatic', keep=3, *, famil
         manifest = dict(schemaVersion=1, modelClass=family, kind=kind, iteration=iteration,
                         createdAt=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
                         sha256=sha256)
+        if evaluation:
+            snapshot_id, digest, source_hashes = evaluation
+            if sha256['tae.pt'] != digest or (source_hashes and source_hashes != sha256):
+                raise ValueError('Evaluation source changed while retaining the checkpoint')
+            manifest['evaluationSnapshotId'] = snapshot_id
         _atomic_json(staging / 'backup.json', manifest)
         _verify_backup_directory(staging, iteration, family=family)
         if family == 'TAE':
-            _verify_tae(staging, metadata)
+            _verify_tae(staging, metadata, restoring=bool(evaluation))
         os.replace(staging, destination)
     finally:
         if staging.exists():
@@ -265,6 +281,57 @@ def create_backup(model_directory, iteration, kind='automatic', keep=3, *, famil
             if old_path != destination and {p.name for p in old_path.iterdir()} == {*old['sha256'], 'backup.json'}:
                 shutil.rmtree(old_path)
     return dict(manifest, id=f'{kind}/{backup_id}', path=str(destination))
+
+
+def retain_evaluation(model_directory, snapshot_id, checkpoint_sha256):
+    """Keep one exact stopped TAE generation outside automatic rotation."""
+    match = re.fullmatch(r'iter-(\d{8,12})-[a-f0-9]{24}', snapshot_id)
+    if not match or not re.fullmatch(r'[a-f0-9]{64}', checkpoint_sha256):
+        raise ValueError('Invalid anchored TAE evaluation')
+    iteration = int(match[1])
+    directory = _plain(Path(model_directory)).resolve(strict=True)
+    protect_pretrained_parent(directory)
+    with model_write_lock(directory):
+        if _plain(directory / '.pretraining-pending').exists() or _plain(directory / 'me.pt').exists():
+            raise ValueError('Unresolved or mixed model')
+        root = _backup_root(directory)
+        group = _plain(root / 'manual')
+        source, hashes = None, None
+        # Metadata is only a filter. Check the bytes again before reuse or publication.
+        for kind in ('manual', 'automatic'):
+            generations = _list_generations(root, (kind,), 'TAE', verify=False)
+            if kind == 'manual':
+                # A restore can add a newer rollback with the same bytes. Prefer
+                # the existing snapshot, keeping newest-first order otherwise.
+                generations.sort(key=lambda item: item.get('evaluationSnapshotId') != snapshot_id)
+            for item in generations:
+                if item['iteration'] != iteration or item['sha256']['tae.pt'] != checkpoint_sha256:
+                    continue
+                candidate = _plain(root / item['id'])
+                manifest = _verify_backup_directory(candidate, iteration, family='TAE')
+                if (manifest['sha256']['tae.pt'] != checkpoint_sha256
+                        or manifest.get('evaluationSnapshotId') != item.get('evaluationSnapshotId')):
+                    raise ValueError('Evaluation backup changed')
+                if kind == 'manual' and manifest.get('evaluationSnapshotId') == snapshot_id:
+                    _verify_tae(candidate, json.loads((candidate / 'metadata.json').read_bytes()), restoring=True)
+                    return dict(manifest, id=item['id'])
+                source, hashes = candidate, manifest['sha256']
+                break
+            if source is not None:
+                break
+        if source is None:
+            source = directory
+            checkpoint = _plain(source / 'tae.pt')
+            if not checkpoint.is_file() or _sha256(checkpoint) != checkpoint_sha256:
+                raise ValueError('EVALUATION_GENERATION_UNAVAILABLE')
+        metadata = json.loads(_plain(source / 'metadata.json').read_bytes())
+        required = _files(metadata, 'TAE')
+        if metadata.get('iteration') != iteration:
+            raise ValueError('Evaluation and checkpoint iterations differ')
+        result = _publish_generation(source, group, metadata, required, 'TAE', None, False,
+                                     evaluation=(snapshot_id, checkpoint_sha256, hashes))
+        result.pop('path')
+        return result
 
 
 def restore_backup(model_directory, backup_id, *, family='ME'):

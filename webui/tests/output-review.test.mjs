@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { blockingExport, canSharePosition, isMask, matchingOutput, selectOutput } from "../src/domain/output-review.js";
+import { blockingExport, canSharePosition, isMask, matchingOutput, selectOutput, outputFormats } from "../src/domain/output-review.js";
 import { getNextWorkflowStep, getWorkflowArtifactState } from "../src/domain/workflow-readiness.js";
 
 const file = name => ({ name, extension: name.slice(name.lastIndexOf(".")), width: 1920, height: 1080, durationSeconds: 12 });
@@ -8,6 +8,19 @@ const video = file("result.mp4");
 const mask = file("result_mask.mp4");
 const master = file("result.nut");
 const masterMask = file("result_mask.nut");
+
+test("gallery and comparison prioritize a current pair over a stale MP4, but still allow explicit review", () => {
+  const avi = file("result.avi"), aviMask = file("result_mask.avi");
+  const files = [video,mask,master,masterMask,avi,aviMask];
+  const lineage = { "encoded-mp4":{status:"stale"}, "encoded-avi":{status:"current"} };
+  assert.equal(selectOutput(files,null,lineage),avi);
+  assert.equal(selectOutput(files,video.name,lineage),video);
+  assert.deepEqual(outputFormats(files,lineage).map(row=>[row.extension,row.status]),
+    [["avi","current"],["nut","unknown"],["mp4","stale"]]);
+  assert.equal(selectOutput([video,avi,aviMask],null,{"encoded-mp4":{status:"current"}}),avi);
+  assert.equal(outputFormats([video,mask],null)[0].status,"unavailable");
+  assert.equal(outputFormats([mask],lineage)[0].status,"incomplete");
+});
 
 test("only live or unconfirmed encoders prevent another export", () => {
   const unrelated = { commandId: "merge.me", state: "running" };
@@ -58,5 +71,7 @@ test("missing reference video blocks new encoding but not review of an existing 
   const workspace = { materials: { dst: null }, readiness: { merged: true } };
   assert.equal(getNextWorkflowStep(workspace).target, "workspace");
   assert.equal(getNextWorkflowStep({ ...workspace, outputs: [video] }).target, "export");
-  assert.equal(getNextWorkflowStep({ ...workspace, materials: { dst: {} } }).commandId, "encode.quality");
+  const ready={ ...workspace, materials: { dst: {} } };
+  assert.equal(getNextWorkflowStep(ready).commandId, "encode.mp4");
+  assert.equal(getNextWorkflowStep(ready,0,false,{},undefined,"encode.quality").commandId,"encode.quality");
 });

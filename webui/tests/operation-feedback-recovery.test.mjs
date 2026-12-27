@@ -227,3 +227,15 @@ test("cancellation keeps genuine terminal outcomes and does not retry a rejected
     read: () => assert.fail("a rejected write does not need an uncertainty check"),
   }), error => error.status === 403);
 });
+
+test("never bind a lost observation to another operation or a malformed success", async t => {
+  const responses = [running, {id:"op-different",status:"succeeded",result:"other"},
+    {id:"op-different",status:"succeeded"}, null, {status:"succeeded"}];
+  t.mock.method(globalThis, "fetch", async () => response(responses.shift()));
+  await assert.rejects(runtimeApi.runOperation("asset-audit", "src", {}, {pollIntervalMs:100}),
+    error => error.code === "OPERATION_OBSERVATION_LOST" && error.operation.id === running.id);
+  for (let i = 0; i < 2; i++) await assert.rejects(runtimeApi.resumeOperation(running.id),
+    { code:"OPERATION_OBSERVATION_LOST" });
+  await assert.rejects(runtimeApi.runOperation("asset-audit", "src"), {code:"OPERATION_START_UNCONFIRMED"});
+  assert.equal(responses.length,0);
+});

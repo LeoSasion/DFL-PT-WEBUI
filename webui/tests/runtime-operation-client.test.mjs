@@ -108,6 +108,150 @@ test("aborting runOperation stops local polling without issuing a cancel request
   assert.deepEqual(requests.map(({ pathname }) => pathname), ["/api/operations"]);
 });
 
+test("a confirmed cancellation is followed promptly without resending a write or polling fast forever", async t => {
+  const delays = [];
+  const timer = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+    if (delay < 10000) {
+      delays.push(delay);
+      return timer(callback, 0, ...args);
+    }
+    return timer(callback, delay, ...args);
+  });
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/operations/op-stopping");
+    assert.equal(options.method ?? "GET", "GET");
+    if (++reads === 2) return jsonResponse({message:"offline"}, 503);
+    return jsonResponse({id:"op-stopping",status:reads <= 10 ? "cancelling" : "cancelled"});
+  });
+  await assert.rejects(runtimeApi.resumeOperation("op-stopping"), {code:"OPERATION_CANCELLED"});
+  assert.deepEqual(delays, [100,700,...Array(6).fill(100),350,350]);
+  assert.equal(reads,11);
+});
+
+test("the background monitor only speeds up while awaiting a confirmed stop", async () => {
+  const scheduler = createScheduler();
+  let status = "cancelling";
+  const updates = [];
+  const dispose = watchOperations({
+    ...scheduler,
+    fetchOperations:async () => [{id:"op-stopping",status}],
+    onUpdate:rows => updates.push(rows),
+  });
+  await settle();
+  for (const delay of [...Array(8).fill(100),750]) {
+    assert.equal(scheduler.scheduled[0].delay,delay);
+    await scheduler.runNext();
+  }
+  status = "cancelled";
+  await scheduler.runNext();
+  assert.equal(scheduler.scheduled[0].delay,750);
+  assert.deepEqual(updates,[[{id:"op-stopping",status:"cancelling"}],[]]);
+  status = "cancelling";
+  await scheduler.runNext();
+  assert.equal(scheduler.scheduled[0].delay,100);
+  dispose();
+  assert.equal(await scheduler.runNext(),false);
+});
+
+test("idle observations back off, wake for local starts or focus, and keep watching active work", async t => {
+  const tab = new EventTarget();
+  const scheduler = createScheduler();
+  const nextDelay = () => scheduler.scheduled.find(timer => !timer.cancelled)?.delay;
+  let reads = 0, posts = 0, records = [];
+  const dispose = watchOperations({ ...scheduler, tab, fetchOperations: async () => { reads++; return records; } });
+  t.after(dispose);
+  await settle();
+  for (const delay of [750, 1500, 3000, 3000]) {
+    assert.equal(nextDelay(), delay);
+    await scheduler.runNext();
+  }
+  tab.hidden = true;
+  tab.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(nextDelay(), 8000);
+  tab.hidden = false;
+  tab.dispatchEvent(new Event("visibilitychange"));
+  await settle();
+  assert.equal(reads, 6);
+  assert.equal(nextDelay(), 750);
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    assert.equal(path, "/api/operations");
+    assert.equal(init.method, "POST");
+    posts++;
+    return jsonResponse({id:"op-local", status:"succeeded", result:"ok"});
+  });
+  records = [{id:"op-active", status:"running"}];
+  assert.equal(await runtimeApi.alignedPoseAtlas("src"), "ok");
+  await settle();
+  assert.equal(posts, 1);
+  assert.equal(reads, 7);
+  tab.hidden = true;
+  tab.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(nextDelay(), 750);
+  records = [{id:"op-active", status:"cancelling"}];
+  await scheduler.runNext();
+  assert.equal(nextDelay(), 100);
+  dispose();
+  tab.hidden = false;
+  tab.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(reads, 8);
+  assert.equal(await scheduler.runNext(), false);
+});
+
+test("desk background operations wake the same monitor, including a lost response, without replay", async t => {
+  const scheduler = createScheduler();
+  const requests = [];
+  let reads = 0;
+  const dispose = watchOperations({ ...scheduler, fetchOperations: async () => { reads++; return []; } });
+  t.after(dispose);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push(url);
+    if (url === "/api/desk/preserve") throw new TypeError("lost receipt");
+    return jsonResponse({ id:"op-desk", status:"running" });
+  });
+  await settle();
+  await runtimeApi.desk("versions");
+  await runtimeApi.desk("workflow", { action:"save" });
+  await settle();
+  assert.equal(reads, 1);
+  await runtimeApi.desk("check", { requestId:"check" });
+  await settle();
+  assert.equal(reads, 2);
+  await assert.rejects(runtimeApi.desk("preserve", { requestId:"copy" }));
+  await settle();
+  assert.equal(reads, 3);
+  await runtimeApi.desk("workflow", { action:"confirm-cleaning", background:true });
+  await settle();
+  assert.equal(reads, 4);
+  assert.deepEqual(requests, ["versions", "workflow", "check", "preserve", "workflow"].map(name => "/api/desk/"+name));
+});
+
+test("a pending list coalesces visibility and ambiguous submission wakes without replaying a write", async t => {
+  const scheduler = createScheduler();
+  const tab = new EventTarget();
+  const first = Promise.withResolvers();
+  let reads = 0, posts = 0;
+  const dispose = watchOperations({ ...scheduler, tab, fetchOperations: () => ++reads === 1 ? first.promise : [] });
+  t.after(dispose);
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    assert.equal(path, "/api/operations");
+    assert.equal(init.method, "POST");
+    posts++;
+    throw new TypeError("response lost");
+  });
+  await assert.rejects(runtimeApi.alignedPoseAtlas("src"), {code:"OPERATION_START_UNCONFIRMED"});
+  tab.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(reads, 1);
+  first.resolve([]);
+  await settle();
+  assert.deepEqual(scheduler.scheduled.map(timer => timer.delay), [0]);
+  await scheduler.runNext();
+  assert.equal(reads, 2);
+  assert.equal(posts, 1);
+  assert.equal(scheduler.scheduled.length, 1);
+});
+
 test("watchOperations backs off, reports an outage once, and suppresses unchanged snapshots", async () => {
   const scheduler = createScheduler();
   const active = [{ id: "op-watch", status: "running", current: 1, total: 2 }];

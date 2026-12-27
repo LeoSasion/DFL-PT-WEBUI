@@ -1,0 +1,23 @@
+.review-position { display: flex; align-items: center; gap: 8px; }
+.review-location button, .review-position input {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-soft);
+  height: 32px;
+  border-radius: 5px;
+  font: inherit;
+}
+.review-location button { width: 34px; display: grid; place-items: center; }
+.review-location button:hover:enabled { color: var(--green); }
+.review-location button:disabled { opacity: .45; }
+.review-position { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.review-position input { width: 8ch; text-align: center; color: var(--text); background: var(--bg); }
+.review-position input:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
+.review-position input[aria-invalid="true"] { outline: 2px solid var(--amber); outline-offset: -2px; }
+
+@media (max-width: 1020px) {
+  .review-location button, .review-position input { height: 44px; min-width: 44px; }
+}
+@media (max-width: 640px) {
+  .review-position { gap: 5px; }
+}

@@ -1,3 +1,4 @@
+import json
 import shutil
 import tempfile
 import numpy as np
@@ -7,15 +8,31 @@ from core import osex
 from core.interact import interact as io
 
 
+def _wildcard_video(path):
+    if path.stem.lower() in ('data_src', 'data_dst'):
+        from core.video_delivery import workspace_video
+        return workspace_video(path.parent, path.stem.lower())
+    return pathex.get_first_file_by_stem(path.parent, path.stem)
+
+
 def extract_video(input_file, output_dir, output_ext=None, fps=None):
     input_file_path = Path(input_file)
     output_path = Path(output_dir)
+    managed = output_path.name.lower() in ('data_src', 'data_dst') and (
+        input_file_path.stem.lower() == output_path.name.lower() or
+        (output_path.parent / '.webui').exists() or output_path.parent.name.lower() == 'workspace'
+        or output_path.parent.parent.name.lower() == 'workspaces')
+    if managed:
+        from core.media_safety import ordinary_directory, publish, snapshot
+        from core.faceset_transaction import preflight_replacements
+        output_path = ordinary_directory(output_path)
+        preflight_replacements(output_path, [])
 
     if not output_path.exists():
         output_path.mkdir(parents=True, exist_ok=True)
 
     if input_file_path.suffix == '.*':
-        input_file_path = pathex.get_first_file_by_stem(input_file_path.parent, input_file_path.stem)
+        input_file_path = _wildcard_video(input_file_path)
     else:
         if not input_file_path.exists():
             input_file_path = None
@@ -35,6 +52,11 @@ def extract_video(input_file, output_dir, output_ext=None, fps=None):
         )
 
     from core.media_timeline import extract_frames, MANIFEST_NAME
+    if managed:
+        def direct_files():
+            return [p for p in output_path.iterdir() if p.name == MANIFEST_NAME or
+                    not p.name.startswith('.') and p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.tif', '.tiff')]
+        originals = snapshot(direct_files())
     ffmpeg_cmd, ffprobe_cmd = osex.get_ffmpeg_path(), osex.get_ffprobe_path()
     if not ffmpeg_cmd or not ffprobe_cmd:
         raise FileNotFoundError('提帧需要项目内 FFmpeg 与 ffprobe。')
@@ -43,8 +65,18 @@ def extract_video(input_file, output_dir, output_ext=None, fps=None):
     with tempfile.TemporaryDirectory(prefix='.extract-', dir=output_path.parent) as temporary:
         staging = Path(temporary) / 'new'
         timeline = extract_frames(input_file_path, staging, ffmpeg_cmd, ffprobe_cmd, output_ext, fps)
+        if managed:
+            from core.file_hash import file_sha256
+            if (snapshot(direct_files()) != originals or
+                    file_sha256(input_file_path) != timeline['source']['sha256']):
+                raise ValueError('提帧期间原视频或直接帧已变化，请重新核对')
+            outputs = {output_path / p.name: p for p in staging.iterdir()}
+            publish(output_path, 'extract-frames', originals, outputs, remove_missing=True)
+            io.log_info(f'已提取 {len(timeline["frames"])} 帧，恢复记录保存在素材批次历史。')
+            return timeline
         import uuid
-        backup = output_path / ('.frame-extract-backup-' + uuid.uuid4().hex)
+        batch_id = uuid.uuid4().hex
+        backup = output_path / ('.frame-extract-backup-' + batch_id)
         existing = [Path(item) for item in pathex.get_image_paths(output_path)]
         if (output_path / MANIFEST_NAME).exists():
             existing.append(output_path / MANIFEST_NAME)
@@ -67,6 +99,13 @@ def extract_video(input_file, output_dir, output_ext=None, fps=None):
             for original, saved in reversed(moved):
                 saved.replace(original)
             raise
+        if moved:
+            # The optional inventory marker must not undo a successful publication.
+            try:
+                with (backup / '.complete.json').open('x', encoding='utf-8') as marker:
+                    json.dump({'id': batch_id, 'count': len(moved)}, marker)
+            except OSError:
+                io.log_info('未能登记拆帧回滚副本，已保留旧帧，请核对恢复空间。')
         io.log_info(f'已提取 {len(timeline["frames"])} 帧，源 PTS/颜色/音轨清单：{MANIFEST_NAME}')
         return timeline
 
@@ -119,7 +158,7 @@ def cut_video(input_file, from_time=None, to_time=None, audio_track_id=None, bit
 
 def denoise_image_sequence(input_dir, ext=None, factor=None):
     import json
-    from core.faceset_transaction import execute_plan, sha256
+    from core.faceset_transaction import execute_plan, sha256, preflight_replacements
     from core.media_timeline import MANIFEST_NAME
     from core.merge_sequence import bind_timeline, frame_key
 
@@ -154,6 +193,8 @@ def denoise_image_sequence(input_dir, ext=None, factor=None):
     # Validate the current binding before processing; never bless an already
     # stale manifest by merely replacing its hashes after the fact.
     timeline_path = input_path / MANIFEST_NAME
+    preflight_replacements(input_path, [path.name for path in image_paths] +
+                            ([MANIFEST_NAME] if timeline_path.exists() else []))
     timeline = None
     if timeline_path.exists():
         bind_timeline(image_paths)
@@ -222,7 +263,7 @@ def denoise_image_sequence(input_dir, ext=None, factor=None):
             raise RuntimeError('Source frames or timing manifest changed during denoising')
         receipt = execute_plan(input_path, changes, operation='denoise', details={
             'filter': 'hqdn3d', 'factor': factor, 'timingManifestUpdated': timeline is not None,
-            'sourcePtsPreserved': True, 'frames': records})
+            'sourcePtsPreserved': True, 'frameCount': len(image_paths)})
         io.log_info('去噪图片与时间清单已一起提交；原件和恢复回执：' + receipt['receipt_path'])
         return receipt
 
@@ -236,7 +277,7 @@ def video_from_sequence(input_dir, output_file, reference_file=None, ext=None, f
     target.parent.mkdir(parents=True, exist_ok=True)
     reference = Path(reference_file) if reference_file else None
     if reference and reference.suffix == '.*':
-        reference = pathex.get_first_file_by_stem(reference.parent, reference.stem)
+        reference = _wildcard_video(reference)
     if reference_file and (reference is None or not Path(reference).is_file()):
         raise FileNotFoundError('未找到参考视频。')
     ext = ext or io.input_str('输入图片格式（扩展名）', 'png')

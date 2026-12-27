@@ -191,6 +191,38 @@ test("DFL-PT-WEBUI browser E2E", { timeout: 240000 }, async (suite) => {
   const browser = await launch();
   suite.after(() => browser.close());
 
+  await suite.test("首次默认中文，选择英文才加载词典，切换保留工作台", async () => {
+    const context = await browser.newContext({viewport:{width:1440, height:900}});
+    try {
+      const page = await context.newPage();
+      const catalogs = [];
+      page.on("request", request => {
+        if (new URL(request.url()).pathname.includes("english-catalog")) catalogs.push(request.url());
+      });
+      await page.goto(origin);
+      await service(page, "本地服务在线").waitFor();
+      assert.equal(await page.title(), "DFL-PT-WEBUI 管理台");
+      assert.equal(catalogs.length, 0);
+      await nav(page, "素材管理").click();
+      await page.locator(".workspace-manager").waitFor();
+      const desk = page.locator(".project-desk");
+      await desk.getByRole("button", {name:"项目流程", exact:true}).click();
+      const draft = "切换语言时保留的草稿";
+      await desk.getByLabel("模板名称", {exact:true}).fill(draft);
+      const languages = page.locator(".language-switch");
+      await languages.getByRole("button", {name:"EN", exact:true}).click();
+      await service(page, "Local service online").waitFor();
+      assert.equal(await page.title(), "DFL-PT-WEBUI Console");
+      assert.equal(catalogs.length, 1);
+      assert.equal(await desk.getByLabel("Template name", {exact:true}).inputValue(), draft);
+      await page.goto(origin);
+      await service(page, "Local service online").waitFor();
+      await page.goto(appUrl.href);
+      await service(page, "本地服务在线").waitFor();
+      assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+    } finally { await context.close(); }
+  });
+
   await suite.test("刷新、参数向导、工作区与遥测", async () => {
     const { context, page } = await openApp(browser);
     try {
@@ -218,6 +250,211 @@ test("DFL-PT-WEBUI browser E2E", { timeout: 240000 }, async (suite) => {
     } finally {
       await context.close();
     }
+  });
+
+  await suite.test("折行后的质量诊断按钮与窄窗口审计列表仍可点击", {
+    skip: !process.env.DFLSN_ISOLATED_TEST_ROOT,
+  }, async () => {
+    const { context, page } = await openApp(browser);
+    try {
+      for (const [lang, width, height, overview, diagnostics] of [
+        ["zh", 1280, 720, "训练总览", "质量诊断"],
+        ["en", 1440, 900, "Training overview", "Quality Diagnostics"],
+      ]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(origin + "/?lang=" + lang);
+        await nav(page, overview).click();
+        const heading = page.locator(".training-heading");
+        const button = heading.getByRole("button", { name: diagnostics, exact: true });
+        await button.scrollIntoViewIfNeeded();
+        const box = await button.boundingBox();
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await nav(page, diagnostics).and(page.locator('[aria-current="page"]')).waitFor();
+      }
+      await page.goto(appUrl.href);
+      const wizard = await openWizard(page, "merge.tae");
+      await wizard.getByText(/当前项目没有可用的 TAEQI2.1 模型/).waitFor();
+      assert.ok(await wizard.getByRole("button", { name: "下一步" }).isDisabled());
+      await page.keyboard.press("Escape");
+      await nav(page, "工具").click();
+      const audit = page.locator(".dataset-audit-main");
+      const search = audit.getByRole("textbox", { name: "搜索审计样本" });
+      for (const width of [1024, 1120, 1121]) {
+        await page.setViewportSize({ width, height: 768 });
+        await search.click();
+        assert.ok(await search.evaluate(input => document.activeElement === input));
+        const sample = audit.locator(".audit-sample button").nth(1);
+        await sample.click();
+        assert.equal(await sample.getAttribute("aria-pressed"), "true");
+        assert.ok(await audit.locator(".audit-face-grid").evaluate(grid =>
+          grid.clientHeight >= grid.querySelector("button").offsetHeight));
+      }
+    } finally { await context.close(); }
+  });
+
+  await suite.test("窄屏 XSeg 的侧别、保存和菜单始终在面板内", {
+    skip: !process.env.DFLSN_ISOLATED_TEST_ROOT,
+  }, async () => {
+    const { context, page } = await openApp(browser);
+    try {
+      for (const lang of ["zh", "en"]) {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.goto(origin + "/?lang=" + lang);
+        await nav(page, lang === "zh" ? "XSeg 遮罩" : "XSeg Masks").click();
+        const editor = page.locator(".annotation-editor");
+        const help = editor.locator(".annotation-help-popover summary");
+        const more = editor.locator(".annotation-more-actions summary");
+        const target = page.locator('.dataset-header .side-switch [aria-pressed="true"]');
+        await editor.waitFor();
+        for (const width of [320, 390]) {
+          await page.setViewportSize({ width, height: 700 });
+          await help.click();
+          await editor.locator(".annotation-help-popover[open] > div").waitFor();
+          assert.equal(await editor.locator(".annotation-save-button small").innerText(), await target.innerText());
+          assert.ok(await editor.evaluate(el => {
+            const box = el.getBoundingClientRect();
+            const controls = el.querySelectorAll(".annotation-toolbar button, .annotation-help-popover > div, .annotation-actions > button");
+            return [...controls].every(control => {
+              const r = control.getBoundingClientRect();
+              return r.left >= box.left && r.right <= box.right && r.height >= 44;
+            });
+          }));
+          await more.click();
+          await editor.locator(".annotation-more-actions[open]").waitFor();
+          assert.equal(await editor.locator(".annotation-help-popover[open]").count(), 0);
+          await more.press("Escape");
+          assert.equal(await editor.locator("details[open]").count(), 0);
+          assert.ok(await more.evaluate(el => el === document.activeElement));
+        }
+      }
+    } finally { await context.close(); }
+  });
+
+  await suite.test("英文版审计筛选、复核视图与覆盖清单使用本地化文本", {
+    skip: !process.env.DFLSN_ISOLATED_TEST_ROOT,
+  }, async () => {
+    const { context, page } = await openApp(browser);
+    try {
+      await page.goto(origin + "/?lang=en");
+      await nav(page, "Tools").click();
+      const issues = page.getByRole("combobox", { name: "Filter by issue" });
+      await issues.waitFor();
+      assert.doesNotMatch(await issues.innerText(), /\p{Script=Han}/u);
+      const tabs = page.locator(".tool-lab-tabs");
+      await tabs.getByRole("button", { name: "Merge review" }).click();
+      for (const name of ["Split view", "Mask overlay", "Three views"]) {
+        const mode = page.getByRole("button", { name, exact: true });
+        await mode.click();
+        assert.equal(await mode.getAttribute("aria-pressed"), "true");
+        if (name !== "Three views") await page.getByRole("slider", { name: "Comparison ratio" }).waitFor();
+      }
+      await page.getByRole("spinbutton", { name: "Frame number", exact: true }).waitFor();
+      await tabs.getByRole("button", { name: "Coverage manifest" }).click();
+      const panel = page.locator(".migration-layout");
+      await panel.waitFor();
+      for (const entry of await panel.locator(".migration-table > button").all()) {
+        await entry.click();
+        assert.equal(await panel.locator(".migration-detail h3").innerText(), await entry.locator("strong").innerText());
+        assert.doesNotMatch(await panel.innerText(), /\p{Script=Han}/u);
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator(".tool-picker").selectOption("extract");
+      const results = page.locator(".background-results-inline");
+      await results.getByText(/extraction coverage check/i).first().waitFor({ timeout: 15000 });
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 844 });
+        assert.ok(await results.evaluate(el => el.getBoundingClientRect().right <= innerWidth
+          && document.documentElement.scrollWidth <= innerWidth));
+      }
+    } finally { await context.close(); }
+  });
+
+  await suite.test("跨窗口排队检查，关闭的向导不会补发请求", async () => {
+    const { context, page } = await openApp(browser);
+    const gate = Promise.withResolvers();
+    const checks = [];
+    try {
+      const other = await context.newPage();
+      await other.goto(appUrl.href);
+      await service(other, "本地服务在线").waitFor();
+      await context.route("**/api/commands/*/preflight", async route => {
+        const commandId = new URL(route.request().url()).pathname.split("/")[3];
+        checks.push(commandId);
+        if (checks.length === 1) await gate.promise;
+        await route.fulfill({ json: { ok: true, data: { commandId } } });
+      });
+      const begin = async (target, command) => {
+        const wizard = await openWizard(target, command);
+        await wizard.getByRole("button", { name: "下一步", exact: true }).click();
+        return wizard;
+      };
+      const started = page.waitForRequest("**/api/commands/src.sort_faces/preflight");
+      await begin(page, "src.sort_faces");
+      await started;
+      await page.keyboard.press("Escape");
+      const waiting = "上一项检查结束后会自动检查当前任务。";
+      await (await begin(other, "dst.sort_faces")).getByText(waiting).waitFor();
+      await other.keyboard.press("Escape");
+      const latest = await begin(page, "src.recover_names");
+      await latest.getByText(waiting).waitFor();
+      gate.resolve();
+      await latest.getByText("前置检查通过", { exact: true }).waitFor();
+      assert.deepEqual(checks, ["src.sort_faces", "src.recover_names"]);
+    } finally {
+      gate.resolve();
+      await context.close();
+    }
+  });
+
+  await suite.test("刷新后按原编号核对图像请求，不重发也不保存素材内容", {
+    skip: !process.env.DFLSN_ISOLATED_TEST_ROOT,
+  }, async () => {
+    const { context, page } = await openApp(browser);
+    const attempts = [];
+    const history = [];
+    try {
+      // Intercept every image service endpoint, including confirmation.
+      await page.route("**/api/image-service/**", route => {
+        const request = route.request();
+        const pathname = new URL(request.url()).pathname;
+        if (pathname === "/api/image-service/settings") {
+          return route.fulfill({ json: { ok: true, data: { hasKey: true, model: "fixture" } } });
+        }
+        if (pathname !== "/api/image-service/tasks") return route.abort();
+        if (request.method() === "POST") {
+          attempts.push(request.postDataJSON().requestId);
+          return route.abort();
+        }
+        return route.fulfill({ json: { ok: true, data: history } });
+      });
+      const openImages = async () => {
+        await nav(page, "工具").click();
+        await page.locator(".tool-lab-tabs").getByRole("button", { name: "图像工具", exact: true }).click();
+        await page.getByRole("button", { name: "文生图", exact: true }).click();
+      };
+      await openImages();
+      const submit = page.getByRole("button", { name: "核对素材并生成" });
+      await submit.click();
+      await page.getByRole("button", { name: "确认并生成" }).click();
+      const check = page.getByRole("button", { name: "只检查提交结果" });
+      await check.waitFor();
+      assert.equal(attempts.length, 1);
+      const stored = () => page.evaluate(() => Object.entries(sessionStorage)
+        .filter(([key]) => key.startsWith("dfl.imageSubmission.")).map(([, value]) => value));
+      assert.deepEqual(await stored(), attempts);
+      await page.reload();
+      await openImages();
+      await check.waitFor();
+      assert.ok(await submit.isDisabled());
+      const task = { id: "test-receipt", mode: "generate", status: "completed", inputs: [], results: [],
+        imageUrls: [], requestId: attempts[0], createdAt: new Date().toISOString() };
+      history.push(task);
+      await check.click();
+      await check.waitFor({ state: "hidden" });
+      assert.ok(await submit.isEnabled());
+      assert.deepEqual(await stored(), []);
+      assert.equal(attempts.length, 1);
+    } finally { await context.close(); }
   });
 
   await suite.test("工具搜索、窄屏筛选与任务确认边界", async () => {
@@ -282,7 +519,10 @@ test("DFL-PT-WEBUI browser E2E", { timeout: 240000 }, async (suite) => {
         return route.fulfill({ json: { ok: true, data } });
       });
       await nav(page, "素材管理").click();
-      const file = page.getByLabel("选择 SRC 视频文件");
+      // A retained snapshot can render while the fresh inventory is in flight.
+      // setInputFiles alone does not wait for the input to be enabled.
+      await page.locator(".workspace-manager-header").getByRole("button", { name:"刷新", exact:true }).waitFor();
+      const file = page.getByLabel("选择 SRC 视频文件").and(page.locator("input:enabled"));
       await file.setInputFiles({ name: "empty.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(0) });
       await page.getByText("视频文件为空，请重新选择。").waitFor();
       await file.setInputFiles({ name: "example.mp4", mimeType: "video/mp4", buffer: Buffer.from("preview") });

@@ -17,25 +17,43 @@ export function matchingArchives(archives, query) {
 }
 
 export function queueGroup(job) {
-  if (job.exitUnconfirmed || isFailedJob(job) || job.state === "waiting_input"
+  if (job.exitUnconfirmed || job.stopIssue || isFailedJob(job) || job.state === "waiting_input"
       || (job.state === "cancelled" && jobPresentation(job).tone === "amber")) return "attention";
   if (activeJobStates.has(job.state)) return "active";
   return ["succeeded", "cancelled"].includes(job.state) ? "finished" : "attention";
 }
 
-export function filterJobs(jobs, filter, search, t = label => label) {
-  const terms = search.trim().toLowerCase().split(/\s+/);
+// Job snapshots are immutable. Share search text across queries and incoming
+// events, but never across languages or replaced job objects.
+export function createJobFilter(t) {
+  let index;
+  const select = (jobs, filter, search) => filterJobs(jobs, filter, search, t, index ??= new WeakMap());
+  // A cleared search can otherwise retain a second copy of every row's
+  // searchable text until the entire queue is closed.
+  select.release = () => { index = undefined; };
+  return select;
+}
+
+export function filterJobs(jobs, filter, search, t = label => label, index) {
+  const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const counts = { all: 0, active: 0, attention: 0, finished: 0 };
-  const matched = [];
+  const all = !terms.length && filter === "all";
+  const matched = all ? jobs : [];
   for (const job of jobs) {
-    const status = job.exitUnconfirmed ? "退出未确认" : jobPresentation(job).label;
-    const text = [job.label, job.shortLabel, job.id, job.commandId, job.parameters?.forceModelName,
-      status, t(status), job.state, job.error].join(" ").toLowerCase();
-    if (!terms.every(term => text.includes(term))) continue;
+    if (terms.length) {
+      let text = index?.get(job);
+      if (text === undefined) {
+        const status = job.exitUnconfirmed ? "退出未确认" : jobPresentation(job).label;
+        text = [job.label, job.shortLabel, job.id, job.commandId, job.parameters?.forceModelName,
+          status, t(status), job.state, job.error].join(" ").toLowerCase();
+        index?.set(job, text);
+      }
+      if (!terms.every(term => text.includes(term))) continue;
+    }
     const group = queueGroup(job);
     counts.all += 1;
     counts[group] += 1;
-    if (filter === "all" || group === filter) matched.push(job);
+    if (!all && (filter === "all" || group === filter)) matched.push(job);
   }
   return { counts, matched };
 }

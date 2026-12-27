@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import torch
 from core.gpu_runtime import validate_cuda_devices
-from core.torch_checkpoint import load_weights_checkpoint
+from me_backend.checkpoint_publication import read_model_checkpoint
 from .config import MEConfig
 from .network import MENetwork
 from .optimizer import MEOptimizer, optimizer_settings
@@ -354,7 +354,7 @@ class MEEngine:
         # Merger inference needs model weights, not optimizer/discriminator or
         # replay tensors. Map the checkpoint lazily, then copy model parameters
         # into owned storage so no live inference object pins the Windows file.
-        payload = load_weights_checkpoint(path, mmap=not training)
+        payload = read_model_checkpoint(path, mmap=not training)
         required = {'format','version','config','iteration','model','optimizer','cpu_rng','cuda_rng','data_state'}
         if not isinstance(payload, dict) or not required.issubset(payload):
             raise ValueError('Incomplete ME checkpoint')

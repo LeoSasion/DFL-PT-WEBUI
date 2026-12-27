@@ -32,11 +32,13 @@ if (new URLSearchParams(location.search).has("queue")) {
 }
 const media = window.__media = {
   saves: 0,
+  workflowReads: 0,
+  preserves: 0,
   moves: [],
   scans: [],
   recovery: [],
   workspace: {
-    root: projectRoot, models: ready ? [model] : [],
+    root: projectRoot, projectId: "render-fixture", models: ready ? [model] : [],
     materials: ready ? { src: clip("data_src.mp4"), dst: clip("data_dst.mp4") } : { dst: clip("data_dst.mp4") },
     datasets: Object.fromEntries(["srcFrames", "dstFrames", "srcFaces", "dstFaces", "merged", "mergedMask"]
       .map(key => [key, { count: ready || key === "srcFrames" ? 12 : 0 }])),
@@ -59,6 +61,69 @@ if (new URLSearchParams(location.search).has("publishing")) {
 }
 const alignedAssets = runtimeApi.alignedAssets;
 Object.assign(runtimeApi, {
+  pendingReview: async () => ({ projectId: "render-fixture", roles: [], edits: [], media: [], jobs: [],
+    deliveries: [], issues: [], materials: [], frames: [] }),
+  operations: async () => {
+    if (media.unrelated) {
+      const rows = media.unrelated;
+      media.unrelated = null;
+      media.checkedUnrelated = true;
+      return rows;
+    }
+    return media.delivery ? [media.delivery] : [];
+  },
+  resumeOperation: async (id,{ onProgress,signal }) => {
+    const row = media.delivery;
+    if (row?.id !== id) throw new Error("Wrong operation");
+    onProgress({ ...row });
+    if (row.status === "cancelled") throw new Error("Cancelled");
+    if (media.loseRead) {
+      media.loseRead = false;
+      throw new Error("Fixture progress unavailable");
+    }
+    if (row.status === "running") await new Promise((_,reject) => signal.addEventListener("abort",()=>reject(signal.reason)));
+    return row.result;
+  },
+  cancelOperation: async id => {
+    if (id !== media.delivery?.id) throw new Error("Wrong cancel");
+    media.delivery.status = "cancelled";
+    return { ...media.delivery };
+  },
+  desk: async (route, body) => {
+    if (route === "workflow" && body === undefined) {
+      const attempt = ++media.workflowReads;
+      if (attempt === 2) throw new Error("Fixture disconnected");
+      return { revision: attempt, templates: [], run: {
+        name: "流程 A", status: attempt === 1 ? "running" : "interrupted",
+        resumeBlocked: attempt > 1, index: 0, steps: [{ id: "src.extract_frames" }], results: [],
+      } };
+    }
+    if (route === "versions") return media.versions ?? [];
+    if (route === "preserve") {
+      media.preserves++;
+      if (media.acceptCopy) {
+        media.delivery = { id:"op-delivery-copy",status:"running",label:"保留导出版本",kind:"delivery-preserve",
+          percent:42,stage:"复制成片与遮罩",cancellable:true,resultTarget:{...body,projectKey:projectRoot} };
+      }
+      if (!media.acceptCopy) {
+        media.firstRequestId = body.requestId;
+        const other = { id:"op-other",status:"running",kind:"delivery-preserve" };
+        media.unrelated = [
+          { ...other,resultTarget:{ ...body,projectKey:"another-project" } },
+          { ...other,resultTarget:{ ...body,projectKey:projectRoot,requestId:"unrelated" } },
+        ];
+        throw Object.assign(new Error("No receipt"), { retryable:true });
+      }
+      media.retriedRequestId = body.requestId;
+      throw new Error("No receipt");
+    }
+    if (route === "track") {
+      return new Promise(resolve => { media.finishTrack = () => resolve({
+        polygons: [{ type: "include", points: [[5,5],[8,10],[8,7]] }],
+      }); });
+    }
+    throw new Error("Unexpected desk request " + route);
+  },
   trainingInputs: async () => ({ projectKey: projectRoot, sides: {
     src: { path: "data_src/aligned", valid: true }, dst: { path: "data_dst/aligned", valid: true } } }),
   bestFacesetPlans: async () => [],
@@ -76,12 +141,14 @@ Object.assign(runtimeApi, {
     const total = names.length;
     if (ready) return { side, total, offset, limit,
       items: Array.from({ length: Math.min(limit, total - offset) }, (_, index) => ({
-        name: names[offset + index], imageUrl: "/frames/face", hasDflMetadata: Boolean(media.annotated),
+        name: names[offset + index], revision:"a".repeat(20), imageUrl: "/frames/face", hasDflMetadata: Boolean(media.annotated),
         polygonCount: 0, pointCount: 0,
       })) };
     return alignedAssets(side);
   },
   alignedQuarantine: async side => {
+    media.recoveryReads = (media.recoveryReads ?? 0) + 1;
+    if (media.pauseRecovery) await media.pauseRecovery;
     const items = media.recovery.filter(item => item.side === side);
     return { side, total: items.length, items, offset: 0, limit: 200 };
   },
@@ -90,11 +157,12 @@ Object.assign(runtimeApi, {
     media.recovery.push({ side, name, token: "token-01", imageUrl: "/frames/face" });
     if (media.lostResponse) throw new Error("No response");
   },
+  previewAlignedRestore: async () => ({trusted:true,conflicts:[],storage:{ready:true,requiredBytes:1,usableBytes:2,reserveBytes:1}}),
   restoreAligned: async (side, token, name) => {
     media.moves.push([side, token, name]);
     media.recovery = media.recovery.filter(item => item.token !== token);
   },
-  alignedAnnotation: async () => ({ width: 100, height: 100, polygons: [] }),
+  alignedAnnotation: async (_, name) => ({ name, width: 100, height: 100, polygons: [], revision:"a".repeat(64) }),
   saveAlignedAnnotation: async () => { media.saves++; return { polygonCount: 0 }; },
   materialArchives: async () => [],
   mergePreview: async id => {
@@ -196,11 +264,19 @@ async function prepareMedia(page, origin) {
   const steps = page.locator(".material-steps");
   await checkCommand(steps.first().getByRole("button", { name: /配置切脸/ }), "提取 SRC 人脸");
   await checkCommand(steps.last().getByRole("button", { name: /配置提帧/ }), "提取 DST 视频帧");
-  await page.evaluate(() => { window.__media.scanFailed = true; });
+  await page.evaluate(() => {
+    const media = window.__media;
+    media.scanFailed = true;
+    media.pauseRecovery = new Promise(resolve => { media.finishRecovery = resolve; });
+  });
   await navigate(page, 0, 1);
   await page.locator(".dataset-view [role=alert]").waitFor();
   assert.equal(await page.locator(".asset-browser-empty").count(), 0);
   assert.equal(await page.locator(".dataset-mode-count").innerText(), "—");
+  // Recovery is a separate read. Only its own successful result can report zero.
+  await page.evaluate(() => window.__media.finishRecovery());
+  await page.locator(".dataset-mode-count").filter({ hasText: /^0$/ }).waitFor();
+  assert.ok(await page.locator(".dataset-view [role=alert]").isVisible());
   await page.evaluate(() => { window.__media.scanFailed = false; });
   await page.locator(".dataset-header-actions button").click();
   await checkCommand(page.locator(".asset-browser-empty button"), "提取 SRC 人脸");
@@ -295,6 +371,30 @@ async function browseFaces(page, origin) {
   await page.locator(".asset-thumbnail").waitFor();
   await page.waitForFunction(() => document.querySelector(".dataset-header").getBoundingClientRect().top
     >= document.querySelector(".sidebar").getBoundingClientRect().bottom);
+  const toggle = page.locator(".dataset-steps-toggle");
+  const stages = page.locator("#workflow-stages");
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+  assert.equal(await stages.isVisible(),false);
+  const tile = await page.locator(".asset-thumbnail img").boundingBox();
+  assert.ok(tile.y + tile.height <= page.viewportSize().height, "First image should fit on a small phone: " + JSON.stringify(tile));
+  const density = page.locator(".asset-browser-heading button");
+  const columns = () => page.locator(".asset-thumbnails").evaluate(grid =>
+    getComputedStyle(grid).gridTemplateColumns.split(" ").length);
+  assert.equal(await columns(),3);
+  for (const count of [4,3,2,1,2,3]) {
+    await density.nth(count > await columns() ? 1 : 0).click();
+    assert.equal(await columns(),count);
+  }
+  await toggle.press("Enter");
+  await stages.waitFor();
+  assert.ok(await page.locator(".release-version").first().isVisible());
+  await toggle.press("Space");
+  await stages.waitFor({state:"hidden"});
+  await page.setViewportSize({width:1024,height:768});
+  await stages.waitFor();
+  assert.equal(await toggle.isVisible(),false);
+  await page.setViewportSize({width:320,height:640});
   assert.match(await page.locator(".asset-thumbnail").innerText(), /dst-test/);
   await page.evaluate(() => { window.__media.scanFailed = true; });
   await page.locator(".dataset-header-actions button").click();
@@ -357,7 +457,19 @@ async function reviewFaces(page, origin) {
   await page.locator(".dataset-view [role=alert]").waitFor();
   assert.ok(await action.isDisabled());
   assert.equal(await page.locator(".asset-preview-actions button:enabled").count(), 0);
-  await page.locator(".dataset-header-actions button").click();
+  // The write reached the server but the reply was lost. A page jump must
+  // recheck both sides of the move before allowing another action.
+  await page.evaluate(() => {
+    const media = window.__media;
+    media.recoveryReads = 0;
+    media.pauseRecovery = new Promise(resolve => { media.finishRecovery = resolve; });
+  });
+  await active.press("PageDown");
+  await page.waitForFunction(() => window.__media.recoveryReads || !document.querySelector(".dataset-view [role=alert]"));
+  assert.equal(await page.evaluate(() => window.__media.recoveryReads), 1);
+  assert.ok(await action.isDisabled());
+  assert.ok(await page.locator(".dataset-view [role=alert]").isVisible());
+  await page.evaluate(() => window.__media.finishRecovery());
   await page.locator(".dataset-view [role=alert]").waitFor({ state: "detached" });
   assert.equal(await page.locator(".dataset-mode-count").innerText(), "1");
   assert.equal(await page.evaluate(() => window.__media.moves.length), 3);
@@ -412,7 +524,9 @@ async function reviewQueue(page, origin) {
   const queue = page.locator(".queue-dialog");
   const search = queue.locator("input");
   await search.fill("missing clip");
-  await queue.locator("summary").click();
+  assert.equal(await queue.locator("dd").count(), 0);
+  await queue.locator(".queue-settings button").click();
+  await queue.locator("dd").nth(1).waitFor();
   assert.equal(await queue.locator("dd").count(), 2);
   assert.doesNotMatch(await queue.innerText(), /not displayed/);
   await search.fill("nonsense");
@@ -474,6 +588,80 @@ async function staleAnnotations(page, origin) {
   assert.ok(await save.isDisabled());
 }
 
+async function annotationScope(page, origin) {
+  await page.goto(origin + "/__workstation?lang=zh&results");
+  await page.evaluate(() => { window.__media.annotated = true; window.__media.paged = true; });
+  await navigate(page, 0, 3);
+  const save = page.locator(".annotation-save-button:enabled");
+  await save.waitFor();
+  await page.locator(".queue-trigger").click();
+  await page.locator(".queue-dialog").waitFor();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Control+s");
+  await page.keyboard.press("Escape");
+  await page.locator(".queue-dialog").waitFor({ state: "hidden" });
+  assert.match(await page.locator(".asset-thumbnail.is-active").innerText(), /dst-test0/);
+  assert.equal(await page.evaluate(() => window.__media.saves), 0);
+  await page.locator(".asset-thumbnail").nth(1).click();
+  await save.waitFor();
+  await page.locator(".annotation-more-actions summary").click();
+  await page.getByRole("button", { name: "光流追踪上一帧" }).click();
+  await page.waitForFunction(() => Boolean(window.__media.finishTrack));
+  await page.locator(".asset-thumbnail").nth(2).click();
+  await save.waitFor();
+  await page.evaluate(() => window.__media.finishTrack());
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.match(await page.locator(".asset-thumbnail.is-active").innerText(), /dst-test2/);
+  assert.equal(await page.locator(".annotation-canvas circle").count(), 0);
+  assert.equal(await page.locator(".annotation-tool-summary .is-dirty").count(), 0);
+}
+
+async function projectDesk(page, origin) {
+  await page.goto(origin + "/__workstation?lang=zh&results");
+  await navigate(page, 0, 0);
+  const desk = page.locator(".project-desk");
+  await desk.getByRole("button", { name: "项目流程" }).click();
+  await desk.getByText(/Fixture disconnected/).waitFor();
+  await desk.getByRole("button", { name: "结束流程" }).waitFor();
+  assert.equal(await desk.getByRole("button", { name: /从当前步继续/ }).isDisabled(), true);
+  assert.equal(await desk.getByRole("button", { name: "结束流程" }).isEnabled(), true);
+  assert.equal(await page.evaluate(() => window.__media.workflowReads), 3);
+  await desk.getByRole("button", { name: "成片对比与检查" }).click();
+  await desk.getByLabel("成片版本名称").fill("Fixture");
+  const save = desk.getByRole("button", { name: /保留视频与遮罩副本/ });
+  await save.click();
+  await desk.getByText(/No receipt/).waitFor();
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.__media.checkedUnrelated),true);
+  await desk.getByRole("button", { name: "读取已保留版本" }).click();
+  await desk.locator("button:enabled").filter({ hasText: "保留视频与遮罩副本" }).waitFor();
+  assert.equal(await page.evaluate(() => window.__media.preserves), 1);
+  await page.evaluate(() => {
+    window.__media.acceptCopy = true;
+    window.__media.loseRead = true;
+    window.__media.versions = [
+      { id:"missing-copy",status:"missing",file:"result_mask.mp4",urls:[] },
+      { id:"broken-copy",status:"damaged",file:"receipt.json",urls:[] },
+      { id:"good-copy",status:"ready",label:"Healthy",urls:["/clips/result.mp4","/clips/result_mask.mp4"] },
+    ];
+  });
+  await save.click();
+  await desk.getByText(/No receipt/).waitFor();
+  await desk.getByRole("button", { name:"读取已保留版本" }).click();
+  await desk.getByText(/Fixture progress unavailable/).waitFor();
+  await desk.getByText("42%").waitFor();
+  assert.equal(await save.isDisabled(),true);
+  await desk.getByText("缺件",{exact:true}).waitFor();
+  await desk.getByText("损坏或不可读",{exact:true}).waitFor();
+  assert.equal(await desk.locator("option").filter({hasText:"Healthy"}).count(),4);
+  await desk.getByRole("button",{name:"检查进度"}).click();
+  await desk.getByRole("button",{name:"取消操作"}).click();
+  await desk.getByText("已取消",{exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => window.__media.preserves),2);
+  assert.ok(await page.evaluate(() => !!window.__media.firstRequestId &&
+    window.__media.firstRequestId === window.__media.retriedRequestId));
+}
+
 async function staleWorkspace(page, origin) {
   await page.goto(origin + "/__workstation?lang=zh&results");
   await navigate(page, 0, 0);
@@ -503,6 +691,17 @@ async function publishing(page, origin) {
     assert.equal(await page.locator(".export-view video, .export-view .output-warning button").count(), 0);
     assert.match(await page.locator(".workflow-step.is-current").innerText(), uncertain ? /退出未确认/ : /进行中/);
     assert.doesNotMatch(await page.locator(".export-view").innerText(), /重新执行|已暂停读取成片/);
+    await navigate(page, 0, 0);
+    const desk = page.locator(".project-desk");
+    await desk.getByRole("button", { name: "成片对比与检查" }).click();
+    await desk.getByText(/暂停读取当前成片/).waitFor();
+    assert.equal(await desk.locator("video").count(), 0);
+    await page.setViewportSize({width:320,height:640});
+    await navigate(page, 0, 1);
+    await page.locator(".dataset-view").waitFor();
+    await page.locator("#workflow-stages").waitFor();
+    assert.equal(await page.locator(".dataset-steps-toggle").count(),0);
+    await page.setViewportSize({width:1366,height:768});
   }
 }
 
@@ -539,13 +738,17 @@ async function reviewExport(page, origin) {
   });
   await refresh.click();
   const warning = page.locator(".export-view .output-warning");
-  await warning.locator("button").waitFor();
-  assert.ok(await warning.locator("button").isEnabled());
+  const retry = warning.locator("button.primary");
+  const restore = warning.getByRole("button", { name:"Restore previous files only", exact:true });
+  await retry.waitFor();
+  assert.ok(await retry.isEnabled());
+  assert.ok(await restore.isEnabled());
   assert.equal(await player.count(), 0);
   assert.equal(await page.locator(".export-recommended").count(), 0);
   await page.evaluate(() => { window.__media.workspace.videoDeliveryPending.commandId = null; });
   await refresh.click();
-  await warning.locator("button").waitFor({ state: "detached" });
+  await retry.waitFor({ state: "detached" });
+  assert.ok(await restore.isVisible());
   assert.ok(await warning.isVisible());
   assert.equal(await page.locator(".export-readiness .tabler-icon-check").count(), 0);
   assert.doesNotMatch(await page.locator(".export-readiness").innerText(), /Counts match/i);
@@ -571,6 +774,8 @@ test("non-training media workflows use only the isolated UI fixture", { timeout:
     ["inspect job settings and open the exact sample or current side", reviewQueue],
     ["ME reconfiguration waits for a fresh inventory and preserves sample-only intent on retry", reviewQueueInventory],
     ["XSeg blocks saving to stale JPGs until a successful rescan", staleAnnotations],
+    ["modal shortcuts and delayed tracking never affect another XSeg image", annotationScope],
+    ["the workflow reconnects without replay and a lost copy response needs a read", projectDesk],
     ["workspace read errors and last good inventory survive page changes", staleWorkspace],
     ["a live delivery must not be described as a failed export", publishing],
     ["linked zoom, keyboard wipe, incomplete samples and full-merge actions", reviewSamples],

@@ -15,43 +15,71 @@ async function json(root, relative) {
 
 // This allowlist never reads user settings, Git's private HEAD, or runtime logs.
 export async function inspectInstallation(root = defaultRoot) {
-  const [release, record, pin, manifest] = await Promise.all([
+  const [release, record, inventory] = await Promise.all([
     json(root, "release/version.json"), json(root, "release/installation.json"),
-    json(root, "release/source-pin.json"), json(root, "release/source-files.json"),
+    readFile(path.join(root, "release/source-files.json")).catch(() => null),
   ]);
-  const installed = record?.product === "DFL-PT-WEBUI" ? record : null;
-  let verified = false;
+  let manifest;
+  try { manifest = JSON.parse(inventory?.toString("utf8")); } catch { /* unreadable inventory */ }
+  const manifestSha256 = inventory ? createHash("sha256").update(inventory).digest("hex") : null;
+  const paths = new Set();
+  let localVerified = false;
   if (manifest?.product === "DFL-PT-WEBUI" && Array.isArray(manifest.files) && manifest.files.length > 0) {
-    verified = true;
+    localVerified = true;
     for (const entry of manifest.files) {
       if (!entry || !hashPattern.test(entry.sha256 ?? "") || typeof entry.path !== "string"
-        || !isSourceSnapshotPath(entry.path)) { verified = false; break; }
+        || !isSourceSnapshotPath(entry.path) || paths.has(entry.path.toLowerCase())) { localVerified = false; break; }
+      paths.add(entry.path.toLowerCase());
       try {
         const bytes = await readFile(path.join(root, entry.path));
-        if (sourceFileHash(entry.path, bytes) !== entry.sha256) { verified = false; break; }
-      } catch { verified = false; break; }
+        if (sourceFileHash(entry.path, bytes) !== entry.sha256) { localVerified = false; break; }
+      } catch { localVerified = false; break; }
     }
   }
-  const source = installed ?? (pin?.product === "DFL-PT-WEBUI" ? pin : {});
+  // The embedded pin names an upgrade target. Only an installer receipt can
+  // associate this particular inventory with a source revision.
+  const installed = record?.schemaVersion === 1 && record.product === "DFL-PT-WEBUI"
+    && ["official-source", "source", "portable"].includes(record.installationSource) ? record : null;
+  const appVersion = version(release?.version);
+  const bound = Boolean(installed && appVersion !== "unknown" && release.product === installed.product
+    && installed.applicationVersion === appVersion && manifest?.schemaVersion === 1
+    && manifestSha256 && installed.manifestSha256 === manifestSha256
+    && commitPattern.test(installed.sourceCommit ?? "")
+    && (installed.installationSource === "official-source"
+      ? hashPattern.test(installed.archiveSha256 ?? "") : commitPattern.test(installed.sourceTree ?? "")));
+  const verified = localVerified && bound;
+  const source = verified ? installed : {};
   return {
     product: "DFL-PT-WEBUI",
-    appVersion: version(release?.version),
-    launcherVersion: version(installed?.launcherVersion ?? release?.launcherVersion),
-    installationSource: ["official-source", "source", "portable"].includes(installed?.installationSource)
-      ? installed.installationSource : "local-source",
+    appVersion,
+    launcherVersion: version(release?.launcherVersion),
+    installationSource: installed?.installationSource ?? "local-source",
     source: {
       revision: commitPattern.test(source.sourceCommit ?? "") ? source.sourceCommit : null,
       tree: commitPattern.test(source.sourceTree ?? "") ? source.sourceTree : null,
       archiveSha256: hashPattern.test(source.archiveSha256 ?? "") ? source.archiveSha256 : null,
       contentSha256: manifest ? createHash("sha256").update(JSON.stringify(manifest.files ?? [])).digest("hex") : null,
-      verified,
-      status: verified ? "content-verified" : manifest ? "modified-or-incomplete" : "unverified",
+      localVerified, verified,
+      status: localVerified ? "content-verified" : inventory ? "modified-or-incomplete" : "unverified",
+      receiptStatus: verified ? "matched" : !record ? "missing"
+        : installed && !installed.manifestSha256 ? "unbound" : "mismatch",
     },
-    portable: { version: "0.1.1-preview", status: "previous-release-not-rebuilt" },
+    portable: source.installationSource === "portable" ? { version: appVersion, status: "installed" } : null,
   };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const index = process.argv.indexOf("--root");
-  console.log(JSON.stringify(await inspectInstallation(index >= 0 ? process.argv[index + 1] : undefined)));
+  const root = index >= 0 ? process.argv[index + 1] : defaultRoot;
+  const installation = await inspectInstallation(root);
+  if (process.argv.includes("--verify-build")) {
+    // This probe also runs from the embedded launcher. Never import code
+    // from the selected project just to display its readiness.
+    try {
+      const { buildInputs, verifyDistribution } = await import("./build-integrity.mjs");
+      await verifyDistribution(root, path.join(root, "webui/dist"), await buildInputs(root));
+      installation.buildVerified = true;
+    } catch { installation.buildVerified = false; }
+  }
+  console.log(JSON.stringify(installation));
 }

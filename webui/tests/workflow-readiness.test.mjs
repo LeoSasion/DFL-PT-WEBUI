@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getNextWorkflowStep, getUsageReadiness, getWorkflowArtifactState, getTrainingSaveStatus } from "../src/domain/workflow-readiness.js";
+import { workflowAttention, hasCurrentJobOutput, getNextWorkflowStep, getUsageReadiness, getWorkflowArtifactState, getTrainingSaveStatus } from "../src/domain/workflow-readiness.js";
 
 const datasets = (srcFrames = 0, dstFrames = 0, srcFaces = 0, dstFaces = 0) => ({ srcFrames: { count: srcFrames }, dstFrames: { count: dstFrames }, srcFaces: { count: srcFaces }, dstFaces: { count: dstFaces } });
 const roles = { src: { current: true }, dst: { current: true } };
@@ -19,6 +19,46 @@ test("existing per-side datasets do not require their original videos again", ()
   assert.equal(getNextWorkflowStep({ datasets: datasets(0, 0, 5, 5) }).target, "roles");
 });
 
+test("workflow groups and individual steps share an attention order", () => {
+  assert.equal(workflowAttention(["review", "active", "input", "unconfirmed"]), "unconfirmed");
+  assert.equal(workflowAttention(["done", "active", "input"]), "input");
+  assert.equal(workflowAttention(["active", "failed", "delivery"]), "active");
+  assert.equal(workflowAttention(["delivery", "failed"]), "delivery");
+  assert.equal(workflowAttention(["review", "failed"]), "failed");
+  assert.equal(workflowAttention(["done", "available", "waiting"]), undefined);
+});
+
+test("recommend the missing or stale person before training", () => {
+  for (const side of ["src", "dst"]) {
+    const workspace = { datasets:datasets(3, 4, 2, 3), roles:{ ...roles, [side]:null } };
+    for (const label of [null, {current:false, name:"old"}]) {
+      workspace.roles[side] = label;
+      const next = getNextWorkflowStep(workspace);
+      assert.equal(next.target, "roles");
+      assert.equal(next.side, side);
+      assert.ok(next.label.includes(side.toUpperCase()));
+      assert.equal(next.commandId, undefined);
+    }
+  }
+});
+
+test("a single saved model prioritizes changed DST evidence before a preview", () => {
+  for (const type of ["ME", "TAE"]) {
+    const workspace = {models:[{type,ready:true,name:"test"}], datasets:datasets(0, 5, 0, 4)};
+    const next = getNextWorkflowStep(workspace);
+    assert.equal(next.target, "preview");
+    assert.equal(next.commandId, "merge.preview_" + type.toLowerCase());
+    assert.equal(getNextWorkflowStep({...workspace, datasets:datasets(0, 5)}).commandId, "dst.extract_faces");
+    assert.equal(getNextWorkflowStep({...workspace, roles:{dst:{current:false}}}).target, "roles");
+    for (const status of ["stale", "incomplete"]) {
+      const issue = getNextWorkflowStep({...workspace, lineage:{dstFaces:{ status }, merged:{ status:"stale" }}});
+      assert.equal(issue.target, "workspace");
+      assert.equal(issue.cleaning.side, "dst");
+      assert.equal(issue.commandId, undefined);
+    }
+  }
+});
+
 test("a missing tool environment stops command recommendations after import", () => {
   const workspace = { materials: { src: {}, dst: {} }, datasets: datasets() };
   const next = getNextWorkflowStep(workspace, 0, false, { toolsReady: false });
@@ -29,8 +69,9 @@ test("a missing tool environment stops command recommendations after import", ()
 test("training setup is deliberate and a known failed GPU check directs to settings", () => {
   const workspace = { datasets: datasets(0, 0, 5, 5), roles };
   const next = getNextWorkflowStep(workspace);
-  assert.equal(next.commandId, "train.me");
-  assert.equal(next.label, "配置 ME 并检查训练条件");
+  assert.equal(next.commandId, undefined);
+  assert.equal(next.target, "choose-training");
+  for(const family of ["ME","TAE"]) assert.equal(getNextWorkflowStep(workspace,0,false,{},{family}).commandId,"train."+family.toLowerCase());
   const blocked = getNextWorkflowStep(workspace, 0, false, { trainingReady: false });
   assert.equal(blocked.target, "settings");
   assert.equal(blocked.commandId, undefined);
@@ -55,15 +96,15 @@ test("an active evaluation session and existing exports retain their workflow", 
 
 test("existing merged and encoded outputs take precedence over missing snapshots and old inputs", () => {
   assert.equal(getNextWorkflowStep({ readiness: { encoded: true } }, 0, false).target, "export");
-  assert.equal(getNextWorkflowStep({ readiness: { me: true, merged: true } }, 0, true).commandId, "encode.quality");
-  assert.equal(getNextWorkflowStep({ readiness: { me: true } }, 0, false).commandId, "merge.me");
+  assert.equal(getNextWorkflowStep({ readiness: { me: true, merged: true } }, 0, true).commandId, "encode.mp4");
+  assert.equal(getNextWorkflowStep({ readiness: { me: true } }, 0, false).commandId, "merge.preview_me");
   assert.equal(getNextWorkflowStep({ outputs: [{ name: "result.mp4" }] }).target, "export");
 });
 
 test("unequal discovered merge and mask counts lead to repair rather than encode", () => {
   const partial = { datasets: { merged: { count: 5 }, mergedMask: { count: 3 } }, readiness: { merged: true } };
   assert.equal(getWorkflowArtifactState(partial).exportConfiguredReady, false);
-  assert.equal(getNextWorkflowStep(partial).commandId, "merge.me");
+  assert.equal(getNextWorkflowStep(partial).target, "merge-review");
   assert.equal(getWorkflowArtifactState({ datasets: { merged: { count: 5 }, mergedMask: { count: 5 } } }).exportConfiguredReady, true);
   assert.equal(getWorkflowArtifactState({ outputs: [{ name: "result_mask.mp4" }] }).encodedAvailable, false);
 });
@@ -106,4 +147,37 @@ test("historical checkpoint presence does not confirm a latest timed out or fail
   assert.equal(getTrainingSaveStatus({ commandId: "train.me", state: "cancelled", stopReason: "safe-stop" }, model).saveState, "confirmed");
   assert.equal(getTrainingSaveStatus({ commandId: "xseg.train", state: "cancelled", stopReason: "safe-stop" }, model).saveState, "unknown");
   assert.equal(getTrainingSaveStatus({ state: "stopping" }, model).saveState, "pending");
+});
+
+test("job completion is historical until all current outputs match the exact job", () => {
+  const job = { id:"job-1", state:"succeeded", commandId:"encode.quality" };
+  const current = { status:"current", jobId:job.id };
+  const lineage = { "encoded-mp4":current, "encoded-nut":current };
+  assert.equal(hasCurrentJobOutput(job,{lineage}), true);
+  for (const master of [null, { ...current,status:"stale" }, { ...current,jobId:"old" }]) {
+    assert.equal(hasCurrentJobOutput(job,{lineage:{ ...lineage, "encoded-nut":master }}), false);
+  }
+  assert.equal(hasCurrentJobOutput({...job,exitUnconfirmed:true},{lineage}), false);
+});
+
+test("unreadable or changed sources do not suggest overwriting current files", () => {
+  const old = {lineage:null,readiness:{merged:true,encoded:true},outputs:[{name:"result.mp4"}]};
+  assert.equal(getNextWorkflowStep(old).target,"refresh");
+  assert.equal(getWorkflowArtifactState(old).exportConfiguredReady,false);
+  assert.equal(getNextWorkflowStep({datasets:datasets(4,5,5,5),lineage:{dstFaces:{status:"stale"}}}).target,"workspace");
+  assert.equal(getNextWorkflowStep({ ...old,lineage:{
+    "encoded-mp4":{status:"stale"}, merged:{status:"stale"},
+  }}).target,"workspace");
+});
+
+test("a saved model does not substitute for missing DST frames", () => {
+  const workspace = {readiness:{tae:true}, datasets:datasets()};
+  assert.equal(getNextWorkflowStep(workspace).label,"导入 DST 素材");
+  assert.equal(getNextWorkflowStep({...workspace, materials:{dst:{}}}).commandId,"dst.extract_frames");
+  assert.equal(getNextWorkflowStep({...workspace, datasets:datasets(0,4,0,3)}).commandId,"merge.preview_tae");
+});
+
+test("an interrupted model generation is reviewed before choosing an alternative model", () => {
+  const project = { models: [], pendingSaves:[{ name:"interrupted" }], readiness:{} };
+  assert.equal(getNextWorkflowStep(project,0,false,{}, {state:"missing"}).target, "pending-save");
 });

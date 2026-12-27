@@ -290,6 +290,7 @@ export function TrainingWorkspace({
   selectedFamily,
   onResume,
   onMerge,
+  mergeIssue,
 }) {
   const { language, t } = useI18n();
   const isRunning = activeTrainingStates.has(trainingState);
@@ -406,7 +407,7 @@ export function TrainingWorkspace({
         <span>{savedModelLabel}
           {savedModel?.modifiedAt ? <small>{t("保存时间")} · {new Date(savedModel.modifiedAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US")}</small> : null}</span>
         <button className="button primary" type="button" disabled={savedModelState === "loading" || trainingJob?.exitUnconfirmed} onClick={onResume}>{savedModel ? t("继续训练") : ["missing", "ambiguous", "recovery"].includes(savedModelState) ? t("选择训练模型") : t("新建训练")}</button>
-        {savedModel ? <button className="button secondary" type="button" onClick={onMerge}>{t("进入合成")}</button> : null}
+        {savedModel ? <button className="button secondary" type="button" disabled={mergeIssue?.pending} onClick={onMerge}>{t(mergeIssue?.label ?? "配置或复核合成小样")}</button> : null}
       </div> : <div className="training-actions">
         <button className="button primary" type="button" onClick={onSave} disabled={!canControl || Boolean(pendingAction)}>
           <IconDeviceFloppy size={17} stroke={1.9} />{t("保存")}
