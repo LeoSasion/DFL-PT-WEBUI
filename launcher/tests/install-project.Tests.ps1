@@ -79,6 +79,30 @@ function New-RetirementFixture([string]$Base,[string]$Label) {
     return $fixture
 }
 
+Describe 'maintenance process guard' {
+    BeforeEach {
+        . (Join-Path $PSScriptRoot '../upgrade-project.ps1')
+    }
+    It 'blocks both project executables and external runtimes using the project' {
+        Mock Get-CimInstance { [pscustomobject]@{ Name='Node.exe'; ExecutablePath='C:\Project\_internal\node\bin\node.exe'; CommandLine=$null } }
+        { Assert-UpgradeIdle 'c:\project' } | Should Throw
+        Mock Get-CimInstance { [pscustomobject]@{ Name='pythonw.exe'; ExecutablePath='C:\Tools\pythonw.exe'; CommandLine='pythonw C:/Project/tools/job.py' } }
+        { Assert-UpgradeIdle 'c:\project' } | Should Throw
+    }
+    It 'accepts a vanished unrelated process and similarly named sibling directories' {
+        Mock Get-CimInstance {
+            [pscustomobject]@{ Name='python.exe'; ExecutablePath=$null; CommandLine=$null }
+            [pscustomobject]@{ Name='ffmpeg.exe'; ExecutablePath='C:\Project2\ffmpeg.exe'; CommandLine='ffmpeg C:\Project2\movie.mp4' }
+        }
+        Assert-UpgradeIdle 'C:\Project\'
+        Assert-MockCalled Get-CimInstance -Exactly 1 -Scope It
+    }
+    It 'does not treat a failed process inventory as idle' {
+        Mock Get-CimInstance { throw 'process inventory failed' }
+        { Assert-UpgradeIdle 'C:\Project' } | Should Throw 'process inventory failed'
+    }
+}
+
 Describe 'fixed source upgrade transactions' {
     BeforeEach {
         . (Join-Path $PSScriptRoot '../upgrade-project.ps1')

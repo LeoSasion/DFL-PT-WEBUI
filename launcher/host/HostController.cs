@@ -761,20 +761,10 @@ namespace DflPtWebUi.Launcher
         {
             if (terminal.IsRunning || await HasRunningWebUiAsync())
                 throw new InvalidOperationException("项目或 WebUI 正在运行。请先结束任务、终端和 WebUI，再修复或升级。");
+            // The same CIM guard checks executable paths and command lines here
+            // and again before source replacement. Reopening MainModule after
+            // that snapshot can fail when an unrelated process exits.
             await RunUpgradeScriptAsync(root, "guard");
-            // Inspect executable identity without exposing command lines, media
-            // paths or secrets. This also covers detached training processes.
-            foreach (Process process in Process.GetProcesses()) {
-                try {
-                    string name = process.ProcessName;
-                    if (name != "python" && name != "pythonw" && name != "node" && name != "ffmpeg") continue;
-                    string executable = process.MainModule.FileName;
-                    if (executable.StartsWith(Path.GetFullPath(root).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("检测到项目运行中的任务。请先保存并停止任务，再修复或升级。");
-                } catch (System.ComponentModel.Win32Exception) { }
-                  catch (InvalidOperationException error) { if (error.Message.StartsWith("检测到")) throw; }
-                finally { process.Dispose(); }
-            }
         }
 
         private async Task<object> GetReleaseIdentityAsync(string root)

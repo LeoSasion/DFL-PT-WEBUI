@@ -1104,7 +1104,7 @@
     },
     {
       "path": "launcher/host/HostController.cs",
-      "sha256": "9eb519242da2ae1608d653d58d5ccfcbe6b8b0db3b988f6a22647302a0b009cc"
+      "sha256": "94e13759e1f6d848dfa4cf2f69ba884adffa5c212ffab25a872103b2f6530720"
     },
     {
       "path": "launcher/host/LauncherConstants.cs",
