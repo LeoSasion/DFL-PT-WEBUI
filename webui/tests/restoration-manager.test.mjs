@@ -8,6 +8,7 @@ import test from "node:test";
 import { RestorationManager } from "../server/restoration-manager.mjs";
 import { PATHS } from "../server/paths.mjs";
 import { terminateChildProcessTree } from "../server/process-tree.mjs";
+import { checkFixtureTree, runStopFixture } from "./stop-fixture.mjs";
 
 // Real 1x1 RGB PNG fixture. Model inference belongs to the Python/real-run tests.
 const IMAGE = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVQIHWP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
@@ -119,6 +120,14 @@ test("external busy checks and GFPGAN stage mismatch reject before worker launch
   }, { assertCanStart: async () => { throw new Error("GPU already used"); }, processRunner: () => assert.fail("Busy worker must not start") });
 });
 
+const restorationChild = checkFixtureTree + [
+  "import time",
+  "from pathlib import Path",
+  "request = Path(sys.argv[sys.argv.index('--request') + 1])",
+  "Path(str(request) + '.ready').write_text(str(os.getpid()))",
+  "time.sleep(60)",
+].join("\n");
+
 test("real venv launcher cancellation holds activity until interpreter and tree termination complete", async () => {
   let release, reportStopped;
   const delayedConfirmation = new Promise(resolve => { release = resolve; });
@@ -126,7 +135,7 @@ test("real venv launcher cancellation holds activity until interpreter and tree 
   const projectRoot = await mkdtemp(path.join(os.tmpdir(), "dfl-restoration-child-"));
   await mkdir(path.join(projectRoot, "webui", "python"), { recursive: true });
   await writeFile(path.join(projectRoot, "webui", "python", "restoration_task.py"),
-    "import os,sys,time\nfrom pathlib import Path\nr=Path(sys.argv[sys.argv.index('--request')+1])\nPath(str(r)+'.ready').write_text(str(os.getpid()))\ntime.sleep(60)\n");
+    restorationChild);
   try {
     await fixture(async ({ manager }) => {
       try {
@@ -150,7 +159,7 @@ test("real venv launcher cancellation holds activity until interpreter and tree 
       assert.equal((await cancelled).status, "cancelled");
       assert.deepEqual(manager.activeTasks(), []);
       } finally { release(); }
-    }, { projectRoot, pythonPath: PATHS.python, terminateProcessTree: async child => {
+    }, { projectRoot, pythonPath: PATHS.python, runProcess: runStopFixture, terminateProcessTree: async child => {
       try { await terminateChildProcessTree(child); } finally { reportStopped(); }
       await delayedConfirmation;
     } });
@@ -161,7 +170,7 @@ test("unconfirmed tree termination is failed, retains activity and refuses a saf
   const projectRoot = await mkdtemp(path.join(os.tmpdir(), "dfl-restoration-stop-failure-"));
   await mkdir(path.join(projectRoot, "webui", "python"), { recursive: true });
   await writeFile(path.join(projectRoot, "webui", "python", "restoration_task.py"),
-    "import os,sys,time\nfrom pathlib import Path\nr=Path(sys.argv[sys.argv.index('--request')+1])\nPath(str(r)+'.ready').write_text(str(os.getpid()))\ntime.sleep(60)\n");
+    restorationChild);
   try {
     await fixture(async ({ manager }) => {
       const inventory = await manager.listInputs({ side: "src" });
@@ -183,7 +192,7 @@ test("unconfirmed tree termination is failed, retains activity and refuses a saf
         // Only undo the artificial failure after this test's real terminator finished.
         manager.stopUnconfirmed = null; manager.activeId = null;
       }
-    }, { projectRoot, pythonPath: PATHS.python, terminateProcessTree: async child => {
+    }, { projectRoot, pythonPath: PATHS.python, runProcess: runStopFixture, terminateProcessTree: async child => {
       await terminateChildProcessTree(child); throw new Error("simulated unconfirmed tree");
     } });
   } finally { await rm(projectRoot, { recursive: true, force: true }); }

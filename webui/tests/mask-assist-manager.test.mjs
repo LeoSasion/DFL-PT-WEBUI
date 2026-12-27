@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { PATHS } from "../server/paths.mjs";
 import { MASK_ASSIST_PROFILE, createMaskAssistDraft, publishMaskAssistCopies, readMaskAssistDraft, resolveMaskAssistFile, runPython } from "../server/mask-assist-manager.mjs";
-import { terminateChildProcessTree } from "../server/process-tree.mjs";
+import { checkFixtureTree, runStopFixture } from "./stop-fixture.mjs";
 
 function hash(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 
@@ -54,11 +54,15 @@ for (const cause of ["cancel", "timeout", "response overflow"]) {
     assert.ok(path.resolve(PATHS.workspaceRoot).startsWith(path.resolve(process.env.DFLSN_ISOLATED_TEST_ROOT) + path.sep));
     const controller = new AbortController();
     let pids, aliveAtStart;
-    const script = ["import os,json,time", "print(json.dumps({'progress':{'completed':os.getpid(),'total':os.getppid()}}),flush=True)",
-      "time.sleep(0.2)", ...(cause === "response overflow" ? ["print('x'*4096,flush=True)"] : []), "time.sleep(60)"].join("\n");
+    const aliveDir = await mkdtemp(path.join(process.env.DFLSN_ISOLATED_TEST_ROOT, "mask-child-"));
+    // Failure cleanup uses a private marker, never a potentially recycled PID.
+    t.after(() => rmdir(aliveDir));
+    const script = [checkFixtureTree, "import json,time", "print(json.dumps({'progress':{'completed':os.getpid(),'total':os.getppid()}}),flush=True)",
+      "time.sleep(0.2)", ...(cause === "response overflow" ? ["print('x'*4096,flush=True)"] : []),
+      "for _ in range(600):", "    if not os.path.isdir(sys.argv[1]): break", "    time.sleep(.1)"].join("\n");
     try {
-      await assert.rejects(runPython(["-u", "-c", script], {
-        signal: controller.signal, timeoutMs: cause === "timeout" ? 2000 : 10_000,
+      await assert.rejects(runPython(["-u", "-c", script, aliveDir], {
+        runProcess: runStopFixture, signal: controller.signal, timeoutMs: cause === "timeout" ? 2000 : 10_000,
         maxResponseBytes: cause === "response overflow" ? 512 : 1024 * 1024,
         onProgress: ({ current, total }) => {
           pids = { interpreter: current, launcher: total };
@@ -76,10 +80,6 @@ for (const cause of ["cancel", "timeout", "response overflow"]) {
     } finally {
       controller.abort();
       if (pids) t.diagnostic(JSON.stringify({ cause, launcherRunningAtSettlement: isRunning(pids.launcher), interpreterRunningAtSettlement: isRunning(pids.interpreter) }));
-      // Failure cleanup is limited to the exact fixture PIDs observed in its protocol.
-      for (const pid of pids ? [pids.interpreter, pids.launcher] : []) {
-        if (pid !== process.pid && isRunning(pid)) await terminateChildProcessTree({ pid });
-      }
     }
   });
 }

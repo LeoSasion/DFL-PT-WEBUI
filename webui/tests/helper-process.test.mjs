@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { activeHelperProcesses, closeHelperProcesses, runHelperProcess } from "../server/helper-process.mjs";
 import { PATHS } from "../server/paths.mjs";
+import { checkFixtureTree, runStopFixture } from "./stop-fixture.mjs";
 
 function alive(pid) { try { process.kill(pid, 0); return true; } catch (error) { if (error.code === "ESRCH") return false; throw error; } }
 for (const cause of ["cancel", "timeout", "overflow"]) {
@@ -13,9 +14,9 @@ for (const cause of ["cancel", "timeout", "overflow"]) {
   }, async t => {
     const controller = new AbortController();
     let pids;
-    const script = "import os,json,time\nprint(json.dumps([os.getpid(),os.getppid()]),flush=True)\ntime.sleep(.2)\n"
+    const script = checkFixtureTree + "import json,time\nprint(json.dumps([os.getpid(),os.getppid()]),flush=True)\ntime.sleep(.2)\n"
       + (cause === "overflow" ? "print('x'*4096,flush=True)\n" : "") + "time.sleep(60)";
-    await assert.rejects(runHelperProcess(PATHS.python, ["-u", "-c", script], {
+    await assert.rejects(runStopFixture(PATHS.python, ["-u", "-c", script], {
       signal: controller.signal, timeoutMs: cause === "timeout" ? 2_000 : 15_000,
       maxBytes: cause === "overflow" ? 512 : 4096,
       onStdout: chunk => { if (!pids) { pids = JSON.parse(chunk.toString()); assert.ok(pids.every(alive)); if (cause === "cancel") controller.abort(); } },
@@ -32,12 +33,14 @@ test("native helper snapshots identify a nested launcher without unrelated proce
   const controller = new AbortController();
   const script = [
     "import json, os, subprocess, sys, time",
-    "sub = subprocess.Popen([sys.executable,'-I','-B','-S','-u','-c','import os,time;print(os.getpid());time.sleep(15)'],stdout=subprocess.PIPE)",
-    "print(json.dumps([os.getppid(), os.getpid(), sub.pid, int(sub.stdout.readline())]),flush=True)",
+    "sub = subprocess.Popen([sys.executable,'-I','-B','-S','-u','-c','import os,sys;print(os.getpid());sys.stdin.read(1)'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)",
+    "nested = int(sub.stdout.readline())",
+    checkFixtureTree,
+    "print(json.dumps([os.getppid(), os.getpid(), sub.pid, nested]),flush=True)",
     "time.sleep(15)",
   ].join("\n");
   let ids, snapshot;
-  await assert.rejects(runHelperProcess(PATHS.python, ["-I","-B","-S","-c",script], {
+  await assert.rejects(runStopFixture(PATHS.python, ["-I","-B","-S","-c",script], {
     signal:controller.signal, timeoutMs:10_000, onStdout(chunk) {
       ids = JSON.parse(chunk.toString());
       const probe = path.join(PATHS.webuiRoot,"python","job_process_evidence.py");
