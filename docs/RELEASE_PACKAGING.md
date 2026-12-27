@@ -18,7 +18,7 @@
 
 ### 安装回执与版本检查
 
-源码包和便携包在各自的 `release/installation.json` 写入 `manifestSha256`，计算对象是实际加入包内的 `release/source-files.json` 完整文件。启动器从固定 ZIP 安装或升级时按相同方式绑定回执。重新生成本地清单不会更新安装回执。反馈里的 `source.status` 描述清单内文件，`receiptStatus` 表示回执匹配、缺失、未绑定或不一致。来源字段的显示条件见[启动器说明](LAUNCHER.md#如何核对安装来源)。
+源码包和便携包在各自的 `release/installation.json` 写入 `manifestSha256`，计算对象是实际加入包内的 `release/source-files.json` 完整文件。启动器从固定 ZIP 安装或升级时按相同方式绑定回执。应用提交 P 中可能只有旧版的固定来源。若当前版本没有对应的内置记录，「版本与反馈」只对回执和本地清单核验通过的官方固定 ZIP 安装显示回执中的提交。界面仍标记为「已验证安装」，只有独立的同版本固定来源与当前提交吻合时才显示「固定发行版」。重新生成本地清单不会更新安装回执。反馈里的 `source.status` 描述清单内文件，`receiptStatus` 表示回执匹配、缺失、未绑定或不一致。来源字段的显示条件见[启动器说明](LAUNCHER.md#如何核对安装来源)。
 
 `tools/verify-version.mjs` 核对两个安装脚本、根目录 BAT、启动器常量、运行时清单和 WebUI 的版本约束，并比对两个安装脚本中的 Node 归档摘要。`tools/verify-workstation.mjs --check` 和 `--ci` 都执行这一步。Windows CI 根据版本文件选择 Node，在测试副本逐项改变版本来验证拦截，再用项目内 Pester 4.10.1 执行隔离安装与升级测试。已准备测试依赖时，可以运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/run-launcher-tests.ps1 -InstallationOnly` 单独复测。
 

@@ -2188,7 +2188,7 @@
     },
     {
       "path": "webui/server/build-identity.mjs",
-      "sha256": "658fdde640af6095073d21a428a5b9785d1aa61734f218bcffdad31bb773bdc6"
+      "sha256": "f38a9305cd1d02a8af12663a089f128431a3fb9ae9b5bf38545e7d57d4022fce"
     },
     {
       "path": "webui/server/checkpoint-metadata.mjs",

@@ -54,9 +54,23 @@ test("inventory matches, installation receipt and upgrade target stay distinct",
   assert.equal(fixed.build.taePreview, false);
   await write("installation", { ...receipt, installationSource: "official-source", archiveSha256: "d".repeat(64) });
   assert.equal((await expectStatus("matched")).portable, null);
+  // The application archive was committed before the launcher acquired its ZIP hash.
+  await write("source-pin", { ...receipt, applicationVersion: "1.2.2-preview", sourceCommit: "c".repeat(40) });
+  const fromLauncher = await inspectBuild(root, []);
+  assert.equal(fromLauncher.build.pinnedRevision, receipt.sourceCommit);
+  assert.equal(fromLauncher.build.channel, "installed");
+  await write("installation", receipt);
+  assert.equal((await inspectBuild(root, [])).build.pinnedRevision, null);
+  await write("installation", { ...receipt, installationSource: "official-source", archiveSha256: "d".repeat(64) });
+  await write("source-pin", { ...receipt, sourceCommit: "c".repeat(40) });
+  const otherTarget = await inspectBuild(root, []);
+  assert.equal(otherTarget.build.pinnedRevision, "c".repeat(40));
+  assert.equal(otherTarget.build.channel, "installed");
+  await write("source-pin", { ...receipt, applicationVersion: "1.2.2-preview" });
   const changed = { ...version, launcherVersion: "1.2.5-preview" };
   await write("version", changed);
   await expectStatus("mismatch", false);
+  assert.equal((await inspectBuild(root, [])).build.pinnedRevision, null);
   manifest.files[0].sha256 = digest(changed);
   await write("source-files", manifest);
   await expectStatus("mismatch");

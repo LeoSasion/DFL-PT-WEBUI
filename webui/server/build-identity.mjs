@@ -25,10 +25,14 @@ export async function inspectBuild(root, commands) {
     readLocal(path.join(root, "release", "source-pin.json")).catch(() => null),
     clientBuild(root).catch(() => null),
   ]);
-  const pinnedRevision = pin?.applicationVersion === release.appVersion
+  const configuredPin = pin?.applicationVersion === release.appVersion
     && /^[a-f0-9]{40}$/.test(pin.sourceCommit) ? pin.sourceCommit : null;
+  // An official ZIP predates its own launcher pin. The verified install receipt
+  // records that pin but cannot independently prove a match with a configured target.
+  const pinnedRevision = configuredPin ?? (release.installationSource === "official-source" && release.source.verified
+    ? release.source.revision : null);
   const channel = release.source.verified
-    ? (release.source.revision === pinnedRevision ? "fixed" : "installed")
+    ? (release.source.revision === configuredPin ? "fixed" : "installed")
     : release.installationSource === "local-source" ? "local" : "unverified";
   return { ...release, build: { channel, clientSha256, pinnedRevision,
     taePreview: commands.some(command => command.id === "merge.preview_tae") } };
