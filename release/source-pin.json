@@ -1,12 +1,10 @@
 {
   "schemaVersion": 1,
   "product": "DFL-PT-WEBUI",
-  "applicationVersion": "0.1.7-preview",
-  "sourceCommit": "86bec04ee55f45f73332465f12266584d42e8c5e",
-  "sourceTree": "ff1d1a195527c899d16bf36cf10e35470e72d51a",
-  "archiveMirrors": [
-    "https://gitee.com/LeoSasion/DFL-PT-WEBUI/releases/download/v0.1.7-preview/fixed-source.zip"
-  ],
-  "archiveSha256": "37c4e661e9eec39bded25eb6e5846a4cfe1bfc487cf7a7f6fedbaee5c4798744",
-  "archiveRoot": "DFL-PT-WEBUI-86bec04ee55f45f73332465f12266584d42e8c5e"
+  "applicationVersion": "0.1.8-preview",
+  "sourceCommit": "c02be7dd0748dd8892eb9048733e83118bfe9def",
+  "sourceTree": "ebd1740e25a5f9bee885d2f2e1520ee523277220",
+  "archiveSha256": "6391c7ae71e2e3e8b677b2acfa606dbfee25cc15dd7ca94619219f4e5a7da970",
+  "archiveRoot": "DFL-PT-WEBUI-c02be7dd0748dd8892eb9048733e83118bfe9def",
+  "workstationGuideCommit": "c02be7dd0748dd8892eb9048733e83118bfe9def"
 }
