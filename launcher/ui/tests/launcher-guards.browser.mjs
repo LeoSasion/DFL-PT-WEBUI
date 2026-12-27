@@ -102,7 +102,7 @@ await activity("busy");
 // skips prebundled dependencies even on a cold run.
 const cacheDir = file("node_modules/.vite");
 const vite = await createServer({ ...config, configFile: false, root: path.join(repo, "launcher/ui"),
-  cacheDir, server: { host: "127.0.0.1", port: 0, strictPort: true,
+  cacheDir, server: { host: "127.0.0.1", port: 0, strictPort: false,
     fs: { allow: [path.join(repo, "launcher/ui"), path.join(repo, "release/source-pin.json"),
       path.join(repo, "release/version.json"), cacheDir] } } });
 await vite.listen();

@@ -112,6 +112,7 @@ if (flags.has("--ci")) {
       run(".","powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File",script,...args);
     run(".",node,"--test","launcher/tests/project-recovery.test.mjs");
     run(".",python,"-I","-B","launcher/tests/inspect-built-launcher.py");
+    run("launcher/ui",node,"scripts/prepare-sites-build.mjs");
     run("launcher/ui",node,"--test","tests/*.test.mjs");
     process.env.NODE_PATH = path.join(repo,"webui/node_modules");
     process.env.DFL_CUDA_UI_QA_ROOT = path.join(repo,".validation","workstation-ui");

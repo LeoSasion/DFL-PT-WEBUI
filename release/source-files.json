@@ -1944,7 +1944,7 @@
     },
     {
       "path": "tools/verify-workstation.mjs",
-      "sha256": "d1bf6beff27eb7ca61a2874b08307d39922c72b58453deab10794ee67e0b419b"
+      "sha256": "bc8ea6ba27f0027671b2e80f64831cc5b8512a717e1d16a53981de8d8dd9af93"
     },
     {
       "path": "tools/verify_color_default.py",
