@@ -519,12 +519,13 @@ test("a missing or stale descriptor still serves matching output without confirm
 
 test("a torn or out-of-order legacy tail cannot release a workspace using an older receipt", {
   skip: !process.env.DFLSN_ISOLATED_TEST_ROOT,
-}, async () => {
+}, async t => {
   const id = "torn-log-legacy";
   const folder = jobDirectory(id);
   assert.ok(PATHS.jobsRoot.startsWith(path.resolve(process.env.DFLSN_ISOLATED_TEST_ROOT)+path.sep));
   await mkdir(PATHS.jobsRoot,{recursive:true});
   await mkdir(folder);
+  t.after(() => rm(folder, { recursive: true, force: true }));
   await writeFile(path.join(folder,"metadata.json"),"{",{flag:"wx"});
   const output = JSON.stringify({jobId:id,sequence:5,type:"terminal.output",payload:{data:"final line"}});
   const receipt = (sequence,jobId=id) => JSON.stringify({jobId,sequence,type:"job.finished",payload:{state:"succeeded"}});
